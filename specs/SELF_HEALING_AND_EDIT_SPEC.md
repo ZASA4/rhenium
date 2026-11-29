@@ -6,7 +6,7 @@
 - **Ring 1 — `HOT_EDITABLE`:** All 12 Spatial Workspaces, custom dynamically registered workspaces, all 6 `.metal` optical/compute shaders, `StudioLayoutSchema.json` optical uniforms & dock topology, `MODULE_MANIFEST.json` workspace entries, and all 4 Liquid-Glass widgets.
 
 ## 2. Transactional Self-Edit & Auto-Heal Lifecycle (`LiveSelfEditEngine` + `AutoHealDoctor`)
-Every manual source/shader/layout mutation OR automated self-repair patch executes inside an atomic 5-phase transaction — **with ZERO destructive `rm -rf` calls anywhere in the codebase**:
+Every manual source/shader/layout mutation OR automated self-repair patch executes inside an atomic 5-phase transaction — **with ZERO destructive recursive file deletion anywhere in the codebase**:
 
 1. **Phase 1 — Pre-Edit Snapshot (`_quarantine/checkpoints/<tx_id>/`):**
    Before touching any target file, `LiveSelfEditEngine` records its exact pre-edit bytes and `CryptoKit` SHA-256 digest inside `_quarantine/checkpoints/<tx_id>/`.
