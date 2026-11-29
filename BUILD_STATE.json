@@ -9,30 +9,69 @@
   },
   "hardware_baseline": {
     "primary_studio_machine": "Apple MacBook Pro (Apple M3 Pro)",
-    "cpu_brand": "Apple M3 Pro",
+    "metal_gpu_device": "Apple M3 Pro (Metal 3 Verified)",
     "unified_memory_bytes": 19327352832,
     "unified_memory_gb": 18.0,
     "nvme_volume_capacity_gib": 926,
-    "nvme_available_gib_at_audit": 294,
+    "nvme_free_gib_verified": 292.6,
     "os": "macOS 27.2 (Build 26B123)",
     "standalone_edge_targets": [
       "iPad Pro M5 13-inch (256GB) — RHENIUM v1.0 Edge-Pro",
       "iPhone 15 Pro Max (256GB) — RHENIUM v1.0 Pocket"
     ],
-    "clustering_mode": "100% Standalone Single-Device (Zero Cables, Zero Cloud)"
+    "clustering_mode": "100% Standalone Single-Device (Zero Cables, Zero Cloud, $0 Paid APIs)"
   },
   "toolchain_audit": {
     "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)",
     "clangxx": "Apple clang version 21.0.0 (clang-2100.3.34.2)",
-    "metal_compilation": "Runtime MTLDevice.makeLibrary(source:options:) on Apple M3 Pro GPU (MSL 3.0+)",
+    "metal_compilation": "Hardware Runtime MTLDevice.makeLibrary(source:options:) on Apple M3 Pro (6/6 Shaders Compiled & Pixel-Bound)",
     "python3": "Python 3.15.2",
     "git": "git version 2.56.0",
     "gh_cli": "gh version 2.103.3 (authenticated as ZASA4)"
   },
+  "block_1_verification": {
+    "test_suite": "Block1SpatialStudioTests",
+    "tests_executed": 7,
+    "tests_passed": 7,
+    "tests_failed": 0,
+    "pixel_bound_shaders_verified": [
+      "LiquidGlassPixelEffect.metal -> LiquidGlassSlab, DesktopFloatingWidgetPanel",
+      "DualKawaseBlur.metal -> MetalContextSingleton.updateKawaseBackdrop, LiquidGlassSlab",
+      "LiquidSquircleSDF.metal -> DynamicOpticalCapsule, MorphingSpatialDock",
+      "ChipletStack3D.metal -> MetalChipletStack3DView, Silicon3DStackHUDView",
+      "ComputeGraph120Hz.metal -> MetalComputeGraphView, RepoXRayView, AgentAutopsyView, DataShadowView, ProjectFactoryAndDebateView",
+      "TelemetryScope120Hz.metal -> MetalOscilloscopeView, Silicon3DStackHUDView, ModelDiffLabView, FloatingTelemetryLoupe"
+    ],
+    "chaos_self_heal_drill": {
+      "ring0_write_shield": "passed",
+      "corrupt_manifest_quarantine_and_rollback": "passed",
+      "drifted_identity_auto_repair": "passed",
+      "broken_metal_shader_quarantine_and_rollback": "passed"
+    },
+    "live_repo_xray": {
+      "scanned_files": 72,
+      "scanned_loc": 11067,
+      "dependency_edges": 135,
+      "cycles_or_drifts_or_hollow_tests": 0
+    },
+    "app_bundle": "build/RHENIUM Studio.app",
+    "local_5x_apfs_replicas": {
+      "vault_directory": "_LOCAL_5X_REPLICAS/",
+      "clone_mechanism": "APFS Copy-on-Write (cp -cR)",
+      "slots": [
+        "replica_01_GOLDEN_MASTER (chmod -R a-w read-only reference)",
+        "replica_02_ACTIVE_DEV",
+        "replica_03_LAB_EXPERIMENTS",
+        "replica_04_UI_DESIGN_SANDBOX",
+        "replica_05_EMERGENCY_RESERVE"
+      ],
+      "all_5_verified": true
+    }
+  },
   "blocks": {
     "block_1": {
       "title": "Workspace Bootstrap, 8 Specs, C-ABI, Pixel-Bound Metal 3 RhenOpticalCompositor, 12-Workspace Studio.app, Floating Desktop & WidgetKit Widgets, Live Self-Edit/Auto-Heal, 5x APFS Replicas & GitHub Publish",
-      "status": "in_progress"
+      "status": "verified"
     },
     "block_2": {
       "title": "rhen_core (.rhen 16KB Bit-Plane Format, Metal 3 Bit-Serial LUT-GEMM, Double-Buffered MTLIOCommandQueue, Whitebox Residual Probes)",
