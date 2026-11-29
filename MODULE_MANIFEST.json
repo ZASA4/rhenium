@@ -1,0 +1,284 @@
+{
+  "schema_version": "1.0.0",
+  "platform_identity": "RHENIUM v1.0",
+  "strict_single_workspace": true,
+  "immutable_core_kernel": [
+    {
+      "id": "core.c_abi_contract",
+      "name": "RHEN C-ABI Boundary Header",
+      "path": "rhen_core/include/rhen/rhen_c_api.h",
+      "mutability": "IMMUTABLE_CORE",
+      "description": "Locked C-ABI types bridging Swift 6, Metal 3, C++20 cores, and rhen-verify."
+    },
+    {
+      "id": "core.metal_context",
+      "name": "Metal 3 Context & Shader Compiler Gate",
+      "path": "apps/RhenOpticalCompositor/Pipeline/MetalContextSingleton.swift",
+      "mutability": "IMMUTABLE_CORE",
+      "description": "Hardware Apple M3 Pro MTLDevice singleton, pipeline cache, and live MSL 3.0 validator."
+    },
+    {
+      "id": "core.silicon_telemetry",
+      "name": "Live Silicon Telemetry Engine",
+      "path": "apps/SharedCore/SiliconTelemetryEngine.swift",
+      "mutability": "IMMUTABLE_CORE",
+      "description": "Real mach host_statistics64 RAM banks, Metal working set, FPS, thermal, and NVMe sensor reader."
+    },
+    {
+      "id": "core.auto_heal_doctor",
+      "name": "Transactional Self-Edit & Auto-Heal Doctor",
+      "path": "apps/SharedCore/AutoHealDoctor.swift",
+      "mutability": "IMMUTABLE_CORE",
+      "description": "Pre-edit checkpointing, JSON/ABI + Metal compiler gate, non-destructive _quarantine/ isolation, and hot rollback."
+    },
+    {
+      "id": "core.replica_vault",
+      "name": "5x APFS CoW Local Replica Vault Controller",
+      "path": "apps/SharedCore/ReplicaVaultController.swift",
+      "mutability": "IMMUTABLE_CORE",
+      "description": "Manages 5 standalone APFS Copy-on-Write project replicas including read-only replica_01_GOLDEN_MASTER."
+    }
+  ],
+  "lineage_trust_bridges": [
+    {
+      "codename": "EigenVault",
+      "subsystem": "rhen_core::whitebox_probes & .rhen-cart",
+      "role": "Spectral subspace isolation, orthogonal policy steering vectors, and rank-isolated cartridge unlearning.",
+      "target_workspace": "ws.model_forge"
+    },
+    {
+      "codename": "TaintWire",
+      "subsystem": "symbolic_engine::slice_graph & data_shadow",
+      "role": "End-to-end dynamic information-flow taint tracking across prompts, tool calls, caches, and vector stores.",
+      "target_workspace": "ws.data_shadow"
+    },
+    {
+      "codename": "ZeroShadow",
+      "subsystem": "forensic_labs::data_shadow",
+      "role": "Strict 3-state cryptographic deletion audit (VERIFIED_DELETED, NOT_FOUND, UNVERIFIABLE) and cache re-emergence probes.",
+      "target_workspace": "ws.data_shadow"
+    },
+    {
+      "codename": "MemDrift",
+      "subsystem": "forensic_labs::diff_lab & SiliconTelemetryEngine",
+      "role": "Unified Memory residency bank telemetry and FP16-vs-BitPlane activation distribution drift spectroscopy.",
+      "target_workspace": "ws.diff_lab"
+    },
+    {
+      "codename": "ProofTensor",
+      "subsystem": "rhen-verify (<1,500 LOC Zero-AI TCB)",
+      "role": "Bifurcated cryptographic integrity (SHA-256/Merkle) vs mathematical/empirical correctness proof verification.",
+      "target_workspace": "ws.zero_ai_verifier"
+    },
+    {
+      "codename": "Mishkat",
+      "subsystem": "RhenOpticalCompositor",
+      "role": "Snell's law IOR=1.48 Liquid-Glass optical refraction, Dual-Kawase Z-blur, G3 concentric squircles, and EN/AR spatial typography.",
+      "target_workspace": "ws.live_ui_editor"
+    }
+  ],
+  "hot_editable_shaders": [
+    {
+      "id": "shader.liquid_glass",
+      "name": "LiquidGlassPixelEffect.metal",
+      "path": "apps/RhenOpticalCompositor/Shaders/LiquidGlassPixelEffect.metal",
+      "entry_points": ["liquidGlassVertex", "liquidGlassFragment"],
+      "bound_views": ["LiquidGlassSlab", "DesktopFloatingWidgetPanel"]
+    },
+    {
+      "id": "shader.dual_kawase",
+      "name": "DualKawaseBlur.metal",
+      "path": "apps/RhenOpticalCompositor/Shaders/DualKawaseBlur.metal",
+      "entry_points": ["kawaseBackdropSynthKernel", "kawaseDownsampleKernel", "kawaseUpsampleKernel"],
+      "bound_views": ["LiquidGlassSlab", "SpatialStudioShell"]
+    },
+    {
+      "id": "shader.liquid_squircle",
+      "name": "LiquidSquircleSDF.metal",
+      "path": "apps/RhenOpticalCompositor/Shaders/LiquidSquircleSDF.metal",
+      "entry_points": ["liquidSquircleVertex", "liquidSquircleFragment"],
+      "bound_views": ["DynamicOpticalCapsule", "MorphingSpatialDock"]
+    },
+    {
+      "id": "shader.chiplet_stack_3d",
+      "name": "ChipletStack3D.metal",
+      "path": "apps/RhenOpticalCompositor/Shaders/ChipletStack3D.metal",
+      "entry_points": ["chipletStackVertex", "chipletStackFragment"],
+      "bound_views": ["MetalChipletStack3DView", "Silicon3DStackHUDView"]
+    },
+    {
+      "id": "shader.compute_graph_120hz",
+      "name": "ComputeGraph120Hz.metal",
+      "path": "apps/RhenOpticalCompositor/Shaders/ComputeGraph120Hz.metal",
+      "entry_points": ["verletGraphStepKernel", "bezierEdgeVertex", "bezierEdgeFragment", "graphNodeVertex", "graphNodeFragment"],
+      "bound_views": ["MetalComputeGraphView", "RepoXRayView", "AgentAutopsyView", "DataShadowView", "ProjectFactoryAndDebateView"]
+    },
+    {
+      "id": "shader.telemetry_scope_120hz",
+      "name": "TelemetryScope120Hz.metal",
+      "path": "apps/RhenOpticalCompositor/Shaders/TelemetryScope120Hz.metal",
+      "entry_points": ["telemetryScopeVertex", "telemetryScopeFragment"],
+      "bound_views": ["MetalOscilloscopeView", "Silicon3DStackHUDView", "ModelDiffLabView", "FloatingTelemetryLoupe"]
+    }
+  ],
+  "hot_editable_workspaces": [
+    {
+      "id": "ws.project_factory",
+      "order": 1,
+      "title_en": "Project Factory & Debate",
+      "title_ar": "مصنع المشاريع والمناظرة",
+      "symbol": "cpu.fill",
+      "accent_hex": "#76B900",
+      "source_path": "apps/MacStudio/Workspaces/ProjectFactoryAndDebateView.swift",
+      "enabled": true,
+      "pinned_in_dock": true
+    },
+    {
+      "id": "ws.silicon_3d_hud",
+      "order": 2,
+      "title_en": "3D Chiplet & Silicon HUD",
+      "title_ar": "مكدس الشرائح ثلاثي الأبعاد",
+      "symbol": "square.3.layers.3d.down.right",
+      "accent_hex": "#38BDF8",
+      "source_path": "apps/MacStudio/Workspaces/Silicon3DStackHUDView.swift",
+      "enabled": true,
+      "pinned_in_dock": true
+    },
+    {
+      "id": "ws.model_forge",
+      "order": 3,
+      "title_en": "RHENIUM-1 Forge & Carts",
+      "title_ar": "مسبك النماذج والخراطيش",
+      "symbol": "cube.transparent.fill",
+      "accent_hex": "#76B900",
+      "source_path": "apps/MacStudio/Workspaces/ModelForgeAndCartridgesView.swift",
+      "enabled": true,
+      "pinned_in_dock": true
+    },
+    {
+      "id": "ws.agent_autopsy",
+      "order": 4,
+      "title_en": "Agent Autopsy Lab",
+      "title_ar": "مختبر تشريح الوكلاء",
+      "symbol": "waveform.path.ecg.rectangle",
+      "accent_hex": "#F59E0B",
+      "source_path": "apps/MacStudio/Workspaces/AgentAutopsyView.swift",
+      "enabled": true,
+      "pinned_in_dock": true
+    },
+    {
+      "id": "ws.diff_lab",
+      "order": 5,
+      "title_en": "Model Differential Lab",
+      "title_ar": "مختبر التباين التفاضلي",
+      "symbol": "chart.xyaxis.line",
+      "accent_hex": "#38BDF8",
+      "source_path": "apps/MacStudio/Workspaces/ModelDiffLabView.swift",
+      "enabled": true,
+      "pinned_in_dock": true
+    },
+    {
+      "id": "ws.prompt_compiler",
+      "order": 6,
+      "title_en": "Prompt Compiler",
+      "title_ar": "مترجم السياسات الصوري",
+      "symbol": "terminal.fill",
+      "accent_hex": "#76B900",
+      "source_path": "apps/MacStudio/Workspaces/PromptCompilerView.swift",
+      "enabled": true,
+      "pinned_in_dock": true
+    },
+    {
+      "id": "ws.data_shadow",
+      "order": 7,
+      "title_en": "Data Shadow Lab",
+      "title_ar": "مختبر ظل البيانات",
+      "symbol": "shield.lefthalf.filled.badge.checkmark",
+      "accent_hex": "#EF4444",
+      "source_path": "apps/MacStudio/Workspaces/DataShadowView.swift",
+      "enabled": true,
+      "pinned_in_dock": true
+    },
+    {
+      "id": "ws.repo_xray",
+      "order": 8,
+      "title_en": "Repo X-Ray Live",
+      "title_ar": "الأشعة السينية للمستودع",
+      "symbol": "point.3.connected.trianglepath.dotted",
+      "accent_hex": "#38BDF8",
+      "source_path": "apps/MacStudio/Workspaces/RepoXRayView.swift",
+      "enabled": true,
+      "pinned_in_dock": true
+    },
+    {
+      "id": "ws.governance_6teams",
+      "order": 9,
+      "title_en": "Governance & 6-Teams",
+      "title_ar": "الحوكمة والفرق الستة",
+      "symbol": "checkmark.shield.fill",
+      "accent_hex": "#F59E0B",
+      "source_path": "apps/MacStudio/Workspaces/GovernanceAnd6TeamsView.swift",
+      "enabled": true,
+      "pinned_in_dock": true
+    },
+    {
+      "id": "ws.live_ui_editor",
+      "order": 10,
+      "title_en": "Optical UI & Widgets",
+      "title_ar": "استوديو البصريات والودجت",
+      "symbol": "slider.horizontal.below.square.and.square.filled",
+      "accent_hex": "#38BDF8",
+      "source_path": "apps/MacStudio/Workspaces/LiveUIAndWidgetEditorView.swift",
+      "enabled": true,
+      "pinned_in_dock": true
+    },
+    {
+      "id": "ws.self_edit_replicas",
+      "order": 11,
+      "title_en": "Self-Edit & 5x Replicas",
+      "title_ar": "التعديل الذاتي والنسخ الخمس",
+      "symbol": "externaldrive.fill.badge.checkmark",
+      "accent_hex": "#76B900",
+      "source_path": "apps/MacStudio/Workspaces/SelfEditAnd5xReplicaForgeView.swift",
+      "enabled": true,
+      "pinned_in_dock": true
+    },
+    {
+      "id": "ws.zero_ai_verifier",
+      "order": 12,
+      "title_en": "Zero-AI Proof Verifier",
+      "title_ar": "مدقق البراهين الصارم",
+      "symbol": "lock.doc.fill",
+      "accent_hex": "#76B900",
+      "source_path": "apps/MacStudio/Workspaces/ZeroAIVerifierView.swift",
+      "enabled": true,
+      "pinned_in_dock": true
+    }
+  ],
+  "hot_editable_widgets": [
+    {
+      "id": "widget.silicon_memory",
+      "title_en": "Silicon & Memory Lens",
+      "title_ar": "عدسة السيليكون والذاكرة",
+      "source_path": "apps/Widgets/SiliconMemoryLensWidget.swift"
+    },
+    {
+      "id": "widget.data_shadow_shield",
+      "title_en": "Data Shadow Shield",
+      "title_ar": "درع ظل البيانات",
+      "source_path": "apps/Widgets/DataShadowShieldWidget.swift"
+    },
+    {
+      "id": "widget.trust_doctor_pulse",
+      "title_en": "Trust & Doctor Pulse",
+      "title_ar": "نبض الثقة والطبيب الذاتي",
+      "source_path": "apps/Widgets/TrustAndDoctorPulseWidget.swift"
+    },
+    {
+      "id": "widget.quick_cartridge_switch",
+      "title_en": "Quick Cartridge Switch",
+      "title_ar": "مبدل الخراطيش السريع",
+      "source_path": "apps/Widgets/QuickCartridgeSwitchWidget.swift"
+    }
+  ]
+}

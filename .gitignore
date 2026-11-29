@@ -1,0 +1,46 @@
+# RHENIUM v1.0 — Strict Build, Vault & Weight Exclusions
+
+# Build Artifacts & Derived Data
+.build/
+build/
+DerivedData/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+*.o
+*.a
+*.dylib
+*.so
+*.metallib
+*.air
+
+# Apple & IDE Metadata
+.DS_Store
+.swiftpm/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserdata
+xcuserdata/
+Icon?
+
+# Sovereign Local 5x APFS CoW Vault & Auto-Heal Checkpoints
+_LOCAL_5X_REPLICAS/
+_quarantine/
+
+# External Raw Model Weights & Cartridges (Never Committed to Git)
+models_weights/
+*.safetensors
+*.gguf
+*.rhen
+*.rhen-cart
+*.mlx
+*.pt
+*.pth
+*.bin
+
+# Python / MLX Local Env
+.venv/
+__pycache__/
+*.pyc

@@ -1,0 +1,54 @@
+{
+  "identity": "RHENIUM v1.0",
+  "version_lock": "1.0.0",
+  "repository": "https://github.com/ZASA4/rhenium",
+  "owner": {
+    "name": "ZAID SALAH ABDULWAHHAB ALHASHIMI",
+    "email": "drzaidsaaa971@gmail.com",
+    "github": "ZASA4"
+  },
+  "hardware_baseline": {
+    "primary_studio_machine": "Apple MacBook Pro (Apple M3 Pro)",
+    "cpu_brand": "Apple M3 Pro",
+    "unified_memory_bytes": 19327352832,
+    "unified_memory_gb": 18.0,
+    "nvme_volume_capacity_gib": 926,
+    "nvme_available_gib_at_audit": 294,
+    "os": "macOS 27.2 (Build 26B123)",
+    "standalone_edge_targets": [
+      "iPad Pro M5 13-inch (256GB) — RHENIUM v1.0 Edge-Pro",
+      "iPhone 15 Pro Max (256GB) — RHENIUM v1.0 Pocket"
+    ],
+    "clustering_mode": "100% Standalone Single-Device (Zero Cables, Zero Cloud)"
+  },
+  "toolchain_audit": {
+    "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)",
+    "clangxx": "Apple clang version 21.0.0 (clang-2100.3.34.2)",
+    "metal_compilation": "Runtime MTLDevice.makeLibrary(source:options:) on Apple M3 Pro GPU (MSL 3.0+)",
+    "python3": "Python 3.15.2",
+    "git": "git version 2.56.0",
+    "gh_cli": "gh version 2.103.3 (authenticated as ZASA4)"
+  },
+  "blocks": {
+    "block_1": {
+      "title": "Workspace Bootstrap, 8 Specs, C-ABI, Pixel-Bound Metal 3 RhenOpticalCompositor, 12-Workspace Studio.app, Floating Desktop & WidgetKit Widgets, Live Self-Edit/Auto-Heal, 5x APFS Replicas & GitHub Publish",
+      "status": "in_progress"
+    },
+    "block_2": {
+      "title": "rhen_core (.rhen 16KB Bit-Plane Format, Metal 3 Bit-Serial LUT-GEMM, Double-Buffered MTLIOCommandQueue, Whitebox Residual Probes)",
+      "status": "pending"
+    },
+    "block_3": {
+      "title": "rhen-cc / RHEN-IR SSA Super-Compiler, CoW Paged KV-Tree, Symbolic PDA/CEGIS/6-Team Governance Engine & rhen-verify (<1,500 LOC Zero-AI TCB)",
+      "status": "pending"
+    },
+    "block_4": {
+      "title": "Native C++20/Python Implementations of All 5 Forensic Labs & rhen-doctor C-ABI Self-Heal Daemon",
+      "status": "pending"
+    },
+    "block_5": {
+      "title": "Sovereign Local Model Forge (RHENIUM-1 Core/Reason/Code/Edge/Router, .rhen-cart Unlearning, Edge Slicer, Real M3 Pro Benchmarks & Release v1.0.0)",
+      "status": "pending"
+    }
+  }
+}
