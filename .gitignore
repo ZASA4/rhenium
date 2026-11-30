@@ -42,5 +42,11 @@ models_weights/
 
 # Python / MLX Local Env
 .venv/
+backend/.venv/
+backend/data/
 __pycache__/
 *.pyc
+
+# Web Studio Build & Dependencies
+web_studio/node_modules/
+web_studio/dist/

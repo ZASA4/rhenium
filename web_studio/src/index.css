@@ -1,0 +1,182 @@
+@import "tailwindcss";
+@import "@fontsource/ibm-plex-sans-arabic/400.css";
+@import "@fontsource/ibm-plex-sans-arabic/500.css";
+@import "@fontsource/ibm-plex-sans-arabic/600.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+
+/* =========================================================================
+   RHENIUM v1.0 — Approved Calm Design System Tokens (100% Logical Props)
+   ========================================================================= */
+
+:root,
+[data-theme="light"] {
+  --bg: #FFFFFF;
+  --text: #090A0D;
+  --primary: #0F1115;
+  --secondary: #ECEEF2;
+  --accent: #404142;
+
+  --surface-elevated: #F8F9FB;
+  --surface-subtle: #F3F4F7;
+  --border-hairline: rgba(9, 10, 13, 0.08);
+  --border-strong: rgba(9, 10, 13, 0.16);
+  --text-muted: rgba(9, 10, 13, 0.58);
+  --primary-fg: #FFFFFF;
+
+  --vs-bg: #060709;
+  --vs-text: #F2F4F7;
+  --vs-primary: #BBF246;
+  --vs-secondary: #15171E;
+  --vs-accent: #E2E8F0;
+
+  --ui-font-size: 14.5px;
+  --ui-radius: 14px;
+}
+
+[data-theme="dark"] {
+  --bg: #0C0D10;
+  --text: #F0F2F5;
+  --primary: #E6E8EC;
+  --secondary: #1E2028;
+  --accent: #7C8290;
+
+  --surface-elevated: #12141A;
+  --surface-subtle: #161820;
+  --border-hairline: rgba(240, 242, 245, 0.08);
+  --border-strong: rgba(240, 242, 245, 0.16);
+  --text-muted: rgba(240, 242, 245, 0.58);
+  --primary-fg: #0C0D10;
+}
+
+[data-video-preset="1"] {
+  --vs-bg: #060709;
+  --vs-text: #F2F4F7;
+  --vs-primary: #BBF246;
+  --vs-secondary: #15171E;
+  --vs-accent: #E2E8F0;
+}
+
+[data-video-preset="2"] {
+  --vs-bg: #060709;
+  --vs-text: #F2F4F7;
+  --vs-primary: #BBF246;
+  --vs-secondary: #15171E;
+  --vs-accent: #F59E0B;
+}
+
+* {
+  box-sizing: border-box;
+  border-color: var(--border-hairline);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  font-size: var(--ui-font-size);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
+}
+
+[dir="rtl"] body {
+  font-family: "IBM Plex Sans Arabic", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent);
+}
+
+/* Streamdown prose polish using purely logical properties */
+.rhenium-prose {
+  color: var(--text);
+  word-break: break-word;
+}
+.rhenium-prose p {
+  margin-block: 0.65em;
+}
+.rhenium-prose p:first-child {
+  margin-block-start: 0;
+}
+.rhenium-prose p:last-child {
+  margin-block-end: 0;
+}
+.rhenium-prose h1,
+.rhenium-prose h2,
+.rhenium-prose h3,
+.rhenium-prose h4 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-block-start: 1.15em;
+  margin-block-end: 0.45em;
+}
+.rhenium-prose ul,
+.rhenium-prose ol {
+  padding-inline-start: 1.35em;
+  margin-block: 0.6em;
+}
+.rhenium-prose li {
+  margin-block: 0.25em;
+}
+.rhenium-prose pre {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  padding: 0.85rem 1rem;
+  overflow-x: auto;
+  margin-block: 0.85em;
+  font-size: 13px;
+}
+.rhenium-prose code:not(pre code) {
+  background: var(--secondary);
+  padding: 0.12em 0.4em;
+  border-radius: 5px;
+  font-size: 0.88em;
+}
+.rhenium-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-block: 0.85em;
+  font-size: 13.5px;
+}
+.rhenium-prose th,
+.rhenium-prose td {
+  border: 1px solid var(--border-hairline);
+  padding: 0.5rem 0.75rem;
+  text-align: start;
+}
+.rhenium-prose th {
+  background: var(--surface-subtle);
+  font-weight: 600;
+}
+.rhenium-prose blockquote {
+  border-inline-start: 3px solid var(--accent);
+  padding-inline-start: 0.85rem;
+  margin-inline: 0;
+  color: var(--text-muted);
+}

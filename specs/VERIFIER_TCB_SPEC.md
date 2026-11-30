@@ -8,7 +8,7 @@ An AI model must never act as the sole judge of its own safety, security, or cor
 2. **Zero Network / Dynamic Loading:** No sockets (`socket`, `connect`), no `dlopen`, and no mutable environment configuration.
 3. **Deterministic Finite Termination:** Every loop in `rhen-verify` is bounded by explicit structural header counts (`max_merkle_depth <= 32`, `max_proof_steps <= 65536`), guaranteeing linear-time `O(N)` verification without divergence.
 
-## 3. Mandatory Bifurcation of Trust (`ProofTensor` Contract)
+## 3. Mandatory Bifurcation of Trust (proof-bifurcation Contract)
 `rhen-verify` and the `ZeroAIVerifierView` workspace enforce a strict two-axis verdict (`rhen_proof_verdict_t` in `rhen_c_api.h`). Neither axis ever implies the other:
 
 ### Axis A — Cryptographic Integrity (`cryptographic_integrity_valid`)
@@ -19,7 +19,7 @@ Proves **who** produced the artifact and **that zero bits were altered** since s
 
 ### Axis B — Mathematical & Empirical Correctness (`mathematical_correctness_valid`)
 Proves **what formal properties hold** over the artifact independent of authorship:
-- `RHEN-IR` SSA type-state and `TaintWire` non-interference check (no high-sensitivity taint reaching untrusted sink).
+- `RHEN-IR` SSA type-state and taint-tracking non-interference check (no high-sensitivity taint reaching untrusted sink).
 - Resolution / DRAT / SMT proof certificate replay confirming absence of `PromptCompiler` contradictions or `CEGIS` counterexamples.
 - Fixed-tree deterministic replay digest check when verifying `.rhen` / WASM execution traces.
 

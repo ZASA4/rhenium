@@ -15,19 +15,19 @@
 | `Die 0` | **NVMe Bit-Plane Vault** | `.rhen` 16KB-aligned `P0..P3` super-blocks | APFS page-aligned `MTLIOCommandQueue` + `MTLSharedEvent` |
 | `Die 1` | **Bit-Serial LUT-GEMM Compute** | `rhen_core` Metal 3 compute kernels | Fused register LUT dot-products (no intermediate FP16 unpack) |
 | `Die 2` | **CoW Paged KV-Tree** | Multi-branch speculative & debate cache | Copy-on-Write 16KB KV pages shared across parallel debate agents |
-| `Die 3` | **Whitebox Residual Probes (`EigenVault`)** | Uncertainty, orthogonal steering & injection projection | Per-layer epistemic entropy triggers dynamic `P2..P3` NVMe fetch |
-| `Die 4` | **Symbolic PDA + E-Graph/CEGIS (`TaintWire`)** | `rhen-cc`, `RHEN-IR`, logit masking & Z3/CDCL synthesis | Zero-probability token masking for grammar/type-state violations |
-| `Die 5` | **Zero-AI Verifier Microkernel (`ProofTensor`)** | `rhen-verify` (`< 1,500 LOC` pure C++20) | Strictly isolated TCB with zero AI, dynamic plugin, or network code |
-| `Die 6` | **120Hz Optical Compositor (`Mishkat`)** | `RhenOpticalCompositor` (`AppKit` + `Metal 3`) | Pixel-bound Snell `IOR = 1.48` glass, Kawase Z-blur, RK4 physics |
+| `Die 3` | **Whitebox Residual Probes ** | Uncertainty, orthogonal steering & injection projection | Per-layer epistemic entropy triggers dynamic `P2..P3` NVMe fetch |
+| `Die 4` | **Symbolic PDA + E-Graph/CEGIS ** | `rhen-cc`, `RHEN-IR`, logit masking & Z3/CDCL synthesis | Zero-probability token masking for grammar/type-state violations |
+| `Die 5` | **Zero-AI Verifier Microkernel ** | `rhen-verify` (`< 1,500 LOC` pure C++20) | Strictly isolated TCB with zero AI, dynamic plugin, or network code |
+| `Die 6` | **120Hz Optical Compositor ** | `RhenOpticalCompositor` (`AppKit` + `Metal 3`) | Pixel-bound Snell `IOR = 1.48` glass, Kawase Z-blur, RK4 physics |
 
 ## 3. Lineage Trust Bridges
 Six foundational research pillars converge inside `RHENIUM v1.0`:
-1. **`EigenVault` -> `whitebox_probes` & `.rhen-cart`:** Spectral subspace isolation, orthogonal policy steering vectors, and rank-isolated (~25MB) domain cartridges supporting provable mathematical unlearning.
-2. **`TaintWire` -> `slice_graph` & `data_shadow`:** Dynamic information-flow taint propagation across prompts, tool invocations, caches, embeddings, and derived summaries.
-3. **`ZeroShadow` -> `data_shadow`:** Tri-state deletion verification (`VERIFIED_DELETED`, `NOT_FOUND`, `UNVERIFIABLE`) paired with cache/memory re-emergence stress probes.
-4. **`MemDrift` -> `diff_lab` & `SiliconTelemetryEngine`:** Live Unified Memory bank residency instrumentation and FP16-vs-BitPlane activation distribution spectroscopy.
-5. **`ProofTensor` -> `rhen-verify`:** Strict separation of Cryptographic Integrity (SHA-256, Merkle root, Ed25519 signature) from Mathematical & Empirical Correctness (type-state, SMT/CDCL proof obligations, fixed-tree GPU determinism).
-6. **`Mishkat` -> `RhenOpticalCompositor`:** Physical optics UI rendering (Snell refraction, RGB bevel dispersion, Fresnel rim catchlights, Concentric G3 Squircles, and bidirectional `EN (LTR) <-> AR (RTL)` spatial typography).
+1. **spectral-isolation -> `whitebox_probes` & `.rhen-cart`:** Spectral subspace isolation, orthogonal policy steering vectors, and rank-isolated (~25MB) domain cartridges supporting provable mathematical unlearning.
+2. **taint-tracking -> `slice_graph` & `data_shadow`:** Dynamic information-flow taint propagation across prompts, tool invocations, caches, embeddings, and derived summaries.
+3. **deletion-audit -> `data_shadow`:** Tri-state deletion verification (`VERIFIED_DELETED`, `NOT_FOUND`, `UNVERIFIABLE`) paired with cache/memory re-emergence stress probes.
+4. **drift-telemetry -> `diff_lab` & `SiliconTelemetryEngine`:** Live Unified Memory bank residency instrumentation and FP16-vs-BitPlane activation distribution spectroscopy.
+5. **proof-bifurcation -> `rhen-verify`:** Strict separation of Cryptographic Integrity (SHA-256, Merkle root, Ed25519 signature) from Mathematical & Empirical Correctness (type-state, SMT/CDCL proof obligations, fixed-tree GPU determinism).
+6. **optical-compositor -> `RhenOpticalCompositor`:** Physical optics UI rendering (Snell refraction, RGB bevel dispersion, Fresnel rim catchlights, Concentric G3 Squircles, and bidirectional `EN (LTR) <-> AR (RTL)` spatial typography).
 
 ## 4. Five-Block Execution Roadmap
 - **Block 1 (Complete in v1.0 Bootstrap):** Authoritative specifications, `rhen_c_api.h`, pixel-bound 6-shader `RhenOpticalCompositor`, live M3 Pro hardware telemetry, live `Repo X-Ray` scanner, transactional manual+automatic `LiveSelfEditEngine` & `AutoHealDoctor`, 12-workspace `RHENIUM Studio.app`, Floating Desktop + `WidgetKit` Liquid-Glass widgets, `Edge-Pro` & `Pocket` shells, and 5x APFS CoW Local Replicas.

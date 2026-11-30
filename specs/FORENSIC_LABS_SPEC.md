@@ -11,7 +11,7 @@ Every forensic finding in `RHENIUM v1.0` must report explicit **Evidence Links**
 - **Counterfactual Replay:** Switches branches on the `CoW Paged KV-Tree` ("What if Tool `X` returned timeout?", "What if Memory Slot `Y` was masked?") and reports downstream causal delta, confidence score, and non-deterministic external API boundaries.
 
 ## Lab 2 — Model Differential Lab (`diff_lab` / `ModelDiffLabView`)
-- **Objective:** Quantify behavioral and internal representation drift across quantization (`FP16` vs `.rhen` `P0..P3`), fine-tuning (`Base` vs `QLoRA` `.rhen-cart`), or prompt revisions (`MemDrift` bridge).
+- **Objective:** Quantify behavioral and internal representation drift across quantization (`FP16` vs `.rhen` `P0..P3`), fine-tuning (`Base` vs `QLoRA` `.rhen-cart`), or prompt revisions .
 - **120Hz Activation Drift Spectrogram:** Dual-distribution oscilloscope (`TelemetryScope120Hz.metal`) plotting Jensen-Shannon divergence, cosine residual shift, and top-k logit rank inversions across transformer layers.
 - **Metamorphic & Property-Based Suites:** Evaluates semantic invariance under variable renaming, instruction reordering, and EN/AR translation.
 - **Minimal Counterexample Shrinker:** Delta-debugs failing inputs down to the shortest token sequence reproducing a behavioral regression.
@@ -27,7 +27,7 @@ Every forensic finding in `RHENIUM v1.0` must report explicit **Evidence Links**
 - **Outputs:** Compiled `RHEN-IR` rule table, synthesized adversarial test cases, and runtime policy monitor hooks.
 
 ## Lab 4 — Data Shadow Lab (`data_shadow` / `DataShadowView`)
-- **Objective:** Track sensitive token residency, taint reachability (`TaintWire`), and cryptographic erasure (`ZeroShadow`) across primary files and auxiliary AI stores.
+- **Objective:** Track sensitive token residency, taint reachability , and cryptographic erasure (deletion-audit) across primary files and auxiliary AI stores.
 - **Monitored Store Classes:** (1) Workspace Source/Config Files (live disk scan), (2) Agent Episodic Memory, (3) Prompt/KV Cache, (4) Local Vector Index, (5) Debug/Crash Logs, (6) Temporary Staging Files, (7) Dense Embeddings, and (8) Derived Summaries.
 - **Cache / Memory Re-emergence Probe:** Tests whether deleted identifiers resurface via prefix completion, embedding nearest-neighbor inversion, or summary leakage.
 - **Strict 3-State Deletion Classification (`rhen_deletion_verdict_t`):**

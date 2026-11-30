@@ -7,12 +7,12 @@
 3. **Stage 03 — Systems & Silicon Architecture:** Module topology, memory budgets, C-ABI contracts, failure domains.
 4. **Stage 04 — Spatial & Accessible UI/UX Design:** Optical hierarchy, concentric geometry, EN/AR RTL parity, WCAG contrast & keyboard flow.
 5. **Stage 05 — Deterministic Implementation:** Idiomatic source synthesis under `Compiled PDA` grammar & type-state logit masking.
-6. **Stage 06 — Security Hardening & Taint Isolation:** Threat surface closure, `TaintWire` sink guards, cryptographic sealing.
+6. **Stage 06 — Security Hardening & Taint Isolation:** Threat surface closure, taint-tracking sink guards, cryptographic sealing.
 7. **Stage 07 — Automated QA, Property & Chaos Verification:** Unit, metamorphic, fuzz, and `AutoHealDoctor` fault-injection tests.
 8. **Stage 08 — Multi-Agent Adversarial Review (`CEGIS`):** Red/Blue/Purple counterexample search pruning flawed `CoW KV-Tree` branches.
 9. **Stage 09 — Iterative Refinement & Performance Tuning:** Latency, Unified Memory footprint, and zero-allocation hot-path optimization.
 10. **Stage 10 — Standards Compliance & Cryptographic Release:** `rhen-verify` `.rhen-proof` generation and standard gate audit.
-11. **Stage 11 — Continuous Telemetry, Drift Watch & Unlearning:** Live `SiliconTelemetryEngine`, `MemDrift`, and `.rhen-cart` lifecycle maintenance.
+11. **Stage 11 — Continuous Telemetry, Drift Watch & Unlearning:** Live `SiliconTelemetryEngine`, drift-telemetry, and `.rhen-cart` lifecycle maintenance.
 
 ## 2. Ten Mandatory Project Artifacts
 Every factory project synthesizes and tracks **10 structured engineering artifacts**:
@@ -55,11 +55,11 @@ Every factory project synthesizes and tracks **10 structured engineering artifac
 - `ISO/IEC 25010` (Systems & Software Quality Models)
 - `NIST SSDF (SP 800-218)` (Secure Software Development Framework)
 - `WCAG 2.2 AA/AAA` (Visual Contrast, Focus Navigation, RTL Parity)
-- `GDPR / Sovereign Data Privacy` (Right to Erasure -> `ZeroShadow` + `.rhen-cart` Mathematical Unlearning)
+- `GDPR / Sovereign Data Privacy` (Right to Erasure -> deletion-audit + `.rhen-cart` Mathematical Unlearning)
 
 ### Six Coordinated Security Exercise Teams
 - **Red Team (Offensive Adversarial):** Synthesizes prompt injections, multi-step policy bypasses, and boundary fuzz inputs.
-- **Blue Team (Defensive Hardening):** Authors `Compiled PDA` masks, `TaintWire` sanitizers, and memory bounds guards.
+- **Blue Team (Defensive Hardening):** Authors `Compiled PDA` masks, taint-tracking sanitizers, and memory bounds guards.
 - **Purple Team (Collaborative Feedback Loop):** Converts Red counterexamples into permanent regression predicates in `diff_lab` and `CEGIS`.
 - **White Team (Arbiter, Rules & `rhen-verify` Audit):** Enforces exercise scope, compliance mapping, and `<1,500 LOC` TCB verification.
 - **Green Team (Resilience, `AutoHealDoctor` & Eco-Efficiency):** Optimizes self-healing recovery, thermal headroom, and energy per token on Apple Silicon.

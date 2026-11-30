@@ -26,6 +26,6 @@ Channels are permuted offline using calibration Hessian/activation norms so co-a
 - **Bit-Exact GPU Determinism:** Floating-point non-associativity across threadgroups is eliminated by enforcing a **Fixed-Arity Pairwise Reduction Tree** inside threadgroup shared memory (`threadgroup float`) with canonical tile ordering, guaranteeing identical bit-for-bit logits across repeated executions on `Apple M3 Pro`.
 
 ## 5. Isolated `.rhen-cart` (~25MB) Cartridges & Provable Mathematical Unlearning
-Domain adaptations (`RHENIUM-1` cartridges) are stored as rank-isolated spectral deltas (`.rhen-cart`, target ~25MB) orthogonalized against the frozen base `.rhen` trunk (`EigenVault` subspace constraint):
+Domain adaptations (`RHENIUM-1` cartridges) are stored as rank-isolated spectral deltas (`.rhen-cart`, target ~25MB) orthogonalized against the frozen base `.rhen` trunk (spectral-isolation subspace constraint):
 - Base `.rhen` pages remain strictly read-only (`PROT_READ`).
 - Unmounting and deleting a `.rhen-cart` file zeroes its memory-mapped pages (`memset_s`), evicts associated `CoW Paged KV-Tree` branches, and produces a verifiable SHA-256 zero-residency receipt — achieving **100% mathematical unlearning** of cartridge-specific weights with zero retraining of the base trunk.

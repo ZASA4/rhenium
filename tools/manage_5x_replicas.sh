@@ -47,6 +47,10 @@ compute_manifest_for_dir() {
     find . -type f \
       ! -name "REPLICA_SHA256.manifest" \
       ! -name ".DS_Store" \
+      ! -path "*/node_modules/*" \
+      ! -path "*/.venv/*" \
+      ! -path "*/__pycache__/*" \
+      ! -path "./backend/data/*" \
       | LC_ALL=C sort \
       | while IFS= read -r rel; do
           shasum -a 256 "${rel}"
@@ -117,6 +121,10 @@ cmd_verify() {
       find . -type f \
         ! -name "REPLICA_SHA256.manifest" \
         ! -name ".DS_Store" \
+        ! -path "*/node_modules/*" \
+        ! -path "*/.venv/*" \
+        ! -path "*/__pycache__/*" \
+        ! -path "./backend/data/*" \
         | LC_ALL=C sort \
         | while IFS= read -r rel; do
             shasum -a 256 "${rel}"
