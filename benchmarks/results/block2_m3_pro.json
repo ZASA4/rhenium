@@ -1,0 +1,66 @@
+{
+  "version": "RHENIUM v1.0",
+  "device": {
+    "name": "Apple M3 Pro",
+    "unified_memory": true,
+    "recommended_max_working_set_gb": 13.32001,
+    "os_proc_available_memory_gb": 4.62102
+  },
+  "gemv_benchmarks": [
+    {
+      "shape": "4096x1536",
+      "fp16_dense_ms": 0.23246,
+      "naive_dequant_ms": 0.25141,
+      "lut_simd_0pct_ms": 1.57207,
+      "lut_simd_30pct_ms": 1.37646,
+      "lut_simd_50pct_ms": 1.25042,
+      "lut_deterministic_ms": 1.40031,
+      "refine_p2_p3_ms": 0.07548,
+      "determinism_tax_pct": -10.92564,
+      "fp16_gbps": 54.12936,
+      "lut_effective_gbps": 8.00406,
+      "fp16_ram_mb": 12.00000,
+      "rhen_base_ram_mb": 2.59499,
+      "determinism_100_runs_bit_exact": true,
+      "acc_base_2bit": {"mse": 0.95520, "rmse": 0.97735, "max_abs_err": 3.89791, "cosine_vs_fp32": 0.95725},
+      "acc_refined_4bit": {"mse": 0.05745, "rmse": 0.23968, "max_abs_err": 1.05371, "cosine_vs_fp32": 0.99731}
+    },
+    {
+      "shape": "4096x4096",
+      "fp16_dense_ms": 0.30305,
+      "naive_dequant_ms": 0.31482,
+      "lut_simd_0pct_ms": 4.27927,
+      "lut_simd_30pct_ms": 3.73873,
+      "lut_simd_50pct_ms": 3.44338,
+      "lut_deterministic_ms": 3.74510,
+      "refine_p2_p3_ms": 0.13250,
+      "determinism_tax_pct": -12.48266,
+      "fp16_gbps": 110.72060,
+      "lut_effective_gbps": 7.84116,
+      "fp16_ram_mb": 32.00000,
+      "rhen_base_ram_mb": 6.92000,
+      "determinism_100_runs_bit_exact": true,
+      "acc_base_2bit": {"mse": 2.36943, "rmse": 1.53930, "max_abs_err": 5.84845, "cosine_vs_fp32": 0.95825},
+      "acc_refined_4bit": {"mse": 0.14589, "rmse": 0.38196, "max_abs_err": 1.45512, "cosine_vs_fp32": 0.99737}
+    }
+  ],
+  "nvme_io_benchmarks": [
+    {"chunk_kb": 16, "pattern": "contiguous_superblock", "pread_ms": 0.02950, "pread_gbps": 8.88624, "mmap_ms": 0.01038, "mmap_gbps": 25.26689, "mtlio_ms": 1.02721, "mtlio_gbps": 0.25520, "mtlio_slower_than_pread": true, "mtlio_slower_than_mmap": true},
+    {"chunk_kb": 16, "pattern": "scattered_random", "pread_ms": 0.02658, "pread_gbps": 9.86097, "mmap_ms": 0.01504, "mmap_gbps": 17.42747, "mtlio_ms": 0.56558, "mtlio_gbps": 0.46349, "mtlio_slower_than_pread": true, "mtlio_slower_than_mmap": true},
+    {"chunk_kb": 64, "pattern": "contiguous_superblock", "pread_ms": 0.06408, "pread_gbps": 16.36252, "mmap_ms": 0.05029, "mmap_gbps": 20.85017, "mtlio_ms": 0.55296, "mtlio_gbps": 1.89630, "mtlio_slower_than_pread": true, "mtlio_slower_than_mmap": true},
+    {"chunk_kb": 64, "pattern": "scattered_random", "pread_ms": 0.06583, "pread_gbps": 15.92782, "mmap_ms": 0.04838, "mmap_gbps": 21.67599, "mtlio_ms": 0.39587, "mtlio_gbps": 2.64876, "mtlio_slower_than_pread": true, "mtlio_slower_than_mmap": true},
+    {"chunk_kb": 256, "pattern": "contiguous_superblock", "pread_ms": 0.21446, "pread_gbps": 19.55769, "mmap_ms": 0.20054, "mmap_gbps": 20.91495, "mtlio_ms": 0.53687, "mtlio_gbps": 7.81244, "mtlio_slower_than_pread": true, "mtlio_slower_than_mmap": true},
+    {"chunk_kb": 256, "pattern": "scattered_random", "pread_ms": 0.22475, "pread_gbps": 18.66209, "mmap_ms": 0.21721, "mmap_gbps": 19.31008, "mtlio_ms": 0.69333, "mtlio_gbps": 6.04947, "mtlio_slower_than_pread": true, "mtlio_slower_than_mmap": true},
+    {"chunk_kb": 1024, "pattern": "contiguous_superblock", "pread_ms": 0.63104, "pread_gbps": 13.29326, "mmap_ms": 0.68617, "mmap_gbps": 12.22532, "mtlio_ms": 3.41275, "mtlio_gbps": 2.45802, "mtlio_slower_than_pread": true, "mtlio_slower_than_mmap": true},
+    {"chunk_kb": 1024, "pattern": "scattered_random", "pread_ms": 0.49642, "pread_gbps": 16.89831, "mmap_ms": 0.40117, "mmap_gbps": 20.91051, "mtlio_ms": 0.47671, "mtlio_gbps": 17.59692, "mtlio_slower_than_pread": false, "mtlio_slower_than_mmap": true},
+    {"chunk_kb": 4096, "pattern": "contiguous_superblock", "pread_ms": 3.53487, "pread_gbps": 9.49240, "mmap_ms": 2.73113, "mmap_gbps": 12.28594, "mtlio_ms": 2.19600, "mtlio_gbps": 15.27980, "mtlio_slower_than_pread": false, "mtlio_slower_than_mmap": false},
+    {"chunk_kb": 4096, "pattern": "scattered_random", "pread_ms": 2.78008, "pread_gbps": 12.06957, "mmap_ms": 2.29679, "mmap_gbps": 14.60926, "mtlio_ms": 2.47725, "mtlio_gbps": 13.54503, "mtlio_slower_than_pread": false, "mtlio_slower_than_mmap": true}
+  ],
+  "whitebox_probes": {
+    "hidden_dim": 4096,
+    "mean_probe_us": 0.89151,
+    "mean_steer_us": 0.65811,
+    "injection_norm_before": 1.45927,
+    "injection_norm_after": 0.00000
+  }
+}

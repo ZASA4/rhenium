@@ -11,11 +11,13 @@ import type {
   DockMode,
   ForensicLabId,
   Lang,
+  MainView,
   MediaItem,
   MemoryItem,
+  MindMapNode,
   ModelInfo,
+  OfflineNotice,
   ReasoningEffort,
-  SidebarTab,
   SkillItem,
   TelemetryData,
   ThemeMode,
@@ -25,25 +27,24 @@ import type {
 const uid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 10)}`;
 
 interface RheniumState {
-  // Appearance & i18n
   lang: Lang;
   theme: ThemeMode;
   videoPreset: VideoPreset;
   uiFontSize: number;
   uiCompact: boolean;
 
-  // Navigation & layout
   sidebarOpen: boolean;
-  sidebarTab: SidebarTab;
+  mainView: MainView;
   canvasOpen: boolean;
   canvasMode: CanvasMode;
   activeLab: ForensicLabId;
+  mindMapCanvasMessageId: string | null;
   settingsOpen: boolean;
   searchOpen: boolean;
 
-  // Active controls
   models: ModelInfo[];
   ollamaOnline: boolean;
+  anyLiveLlm: boolean;
   selectedModelId: string;
   selectedVideoModelId: string;
   selectedImageModelId: string;
@@ -55,26 +56,23 @@ interface RheniumState {
   videoAnchorName: string | null;
   draftPrompt: string;
 
-  // Live data
   telemetry: TelemetryData | null;
   conversations: ConversationSummary[];
   activeConversationId: string | null;
   messages: ChatMessage[];
   streaming: boolean;
+  interveningMessageId: string | null;
   abortController: AbortController | null;
 
-  // Canvas artifacts & video takes
   codeTabs: CodeArtifact[];
   activeCodeTabId: string | null;
   videoTakes: MediaItem[];
   activeVideoTakeId: string | null;
 
-  // Vault, Skills, Memory
   mediaVault: MediaItem[];
   skills: SkillItem[];
   memory: MemoryItem[];
 
-  // Actions
   init: () => Promise<void>;
   refreshTelemetry: () => Promise<void>;
   refreshModels: () => Promise<void>;
@@ -88,10 +86,11 @@ interface RheniumState {
   setUiFontSize: (size: number) => void;
   setUiCompact: (compact: boolean) => void;
   setSidebarOpen: (open: boolean) => void;
-  setSidebarTab: (tab: SidebarTab) => void;
+  setMainView: (view: MainView) => void;
   setCanvasOpen: (open: boolean) => void;
   setCanvasMode: (mode: CanvasMode) => void;
   openLab: (lab: ForensicLabId) => void;
+  openMindMapInCanvas: (messageId: string) => void;
   setSettingsOpen: (open: boolean) => void;
   setSearchOpen: (open: boolean) => void;
 
@@ -113,7 +112,14 @@ interface RheniumState {
 
   sendPrompt: (prompt: string, attachments?: ChatAttachment[]) => Promise<void>;
   stopStreaming: () => void;
-  reRunFromEditedThought: (messageId: string, editedThinking: string) => Promise<void>;
+  pauseAndIntervene: (messageId: string) => void;
+  clearIntervention: () => void;
+  resumeFromMindMap: (
+    messageId: string,
+    editedNodes: MindMapNode[],
+    steeringConstraints: string[],
+    draftResponsePrefix?: string
+  ) => Promise<void>;
   switchVariant: (messageId: string, delta: number) => void;
 
   openCodeArtifact: (artifact: CodeArtifact) => void;
@@ -176,22 +182,24 @@ async function readSseStream(
 
 export const useRheniumStore = create<RheniumState>((set, get) => ({
   lang: "en",
-  theme: "light", // DEFAULT ON LAUNCH: Light Mode (#FFFFFF)
-  videoPreset: "1", // DEFAULT IN VIDEO: Preset 1 (Laser Green + Silver)
+  theme: "light",
+  videoPreset: "1",
   uiFontSize: 14.5,
   uiCompact: false,
 
   sidebarOpen: true,
-  sidebarTab: "chats",
+  mainView: "chat",
   canvasOpen: false,
   canvasMode: "code",
   activeLab: "repo-xray",
+  mindMapCanvasMessageId: null,
   settingsOpen: false,
   searchOpen: false,
 
   models: [],
   ollamaOnline: false,
-  selectedModelId: "rhenium-1-core",
+  anyLiveLlm: false,
+  selectedModelId: "",
   selectedVideoModelId: "ltx-video-2b",
   selectedImageModelId: "flux-1-schnell-local",
   effort: "medium",
@@ -207,6 +215,7 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
   activeConversationId: null,
   messages: [],
   streaming: false,
+  interveningMessageId: null,
   abortController: null,
 
   codeTabs: [
@@ -214,8 +223,8 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
       id: "welcome_doc",
       title: "notes.md",
       language: "markdown",
-      content: "# RHENIUM v1.0 Workspace\n\nUse this live split-view canvas to inspect code, compare diffs, or review generated video takes.",
-      originalContent: "# RHENIUM v1.0 Workspace\n\nUse this live split-view canvas to inspect code, compare diffs, or review generated video takes.",
+      content: "# RHENIUM v1.0 Workspace\n\nLive split-view editor, preview, and diff canvas.",
+      originalContent: "# RHENIUM v1.0 Workspace\n\nLive split-view editor, preview, and diff canvas.",
     },
   ],
   activeCodeTabId: "welcome_doc",
@@ -243,7 +252,7 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
       const r = await fetch("/api/system/telemetry");
       if (r.ok) set({ telemetry: await r.json() });
     } catch {
-      // ignore offline
+      // ignore
     }
   },
 
@@ -252,7 +261,16 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
       const r = await fetch("/api/models");
       if (r.ok) {
         const data = await r.json();
-        set({ models: data.models ?? [], ollamaOnline: Boolean(data.ollama_online) });
+        const models: ModelInfo[] = data.models ?? [];
+        const liveChat = models.filter((m) => m.category === "chat" && m.status === "live");
+        set((st) => ({
+          models,
+          ollamaOnline: Boolean(data.ollama_online),
+          anyLiveLlm: Boolean(data.any_live_llm),
+          selectedModelId: liveChat.some((m) => m.id === st.selectedModelId)
+            ? st.selectedModelId
+            : liveChat[0]?.id ?? "",
+        }));
       }
     } catch {
       // ignore
@@ -322,21 +340,23 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
 
   setUiCompact: (uiCompact) => set({ uiCompact }),
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
-  setSidebarTab: (sidebarTab) => set({ sidebarTab }),
+  setMainView: (mainView) => set({ mainView }),
   setCanvasOpen: (canvasOpen) => set({ canvasOpen }),
   setCanvasMode: (canvasMode) => set({ canvasMode, canvasOpen: true }),
   openLab: (activeLab) => set({ activeLab, canvasMode: "labs", canvasOpen: true }),
+  openMindMapInCanvas: (messageId) =>
+    set({ mindMapCanvasMessageId: messageId, canvasMode: "mindmap", canvasOpen: true }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   setSearchOpen: (searchOpen) => set({ searchOpen }),
 
   setSelectedModelId: (id) => {
     const model = get().models.find((m) => m.id === id);
     if (model?.category === "video") {
-      set({ selectedVideoModelId: id, dockMode: "video" });
+      set({ selectedVideoModelId: id, dockMode: "video", mainView: "chat" });
     } else if (model?.category === "image") {
-      set({ selectedImageModelId: id, dockMode: "image" });
+      set({ selectedImageModelId: id, dockMode: "image", mainView: "chat" });
     } else {
-      set({ selectedModelId: id, dockMode: "chat" });
+      set({ selectedModelId: id, dockMode: "chat", mainView: "chat" });
     }
   },
   setEffort: (effort) => set({ effort }),
@@ -349,7 +369,7 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
 
   newChat: () => {
     get().stopStreaming();
-    set({ activeConversationId: null, messages: [], draftPrompt: "" });
+    set({ activeConversationId: null, messages: [], draftPrompt: "", mainView: "chat", interveningMessageId: null });
   },
 
   loadConversation: async (cid) => {
@@ -360,7 +380,8 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
     set({
       activeConversationId: conv.id,
       messages: conv.tree?.messages ?? [],
-      sidebarTab: "chats",
+      mainView: "chat",
+      interveningMessageId: null,
     });
   },
 
@@ -423,6 +444,34 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
     set({ streaming: false, abortController: null });
   },
 
+  pauseAndIntervene: (messageId) => {
+    const ctrl = get().abortController;
+    if (ctrl) ctrl.abort();
+    set((st) => ({
+      streaming: false,
+      abortController: null,
+      interveningMessageId: messageId,
+      messages: st.messages.map((m) => {
+        if (m.id !== messageId || !m.variants) return m;
+        const vars = [...m.variants];
+        const idx = m.activeVariantIndex ?? 0;
+        const v = { ...vars[idx], interrupted: true };
+        if (v.thinkingLiveBuffer && v.thinkingLiveBuffer.trim()) {
+          v.thinkingSteps = [...v.thinkingSteps, v.thinkingLiveBuffer.trim()];
+          v.thinkingNodes = [
+            ...(v.thinkingNodes ?? []),
+            { id: uid("node"), kind: "reasoning", text: v.thinkingLiveBuffer.trim() },
+          ];
+          v.thinkingLiveBuffer = "";
+        }
+        vars[idx] = v;
+        return { ...m, variants: vars };
+      }),
+    }));
+  },
+
+  clearIntervention: () => set({ interveningMessageId: null }),
+
   sendPrompt: async (rawPrompt, attachments = []) => {
     const prompt = rawPrompt.trim();
     if (!prompt || get().streaming) return;
@@ -439,7 +488,6 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
     // ---- VIDEO MODE ----
     if (state.dockMode === "video") {
       const assistantId = uid("msg");
-      const variantId = uid("var");
       const takeNum = state.videoTakes.length + 1;
       const controller = new AbortController();
 
@@ -460,12 +508,10 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
       const job = await res.json();
 
       const variant: AssistantVariant = {
-        id: variantId,
+        id: uid("var"),
         modelId: state.selectedVideoModelId,
         effort: state.effort,
-        thinkingSteps: [
-          `Scheduled ${state.selectedVideoModelId} (${state.videoAspect} · ${state.videoCamera})`,
-        ],
+        thinkingSteps: [],
         content: "",
         videoJob: {
           jobId: job.job_id,
@@ -489,6 +535,7 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
       };
 
       set({
+        mainView: "chat",
         messages: [...state.messages, userMsg, assistantMsg],
         streaming: true,
         abortController: controller,
@@ -512,7 +559,8 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
               } else if (evt === "done" && v.videoJob) {
                 const media = data.media as MediaItem;
                 v.videoJob = { ...v.videoJob, progress: 100, stage: String(data.stage ?? "Ready"), status: "completed", media };
-                v.content = `Generated **Take ${takeNum}** (\`${state.videoAspect}\`, \`${state.videoCamera}\`) on \`${state.selectedVideoModelId}\`.`;
+                const badge = media.meta.render_mode ?? "LOCAL PROCEDURAL TEST CLIP (Open Weights Not Installed)";
+                v.content = `**${badge}** — Take ${takeNum} (\`${state.videoAspect}\`, \`${state.videoCamera}\`).`;
               } else if (evt === "error" && v.videoJob) {
                 v.videoJob = { ...v.videoJob, status: "failed", stage: String(data.error ?? "Failed") };
               }
@@ -521,8 +569,7 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
             }),
           }));
           if (evt === "done" && data.media) {
-            const media = data.media as MediaItem;
-            get().openVideoInCanvas(media);
+            get().openVideoInCanvas(data.media as MediaItem);
             void get().refreshVault();
           }
         });
@@ -538,7 +585,7 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
     // ---- IMAGE MODE ----
     if (state.dockMode === "image") {
       const assistantId = uid("msg");
-      set({ messages: [...state.messages, userMsg], streaming: true, draftPrompt: "" });
+      set({ mainView: "chat", messages: [...state.messages, userMsg], streaming: true, draftPrompt: "" });
       try {
         const res = await fetch("/api/image/generate", {
           method: "POST",
@@ -561,8 +608,8 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
                 id: uid("var"),
                 modelId: state.selectedImageModelId,
                 effort: state.effort,
-                thinkingSteps: [`Synthesized local image on ${state.selectedImageModelId} (${state.videoAspect})`],
-                content: `Generated locally on \`${state.selectedImageModelId}\` and saved to **Media Vault**.`,
+                thinkingSteps: [],
+                content: `**${media.meta.render_mode ?? "LOCAL PROCEDURAL TEST CLIP"}** — saved to Media Vault.`,
                 imageMedia: media,
                 createdAt: Date.now(),
               },
@@ -580,16 +627,17 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
       return;
     }
 
-    // ---- CHAT MODE (60/120fps SSE) ----
+    // ---- CHAT MODE (STRICTLY REAL LOCAL RUNTIME SSE) ----
     const assistantId = uid("msg");
-    const variantId = uid("var");
     const controller = new AbortController();
 
     const initialVariant: AssistantVariant = {
-      id: variantId,
-      modelId: state.selectedModelId,
+      id: uid("var"),
+      modelId: state.selectedModelId || "offline",
       effort: state.effort,
       thinkingSteps: [],
+      thinkingNodes: [],
+      thinkingLiveBuffer: "",
       content: "",
       createdAt: Date.now(),
     };
@@ -610,8 +658,10 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
     });
 
     set({
+      mainView: "chat",
       messages: [...state.messages, userMsg, assistantMsg],
       streaming: true,
+      interveningMessageId: null,
       abortController: controller,
       draftPrompt: "",
     });
@@ -638,23 +688,28 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
             const vars = [...m.variants];
             const idx = m.activeVariantIndex ?? 0;
             const v = { ...vars[idx] };
-            if (evt === "thinking_delta" && typeof data.step === "string") {
+            if (evt === "thinking_start" && typeof data.model_id === "string") {
+              v.modelId = data.model_id;
+            } else if (evt === "thinking_delta" && typeof data.step === "string") {
               v.thinkingSteps = [...v.thinkingSteps, data.step];
+              v.thinkingNodes = [
+                ...(v.thinkingNodes ?? []),
+                { id: uid("node"), kind: data.steered ? "decision" : "reasoning", text: data.step, steered: Boolean(data.steered) },
+              ];
+              v.thinkingLiveBuffer = "";
+            } else if (evt === "thinking_token" && typeof data.delta === "string") {
+              v.thinkingLiveBuffer = (v.thinkingLiveBuffer ?? "") + data.delta;
             } else if (evt === "thinking_end") {
               v.thinkingElapsedMs = Number(data.elapsed_ms ?? 0);
+              v.thinkingLiveBuffer = "";
             } else if (evt === "content_delta" && typeof data.delta === "string") {
               v.content += data.delta;
-            } else if (evt === "citations" && Array.isArray(data.citations)) {
-              v.citations = data.citations as AssistantVariant["citations"];
-            } else if (evt === "canvas_artifact" && typeof data.content === "string") {
-              const art: CodeArtifact = {
-                id: uid("art"),
-                title: String(data.title ?? "snippet.txt"),
-                language: String(data.language ?? "text"),
-                content: data.content,
-                originalContent: data.content,
+            } else if (evt === "offline") {
+              v.offlineNotice = {
+                reason: String(data.reason ?? "offline"),
+                message: String(data.message ?? "No local LLM runtime is currently running."),
+                commands: Array.isArray(data.commands) ? data.commands.map(String) : ["ollama serve"],
               };
-              v.artifact = art;
             }
             vars[idx] = v;
             return { ...m, variants: vars, content: v.content };
@@ -662,20 +717,19 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
         }));
       });
     } catch {
-      // aborted by user
+      // aborted by user or Pause & Intervene
     } finally {
       set({ streaming: false, abortController: null });
       await get().persistActiveConversation();
     }
   },
 
-  reRunFromEditedThought: async (messageId, editedThinking) => {
+  resumeFromMindMap: async (messageId, editedNodes, steeringConstraints, draftResponsePrefix) => {
     const state = get();
     if (state.streaming) return;
     const msgIdx = state.messages.findIndex((m) => m.id === messageId);
     if (msgIdx < 0) return;
 
-    // Find preceding user message
     let userPrompt = "";
     for (let i = msgIdx - 1; i >= 0; i--) {
       if (state.messages[i].role === "user") {
@@ -685,21 +739,28 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
     }
     if (!userPrompt) return;
 
+    const existingMsg = state.messages[msgIdx];
+    const parentVariant = existingMsg.variants?.[existingMsg.activeVariantIndex ?? 0];
+    const editedPrefix = editedNodes.map((n) => n.text.trim()).filter(Boolean).join("\n");
+
     const controller = new AbortController();
     const newVariant: AssistantVariant = {
       id: uid("var"),
-      modelId: state.selectedModelId,
+      modelId: state.selectedModelId || "offline",
       effort: state.effort,
       thinkingSteps: [],
-      content: "",
+      thinkingNodes: [],
+      thinkingLiveBuffer: "",
+      content: draftResponsePrefix?.trim() ? `${draftResponsePrefix.trim()}\n\n` : "",
       steered: true,
-      editedThinking,
+      steeringConstraints,
       createdAt: Date.now(),
     };
 
     let targetVariantIdx = 0;
     set((st) => ({
       streaming: true,
+      interveningMessageId: null,
       abortController: controller,
       messages: st.messages.map((m) => {
         if (m.id !== messageId) return m;
@@ -719,7 +780,10 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
           model_id: state.selectedModelId,
           effort: state.effort,
           cited_research: state.citedResearch,
-          edited_thinking: editedThinking,
+          edited_thinking_prefix: editedPrefix,
+          steering_constraints: steeringConstraints,
+          draft_response_prefix: draftResponsePrefix || null,
+          parent_branch_id: parentVariant?.id ?? null,
           lang: state.lang,
         }),
       });
@@ -730,14 +794,28 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
             if (m.id !== messageId || !m.variants) return m;
             const vars = [...m.variants];
             const v = { ...vars[targetVariantIdx] };
-            if (evt === "thinking_delta" && typeof data.step === "string") {
+            if (evt === "thinking_start" && typeof data.model_id === "string") {
+              v.modelId = data.model_id;
+            } else if (evt === "thinking_delta" && typeof data.step === "string") {
               v.thinkingSteps = [...v.thinkingSteps, data.step];
+              v.thinkingNodes = [
+                ...(v.thinkingNodes ?? []),
+                { id: uid("node"), kind: data.steered ? "decision" : "reasoning", text: data.step, steered: Boolean(data.steered) },
+              ];
+              v.thinkingLiveBuffer = "";
+            } else if (evt === "thinking_token" && typeof data.delta === "string") {
+              v.thinkingLiveBuffer = (v.thinkingLiveBuffer ?? "") + data.delta;
             } else if (evt === "thinking_end") {
               v.thinkingElapsedMs = Number(data.elapsed_ms ?? 0);
+              v.thinkingLiveBuffer = "";
             } else if (evt === "content_delta" && typeof data.delta === "string") {
               v.content += data.delta;
-            } else if (evt === "citations" && Array.isArray(data.citations)) {
-              v.citations = data.citations as AssistantVariant["citations"];
+            } else if (evt === "offline") {
+              v.offlineNotice = {
+                reason: String(data.reason ?? "offline"),
+                message: String(data.message ?? "No local LLM runtime is currently running."),
+                commands: Array.isArray(data.commands) ? data.commands.map(String) : ["ollama serve"],
+              };
             }
             vars[targetVariantIdx] = v;
             return { ...m, variants: vars, content: v.content };
@@ -808,6 +886,7 @@ export const useRheniumStore = create<RheniumState>((set, get) => ({
 
   remixMedia: (media) => {
     set({
+      mainView: "chat",
       dockMode: media.kind === "video" ? "video" : "image",
       draftPrompt: media.prompt,
       videoAspect: media.meta.aspect ?? "16:9",

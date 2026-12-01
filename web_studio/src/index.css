@@ -112,6 +112,21 @@ pre,
   background: var(--accent);
 }
 
+/* BiDi-safe plaintext punctuation for mixed Arabic & English */
+.bidi-auto,
+.rhenium-prose p,
+.rhenium-prose li,
+.rhenium-prose blockquote,
+textarea,
+input[type="text"] {
+  unicode-bidi: plaintext;
+}
+
+/* Native frameless macOS window traffic-light safe inset (LTR/RTL safe) */
+[data-native-shell="true"] .native-traffic-safe {
+  padding-inline-start: 78px;
+}
+
 /* Streamdown prose polish using purely logical properties */
 .rhenium-prose {
   color: var(--text);

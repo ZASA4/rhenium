@@ -227,9 +227,11 @@ export function VideoStudioCanvas() {
               />
               <span
                 className="absolute top-2 start-2 text-[10px] font-mono px-2 py-0.5 rounded-full"
-                style={{ backgroundColor: "rgba(6,7,9,0.78)", color: "var(--vs-primary)" }}
+                style={{ backgroundColor: "rgba(6,7,9,0.82)", color: activeTake.meta.is_neural ? "var(--vs-primary)" : "#F59E0B" }}
               >
-                {activeTake.meta.model_id ?? "ltx-video-2b"} · {aspect} · {fps}fps
+                {activeTake.meta.is_neural
+                  ? `NEURAL LOCAL RENDER (${activeTake.meta.model_id ?? "LTX-Video"})`
+                  : "LOCAL PROCEDURAL TEST CLIP (Open Weights Not Installed)"}
               </span>
             </div>
           </div>

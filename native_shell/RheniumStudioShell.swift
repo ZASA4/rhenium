@@ -18,12 +18,21 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         config.mediaTypesRequiringUserActionForPlayback = []
 
+        // Inform Web Studio it is hosted inside the native frameless macOS shell
+        let shellScript = WKUserScript(
+            source: "window.__RHENIUM_NATIVE_SHELL__ = true; document.documentElement.dataset.nativeShell = 'true';",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(shellScript)
+
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = false
+        webView.setValue(false, forKey: "drawsBackground")
 
-        let frame = NSRect(x: 0, y: 0, width: 1420, height: 900)
+        let frame = NSRect(x: 0, y: 0, width: 1440, height: 920)
         window = NSWindow(
             contentRect: frame,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -31,8 +40,11 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
             defer: false
         )
         window.title = "RHENIUM v1.0"
-        window.titlebarAppearsTransparent = false
-        window.minSize = NSSize(width: 960, height: 640)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
+        window.backgroundColor = NSColor.white
+        window.minSize = NSSize(width: 980, height: 640)
         window.contentView = webView
         window.center()
         window.makeKeyAndOrderFront(nil)

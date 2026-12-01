@@ -45,7 +45,7 @@ if [[ "${1:-}" == "--check" ]]; then
     start_backend
     STARTED_TEMP=1
   fi
-  for route in "/" "/api/health" "/api/system/telemetry" "/api/models" "/api/conversations" "/api/media/vault" "/api/self-edit/doctor" "/api/replicas"; do
+  for route in "/" "/api/health" "/api/system/telemetry" "/api/models" "/api/conversations" "/api/media/vault" "/api/self-edit/doctor" "/api/self-edit/topology" "/api/replicas" "/api/core/benchmarks"; do
     code="$(curl -s -o /dev/null -w "%{http_code}" "${URL}${route}")"
     echo "[HTTP ${code}] ${route}"
     if [[ "${code}" != "200" ]]; then

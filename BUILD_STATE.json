@@ -68,14 +68,22 @@
       "all_5_verified": true
     }
   },
+  "checkpoints": {
+    "c1": "verified",
+    "c2": "verified",
+    "c3": "verified",
+    "c4": "verified"
+  },
   "blocks": {
     "block_1": {
-      "title": "Workspace Bootstrap, 8 Specs, C-ABI, Pixel-Bound Metal 3 RhenOpticalCompositor, 12-Workspace Studio.app, Floating Desktop & WidgetKit Widgets, Live Self-Edit/Auto-Heal, 5x APFS Replicas & GitHub Publish",
+      "title": "Workspace Bootstrap, 8 Specs, C-ABI, Calm Web Studio UI/UX, Frameless macOS Shell, Live Mind-Map Steering, Interactive Self-Edit Architecture Map & 5x APFS Replicas",
       "status": "verified"
     },
     "block_2": {
       "title": "rhen_core (.rhen 16KB Bit-Plane Format, Metal 3 Bit-Serial LUT-GEMM, Double-Buffered MTLIOCommandQueue, Whitebox Residual Probes)",
-      "status": "pending"
+      "status": "verified",
+      "hardware_report": "benchmarks/results/BLOCK2_M3_PRO_REPORT.md",
+      "hardware_json": "benchmarks/results/block2_m3_pro.json"
     },
     "block_3": {
       "title": "rhen-cc / RHEN-IR SSA Super-Compiler, CoW Paged KV-Tree, Symbolic PDA/CEGIS/6-Team Governance Engine & rhen-verify (<1,500 LOC Zero-AI TCB)",

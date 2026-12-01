@@ -164,11 +164,10 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
         return
 
     stages = [
-        (12, f"Loading {job['model_id']} (Apache 2.0) temporal attention blocks"),
-        (28, f"Encoding text conditioning & camera trajectory ({job['camera']})"),
-        (46, f"Denoising spatiotemporal latents ({job['aspect']} · 24fps)"),
-        (68, "Refining motion coherence & keyframe transitions"),
-        (86, "Decoding H.264 MP4 stream via local Apple Silicon pipeline"),
+        (15, f"Checking local open weights for {job['model_id']} (Apache 2.0)"),
+        (35, f"Open weights not installed — preparing labeled local procedural test clip ({job['camera']})"),
+        (60, f"Encoding local H.264 procedural clip ({job['aspect']} · 24fps)"),
+        (85, "Writing faststart MP4 container to Media Vault"),
     ]
 
     job["status"] = "running"
@@ -176,7 +175,7 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
         job["progress"] = pct
         job["stage"] = stage
         yield f"event: progress\ndata: {json.dumps({'job_id': job_id, 'progress': pct, 'stage': stage, 'aspect': job['aspect']})}\n\n"
-        await asyncio.sleep(0.18)
+        await asyncio.sleep(0.15)
 
     file_name = f"{job_id}.mp4"
     out_path = paths.MEDIA_DIR / file_name
@@ -199,6 +198,8 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
     w, h = ASPECT_DIMENSIONS.get(job["aspect"], (854, 480))
     meta = {
         "model_id": job["model_id"],
+        "render_mode": "LOCAL PROCEDURAL TEST CLIP (Open Weights Not Installed)",
+        "is_neural": False,
         "aspect": job["aspect"],
         "camera": job["camera"],
         "duration_sec": job["duration_sec"],
@@ -304,6 +305,8 @@ def generate_image(
     w, h = ASPECT_DIMENSIONS.get(aspect, (512, 512))
     meta = {
         "model_id": model_id,
+        "render_mode": "LOCAL PROCEDURAL TEST CLIP (Open Weights Not Installed)",
+        "is_neural": False,
         "aspect": aspect,
         "width": w,
         "height": h,

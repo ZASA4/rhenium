@@ -52,7 +52,7 @@ typedef enum rhen_chiplet_id_t {
     RHEN_DIE_6_OPTICAL_COMPOSITOR_120HZ = 6
 } rhen_chiplet_id_t;
 
-/* Strict Data Shadow 3-State Deletion & Reachability Classification */
+/* Strict Privacy Audit 3-State Deletion & Reachability Classification */
 typedef enum rhen_deletion_verdict_t {
     RHEN_DELETION_VERIFIED_DELETED = 0,
     RHEN_DELETION_NOT_FOUND = 1,

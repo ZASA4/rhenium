@@ -1,9 +1,12 @@
 """RHENIUM v1.0 — FastAPI Local Backend (127.0.0.1:8765)."""
 from __future__ import annotations
 
+import json
 import shutil
+import subprocess
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,7 +16,15 @@ from pydantic import BaseModel
 
 from . import chat, db, labs, models, paths, self_edit, system, video
 
-app = FastAPI(title="RHENIUM v1.0 Local Engine", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    paths.ensure_dirs()
+    db.init_db()
+    yield
+
+
+app = FastAPI(title="RHENIUM v1.0 Local Engine", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -22,12 +33,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-@app.on_event("startup")
-def _startup() -> None:
-    paths.ensure_dirs()
-    db.init_db()
 
 
 # ---- Request Schemas -----------------------------------------------------
@@ -53,10 +58,14 @@ class MemoryCreate(BaseModel):
 
 class ChatStreamRequest(BaseModel):
     prompt: str
-    model_id: str = "rhenium-1-core"
+    model_id: str = ""
     effort: str = "medium"
     cited_research: bool = False
     edited_thinking: str | None = None
+    edited_thinking_prefix: str | None = None
+    steering_constraints: list[str] = []
+    draft_response_prefix: str | None = None
+    parent_branch_id: str | None = None
     history: list[dict[str, Any]] = []
     lang: str = "en"
 
@@ -93,13 +102,14 @@ class PromptCompilerRequest(BaseModel):
     prompt: str
 
 
-class DataShadowRequest(BaseModel):
+class PrivacyAuditRequest(BaseModel):
     query: str = ""
     target_path: str = ""
 
 
 class RepoXRayRequest(BaseModel):
     subpath: str = ""
+    custom_root: str = ""
 
 
 class AgentAutopsyRequest(BaseModel):
@@ -108,14 +118,19 @@ class AgentAutopsyRequest(BaseModel):
 
 class ModelDiffRequest(BaseModel):
     prompt: str
-    model_a: str = "rhenium-1-core"
-    model_b: str = "rhenium-1-reason"
+    model_a: str = ""
+    model_b: str = ""
 
 
 class SelfEditApplyRequest(BaseModel):
     relative_path: str
     content: str
     reason: str = "UI self-edit"
+    auto_heal: bool = True
+
+
+class QuarantineFileRequest(BaseModel):
+    relative_path: str
 
 
 # ---- Health, Telemetry & Models ------------------------------------------
@@ -218,11 +233,7 @@ async def api_chat_stream(req: ChatStreamRequest) -> StreamingResponse:
     return StreamingResponse(
         chat.stream_chat_events(req.model_dump()),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
     )
 
 
@@ -284,8 +295,7 @@ def api_delete_media(mid: str) -> dict[str, Any]:
         fpath = paths.MEDIA_DIR / item["file_name"]
         if fpath.exists():
             paths.QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
-            q_dest = paths.QUARANTINE_DIR / f"media_{item['file_name']}"
-            shutil.move(str(fpath), str(q_dest))
+            shutil.move(str(fpath), str(paths.QUARANTINE_DIR / f"media_{item['file_name']}"))
         db.delete_media(mid)
     return {"ok": True, "id": mid}
 
@@ -306,11 +316,11 @@ async def api_upload_file(file: UploadFile = File(...)) -> dict[str, Any]:
     }
 
 
-# ---- Forensic Labs -------------------------------------------------------
+# ---- Engineering Labs ----------------------------------------------------
 
 @app.post("/api/labs/repo-xray")
 def api_lab_repo_xray(req: RepoXRayRequest) -> dict[str, Any]:
-    return labs.run_repo_xray(req.subpath)
+    return labs.run_repo_xray(req.subpath, req.custom_root)
 
 
 @app.post("/api/labs/prompt-compiler")
@@ -318,9 +328,9 @@ def api_lab_prompt_compiler(req: PromptCompilerRequest) -> dict[str, Any]:
     return labs.run_prompt_compiler(req.prompt)
 
 
-@app.post("/api/labs/data-shadow")
-def api_lab_data_shadow(req: DataShadowRequest) -> dict[str, Any]:
-    return labs.run_data_shadow(req.query, req.target_path)
+@app.post("/api/labs/privacy-audit")
+def api_lab_privacy_audit(req: PrivacyAuditRequest) -> dict[str, Any]:
+    return labs.run_privacy_audit(req.query, req.target_path)
 
 
 @app.post("/api/labs/agent-autopsy")
@@ -333,18 +343,39 @@ def api_lab_model_diff(req: ModelDiffRequest) -> dict[str, Any]:
     return labs.run_model_diff(req.prompt, req.model_a, req.model_b)
 
 
-# ---- Self-Edit & 5x APFS Replicas ----------------------------------------
+# ---- Self-Edit Architecture Map & 5x APFS Replicas -----------------------
 
 @app.get("/api/self-edit/doctor")
 def api_self_edit_doctor() -> dict[str, Any]:
     return self_edit.run_doctor()
 
 
+@app.get("/api/self-edit/topology")
+def api_self_edit_topology() -> dict[str, Any]:
+    return self_edit.get_architecture_topology()
+
+
+@app.get("/api/self-edit/file")
+def api_self_edit_file(path: str) -> dict[str, Any]:
+    try:
+        return self_edit.read_workspace_file(path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @app.post("/api/self-edit/apply")
 def api_self_edit_apply(req: SelfEditApplyRequest) -> dict[str, Any]:
     try:
-        return self_edit.apply_safe_edit(req.relative_path, req.content, req.reason)
+        return self_edit.apply_safe_edit(req.relative_path, req.content, req.reason, req.auto_heal)
     except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/self-edit/quarantine")
+def api_self_edit_quarantine(req: QuarantineFileRequest) -> dict[str, Any]:
+    try:
+        return self_edit.quarantine_workspace_file(req.relative_path)
+    except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -353,12 +384,51 @@ def api_replicas() -> dict[str, Any]:
     return {"slots": system.replica_status()}
 
 
+@app.get("/api/replicas/diff")
+def api_replicas_diff() -> dict[str, Any]:
+    return self_edit.diff_vs_golden_master()
+
+
 @app.post("/api/replicas/{action}")
 def api_replicas_action(action: str) -> dict[str, Any]:
     try:
         return system.run_replica_command(action)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---- Core Engine & Block 2 Hardware Benchmarks ---------------------------
+
+@app.get("/api/core/benchmarks")
+def api_core_benchmarks() -> dict[str, Any]:
+    res_path = paths.WORKSPACE_ROOT / "benchmarks" / "results" / "block2_m3_pro.json"
+    md_path = paths.WORKSPACE_ROOT / "benchmarks" / "results" / "BLOCK2_M3_PRO_REPORT.md"
+    bin_path = paths.WORKSPACE_ROOT / "build" / "block2_rhen_core_bench"
+    if not res_path.is_file():
+        return {
+            "available": False,
+            "binary_built": bin_path.is_file(),
+            "message": "Block 2 hardware benchmark has not been executed yet.",
+            "data": None,
+            "report_markdown": None,
+        }
+    return {
+        "available": True,
+        "binary_built": bin_path.is_file(),
+        "data": json.loads(res_path.read_text(encoding="utf-8")),
+        "report_markdown": md_path.read_text(encoding="utf-8") if md_path.is_file() else None,
+    }
+
+
+@app.post("/api/core/benchmarks/run")
+def api_core_benchmarks_run() -> dict[str, Any]:
+    bin_path = paths.WORKSPACE_ROOT / "build" / "block2_rhen_core_bench"
+    if not bin_path.is_file():
+        raise HTTPException(status_code=404, detail="build/block2_rhen_core_bench binary not built yet.")
+    proc = subprocess.run([str(bin_path)], cwd=paths.WORKSPACE_ROOT, capture_output=True, text=True, timeout=180)
+    if proc.returncode != 0:
+        raise HTTPException(status_code=500, detail=(proc.stdout + proc.stderr)[-2000:])
+    return api_core_benchmarks()
 
 
 # ---- Static Media, Exports & Built Web Studio ----------------------------

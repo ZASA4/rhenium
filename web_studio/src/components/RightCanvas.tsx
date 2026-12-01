@@ -6,6 +6,7 @@ import {
   Eye,
   FilmStrip,
   Flask,
+  GitBranch,
   GitDiff,
   X,
 } from "@phosphor-icons/react";
@@ -15,6 +16,7 @@ import { Streamdown } from "streamdown";
 import { t } from "../i18n";
 import { useRheniumStore } from "../store";
 import { ForensicLabsPanel } from "./ForensicLabsPanel";
+import { LiveMindMapPanel } from "./LiveMindMapPanel";
 import { VideoStudioCanvas } from "./VideoStudioCanvas";
 
 function CodeDocsCanvas() {
@@ -44,7 +46,6 @@ function CodeDocsCanvas() {
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      {/* Multi-tab bar + Edit/Preview/Diff + Copy/Download */}
       <div
         className="px-2.5 py-1.5 border-b flex items-center justify-between gap-2"
         style={{ borderColor: "var(--border-hairline)", backgroundColor: "var(--surface-elevated)" }}
@@ -110,7 +111,6 @@ function CodeDocsCanvas() {
             onClick={handleCopy}
             className="h-7 w-7 rounded-md flex items-center justify-center hover:opacity-80"
             style={{ backgroundColor: "var(--secondary)" }}
-            title="Copy"
           >
             {copied ? <Check size={13} /> : <Copy size={13} />}
           </button>
@@ -119,14 +119,12 @@ function CodeDocsCanvas() {
             onClick={handleDownload}
             className="h-7 w-7 rounded-md flex items-center justify-center hover:opacity-80"
             style={{ backgroundColor: "var(--secondary)" }}
-            title="Download"
           >
             <DownloadSimple size={13} />
           </button>
         </div>
       </div>
 
-      {/* Editor / Preview / Diff Body */}
       {activeTab ? (
         <div className="flex-1 overflow-y-auto">
           {subView === "edit" && (
@@ -166,12 +164,8 @@ function CodeDocsCanvas() {
                   }
                   return (
                     <div key={i} className="space-y-0.5">
-                      {a !== undefined && (
-                        <div className="px-2 py-0.5 rounded bg-red-500/10 text-red-500">- {a}</div>
-                      )}
-                      {b !== undefined && (
-                        <div className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-500">+ {b}</div>
-                      )}
+                      {a !== undefined && <div className="px-2 py-0.5 rounded bg-red-500/10 text-red-500">- {a}</div>}
+                      {b !== undefined && <div className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-500">+ {b}</div>}
                     </div>
                   );
                 });
@@ -180,6 +174,27 @@ function CodeDocsCanvas() {
           )}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function MindMapCanvasView() {
+  const { messages, mindMapCanvasMessageId, streaming } = useRheniumStore();
+  const msg =
+    messages.find((m) => m.id === mindMapCanvasMessageId) ??
+    [...messages].reverse().find((m) => m.role === "assistant");
+  const variant = msg?.variants?.[msg.activeVariantIndex ?? 0];
+
+  if (!msg || !variant) {
+    return (
+      <div className="p-6 text-center text-xs" style={{ color: "var(--text-muted)" }}>
+        Start a live reasoning turn to inspect and steer its Mind-Map here.
+      </div>
+    );
+  }
+  return (
+    <div className="h-full overflow-y-auto p-3.5">
+      <LiveMindMapPanel messageId={msg.id} variant={variant} isStreaming={streaming} inCanvas />
     </div>
   );
 }
@@ -194,6 +209,7 @@ export function RightCanvas() {
     { id: "code" as const, label: copy.codeDocs, icon: Code },
     { id: "video" as const, label: copy.videoStudio, icon: FilmStrip },
     { id: "labs" as const, label: copy.labs, icon: Flask },
+    { id: "mindmap" as const, label: copy.mindMap, icon: GitBranch },
   ];
 
   const isVideo = canvasMode === "video";
@@ -211,15 +227,12 @@ export function RightCanvas() {
         borderColor: isVideo ? "rgba(255,255,255,0.1)" : "var(--border-hairline)",
       }}
     >
-      {/* Canvas Header */}
       <div
         className="h-[52px] shrink-0 px-3 border-b flex items-center justify-between gap-2"
-        style={{
-          borderColor: isVideo ? "rgba(255,255,255,0.08)" : "var(--border-hairline)",
-        }}
+        style={{ borderColor: isVideo ? "rgba(255,255,255,0.08)" : "var(--border-hairline)" }}
       >
         <div
-          className="flex items-center p-0.5 rounded-lg text-xs"
+          className="flex items-center p-0.5 rounded-lg text-xs overflow-x-auto"
           style={{ backgroundColor: isVideo ? "var(--vs-secondary)" : "var(--secondary)" }}
         >
           {modes.map((m) => {
@@ -230,13 +243,13 @@ export function RightCanvas() {
                 key={m.id}
                 type="button"
                 onClick={() => setCanvasMode(m.id)}
-                className="px-2.5 py-1 rounded-md font-medium flex items-center gap-1.5 transition-colors"
+                className="px-2 py-1 rounded-md font-medium flex items-center gap-1 shrink-0 transition-colors"
                 style={{
                   backgroundColor: active ? (isVideo ? "var(--vs-primary)" : "var(--bg)") : "transparent",
                   color: active ? (isVideo ? "#060709" : "var(--text)") : isVideo ? "var(--vs-accent)" : "var(--text-muted)",
                 }}
               >
-                <Icon size={13} />
+                <Icon size={12} />
                 <span>{m.label}</span>
               </button>
             );
@@ -246,18 +259,18 @@ export function RightCanvas() {
         <button
           type="button"
           onClick={() => setCanvasOpen(false)}
-          className="h-7 w-7 rounded-lg flex items-center justify-center opacity-70 hover:opacity-100"
+          className="h-7 w-7 rounded-lg flex items-center justify-center opacity-70 hover:opacity-100 shrink-0"
           title="Close Canvas"
         >
           <X size={15} />
         </button>
       </div>
 
-      {/* Canvas Body */}
       <div className="flex-1 overflow-hidden">
         {canvasMode === "code" && <CodeDocsCanvas />}
         {canvasMode === "video" && <VideoStudioCanvas />}
         {canvasMode === "labs" && <ForensicLabsPanel />}
+        {canvasMode === "mindmap" && <MindMapCanvasView />}
       </div>
     </motion.section>
   );

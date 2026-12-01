@@ -5,9 +5,9 @@ export type ReasoningEffort = "low" | "medium" | "high" | "max";
 export type DockMode = "chat" | "video" | "image";
 export type AspectRatio = "16:9" | "9:16" | "1:1";
 export type CameraMove = "static" | "zoom_in" | "pan_left" | "orbit";
-export type SidebarTab = "chats" | "vault" | "skills";
-export type CanvasMode = "code" | "video" | "labs";
-export type ForensicLabId = "repo-xray" | "prompt-compiler" | "data-shadow" | "agent-autopsy" | "model-diff";
+export type MainView = "chat" | "vault" | "skills" | "self-edit" | "benchmarks";
+export type CanvasMode = "code" | "video" | "labs" | "mindmap";
+export type ForensicLabId = "repo-xray" | "prompt-compiler" | "privacy-audit" | "agent-autopsy" | "model-diff";
 
 export interface ModelInfo {
   id: string;
@@ -16,8 +16,11 @@ export interface ModelInfo {
   category: "chat" | "video" | "image";
   provider: string;
   ram_gb: number;
-  context_window: number;
+  size_bytes?: number;
+  parameter_size?: string | null;
+  quantization?: string | null;
   status: string;
+  weights_installed?: boolean;
   license: string;
   description: string;
   capabilities: string[];
@@ -35,10 +38,10 @@ export interface TelemetryData {
   platform: string;
 }
 
-export interface CitationItem {
-  id: string;
-  title: string;
-  source: string;
+export interface OfflineNotice {
+  reason: string;
+  message: string;
+  commands: string[];
 }
 
 export interface CodeArtifact {
@@ -57,6 +60,8 @@ export interface MediaItem {
   prompt: string;
   meta: {
     model_id?: string;
+    render_mode?: string;
+    is_neural?: boolean;
     aspect?: AspectRatio;
     camera?: CameraMove;
     duration_sec?: number;
@@ -83,16 +88,26 @@ export interface VideoPlaceholder {
   media?: MediaItem;
 }
 
+export interface MindMapNode {
+  id: string;
+  kind: "reasoning" | "constraint" | "decision";
+  text: string;
+  steered?: boolean;
+}
+
 export interface AssistantVariant {
   id: string;
   modelId: string;
   effort: ReasoningEffort;
   thinkingSteps: string[];
+  thinkingNodes?: MindMapNode[];
+  thinkingLiveBuffer?: string;
   thinkingElapsedMs?: number;
   content: string;
   steered?: boolean;
-  editedThinking?: string;
-  citations?: CitationItem[];
+  interrupted?: boolean;
+  steeringConstraints?: string[];
+  offlineNotice?: OfflineNotice;
   artifact?: CodeArtifact;
   videoJob?: VideoPlaceholder;
   imageMedia?: MediaItem;
