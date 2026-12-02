@@ -74,10 +74,30 @@
     "c3": "verified",
     "c4": "verified",
     "f1": "verified",
-    "f2": "pending",
-    "f3": "pending",
+    "f2": "verified",
+    "f3": "verified",
     "f4": "pending",
     "f5": "pending"
+  },
+  "f2_verification": {
+    "build": "web_studio (npx tsc --noEmit && npm run build -> 0 errors)",
+    "canvas_buttons": 0,
+    "purge_grep_matches": 0,
+    "sidebar_items": ["Chats", "Projects", "Library", "Customize"],
+    "features": [
+      "Centered New-Chat Screen + Claude-style unified PromptComposer",
+      "Smart dominant-script BiDi (detectDominantDirection + <bdi>) + full EN/AR",
+      "Quiet Thinking pill + Pause & Steer interactive SVG Thought Map + branching",
+      "Organic ContextPanel (Sandboxed iframe Preview, Thought Map, Video Studio Preset 1/2)",
+      "Conversational /dev CustomizeView + ProjectsView + LibraryView + Executive SettingsModal"
+    ]
+  },
+  "f3_verification": {
+    "app_bundle": "build/RHENIUM Studio.app (swiftc -O -> 0 errors)",
+    "rtl_ltr_traffic_lights": "NSApp.userInterfaceLayoutDirection -> --macos-tl-left / --macos-tl-right (80px safe inset)",
+    "token_injection": "WKUserScript (.atDocumentStart) window.__RHENIUM_TOKEN__",
+    "menu_bar_companion": "NSStatusItem ('Re') + floating NSPanel Quick-Ask Bar (⌥Space)",
+    "launch_check": "./tools/launch_rhenium.sh --check PASSED (unauth=401, core=200, sealed=404)"
   },
   "f1_verification": {
     "test_suite": "backend/tests (pytest)",
