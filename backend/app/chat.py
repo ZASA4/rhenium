@@ -6,14 +6,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import time
 from typing import Any, AsyncIterator
 
 import httpx
 
-from . import db
-from .models import OLLAMA_BASE, list_all_models
+from . import db, personalizer, projects
+from .models import OLLAMA_BASE, format_model_name, list_all_models
 
 EFFORT_OPTIONS: dict[str, dict[str, Any]] = {
     "low": {"num_predict": 512, "temperature": 0.4},
@@ -35,11 +36,22 @@ def _build_system_prompt(
     draft_response_prefix: str | None,
     skills: list[dict[str, Any]],
     memory: list[dict[str, Any]],
+    persona: str | None = None,
+    project_context: str = "",
 ) -> str:
     parts = [
         "You are RHENIUM v1.0, running strictly locally on Apple Silicon.",
         f"Reasoning effort level: {effort}. Think clearly inside <think>...</think> before answering when helpful.",
     ]
+    if effort in {"high", "max"}:
+        parts.append(
+            "Structure your reasoning inside <think>...</think> as short numbered steps, one step per line "
+            "(1. ... 2. ...), then give the final answer after </think>. Keep each step to one sentence."
+        )
+    if persona:
+        parts.append(persona)
+    if project_context:
+        parts.append(project_context)
     if cited_research:
         parts.append("Only cite sources or file paths you can ground directly; never fabricate citations.")
 
@@ -177,6 +189,9 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
     draft_response_prefix = payload.get("draft_response_prefix")
     parent_branch_id = payload.get("parent_branch_id")
     history = payload.get("history") or []
+    incognito = bool(payload.get("incognito", False))
+    project_id = payload.get("project_id")
+    branch_id = db.new_id("br")
 
     catalog = list_all_models()
     live_chat_models = [m for m in catalog["chat_models"] if m.get("status") == "live"]
@@ -203,8 +218,13 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
             yield _sse("done", {"model_id": None, "source": "offline", "elapsed_ms": 0})
             return
 
+    profile = personalizer.active_profile()
+    prompt = personalizer.expand_slash_command(prompt, profile)
+    project_context, citations = ("", [])
+    if project_id:
+        project_context, citations = projects.context_block(str(project_id), prompt)
     skills = db.list_skills()
-    memory = db.list_memory()
+    memory = [] if incognito else db.list_memory()  # Incognito never reads or writes persisted memory
     sys_prompt = _build_system_prompt(
         effort=effort,
         cited_research=cited_research,
@@ -213,6 +233,8 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
         draft_response_prefix=draft_response_prefix,
         skills=skills,
         memory=memory,
+        persona=personalizer.persona_prompt(profile),
+        project_context=project_context,
     )
 
     messages: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
@@ -231,9 +253,13 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
             "model_id": model_id,
             "effort": effort,
             "steered": steered,
+            "branch_id": branch_id,
             "parent_branch_id": parent_branch_id,
+            "model_name": format_model_name(model_id.split(":", 1)[-1]),
         },
     )
+    if citations:
+        yield _sse("citations", {"citations": citations})
 
     # Emit preserved steered prefix nodes immediately if resuming from edited Mind-Map
     step_idx = 0
@@ -290,6 +316,8 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
                 "elapsed_ms": int((time.perf_counter() - started) * 1000),
                 "source": "ollama" if model_id.startswith("ollama:") else "mlx",
                 "steered": steered,
+                "branch_id": branch_id,
+                "parent_branch_id": parent_branch_id,
             },
         )
     except Exception as exc:
@@ -297,8 +325,77 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
             "offline",
             {
                 "reason": "runtime_error",
-                "message": f"Local runtime error on {model_id}: {exc}",
+                "message": f"The local model ({format_model_name(model_id.split(':', 1)[-1])}) stopped unexpectedly. Check that Ollama is running and retry.",
                 "commands": ["ollama serve", "ollama list"],
             },
         )
         yield _sse("done", {"model_id": model_id, "source": "error", "elapsed_ms": int((time.perf_counter() - started) * 1000)})
+
+
+
+# ---------------------------------------------------------------- auto-title
+
+_GREETINGS = re.compile(
+    r"^(?:hi|hello|hey|yo|sup|good (?:morning|evening|afternoon)|thanks|thank you|ok|okay|test|"
+    r"هلا|هلا والله|هلو|مرحبا|مرحباً|اهلا|أهلا|اهلين|أهلين|السلام عليكم|سلام|صباح الخير|مساء الخير|شكرا|شكراً|تمام|اوكي)[\s!.,؟?،]*$",
+    re.I,
+)
+_LEADING_FILLER = re.compile(r"^(?:please|can you|could you|i want to|i need to|help me|how do i|how to|write me|"
+                             r"من فضلك|ممكن|أبغى|ابغى|أريد|اريد|ساعدني|كيف|اكتب لي|اكتب)\s+", re.I)
+
+
+def _is_arabic(text: str) -> bool:
+    letters = [c for c in text if c.isalpha()]
+    return bool(letters) and sum("\u0600" <= c <= "\u06ff" for c in letters) / len(letters) >= 0.4
+
+
+def clean_title(raw: str) -> str:
+    raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.S | re.I)
+    raw = raw.strip().splitlines()[0] if raw.strip() else ""
+    raw = re.sub(r"^(?:title|العنوان)\s*[:：]\s*", "", raw.strip(), flags=re.I).strip(" \"'`“”«».:؛;*#-")
+    words = raw.split()
+    return " ".join(words[:6])
+
+
+def heuristic_title(messages: list[dict[str, Any]]) -> str:
+    user_texts = [str(m.get("content", "")).strip() for m in messages if m.get("role") == "user"]
+    meaningful = [t for t in user_texts if t and not _GREETINGS.match(t)]
+    arabic = _is_arabic(" ".join(user_texts))
+    if not meaningful:
+        return "محادثة جديدة" if arabic else "New conversation"
+    text = _LEADING_FILLER.sub("", re.sub(r"\s+", " ", meaningful[0])).strip()
+    text = re.split(r"[.!?؟\n]", text)[0]
+    words = text.split()[:6]
+    if len(words) < 3 and len(meaningful) > 1:
+        words = (" ".join([text, meaningful[1]]).split())[:6]
+    title = " ".join(words).strip(" \"'`:,،؛;-")
+    return title[:1].upper() + title[1:] if title and not arabic else title
+
+
+async def generate_title(messages: list[dict[str, Any]]) -> dict[str, Any]:
+    """3-6 word title in the user's language from a live local model; deterministic fallback when none is running."""
+    fallback = heuristic_title(messages)
+    user_texts = [str(m.get("content", "")) for m in messages if m.get("role") == "user" and not _GREETINGS.match(str(m.get("content", "")).strip())]
+    if not user_texts:
+        return {"title": fallback, "source": "heuristic"}
+    catalog = list_all_models()
+    live = [m for m in catalog["chat_models"] if m["id"].startswith("ollama:") and m["status"] == "live"]
+    if not live:
+        return {"title": fallback, "source": "heuristic"}
+    arabic = _is_arabic(" ".join(user_texts))
+    instruction = ("اكتب عنواناً من 3 إلى 6 كلمات بالعربية لهذه المحادثة. أجب بالعنوان فقط بدون علامات تنصيص."
+                   if arabic else "Write a concise 3-6 word title for this conversation, in the same language as the user. Reply with the title only, no quotes.")
+    convo = "\n".join(f"{m.get('role')}: {str(m.get('content', ''))[:400]}" for m in messages[-4:])
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=1.5)) as client:
+            r = await client.post(f"{OLLAMA_BASE}/api/chat", json={
+                "model": live[0]["id"][len("ollama:"):], "stream": False, "think": False,
+                "messages": [{"role": "system", "content": instruction}, {"role": "user", "content": convo}],
+                "options": {"temperature": 0.2, "num_predict": 24}})
+            r.raise_for_status()
+            title = clean_title(str(r.json().get("message", {}).get("content", "")))
+        if 2 <= len(title.split()) <= 6 and not _GREETINGS.match(title):
+            return {"title": title, "source": "local-model"}
+    except Exception:
+        pass
+    return {"title": fallback, "source": "heuristic"}

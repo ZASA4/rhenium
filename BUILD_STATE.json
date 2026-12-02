@@ -72,7 +72,24 @@
     "c1": "verified",
     "c2": "verified",
     "c3": "verified",
-    "c4": "verified"
+    "c4": "verified",
+    "f1": "verified",
+    "f2": "pending",
+    "f3": "pending",
+    "f4": "pending",
+    "f5": "pending"
+  },
+  "f1_verification": {
+    "test_suite": "backend/tests (pytest)",
+    "tests_executed": 87,
+    "tests_passed": 87,
+    "tests_failed": 0,
+    "encryption_at_rest": "AES-256-GCM (macOS Keychain + 0600 headless fallback, zero plaintext in SQLite)",
+    "transport_security": "127.0.0.1 bind, per-launch 256-bit X-Rhenium-Token, Host/Origin validation, strict CSP, zero internal file endpoints",
+    "incognito_mode": "RAM-only mutable bytearray zeroed on wipe, 0 SQLite rows",
+    "personalizer": "/dev typed-AST UserInstanceProfile firewall with XSS/CSS/URL/file refusal, Named Profiles, Undo, Factory Reset",
+    "projects": "External user-selected folders only (internal RHENIUM/ and system paths hard-blocked), BM25 + [n] citations",
+    "media_engine": "All legacy procedural noise clips purged; honest open-weight catalog + import/export"
   },
   "blocks": {
     "block_1": {

@@ -1,47 +1,56 @@
-"""RHENIUM v1.0 — FastAPI Local Backend (127.0.0.1:8765)."""
+"""RHENIUM v1.0 — FastAPI local engine. Binds to 127.0.0.1 only; every /api/* call needs the per-launch token."""
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
+import logging
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
-from . import chat, db, labs, models, paths, self_edit, system, video
+from . import chat, crypto_store, db, incognito, models, paths, personalizer, projects, security, system, video
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     paths.ensure_dirs()
+    crypto_store.get_key()
     db.init_db()
     yield
+    incognito.wipe_all()
 
 
-app = FastAPI(title="RHENIUM v1.0 Local Engine", version="1.0.0", lifespan=lifespan)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app = FastAPI(title="RHENIUM v1.0 Local Engine", version="1.0.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(security.SecurityMiddleware)
+_log = logging.getLogger("rhenium")
 
 
-# ---- Request Schemas -----------------------------------------------------
+# ---- sanitized errors: never leak stack traces, paths or internals -----------
+
+@app.exception_handler(Exception)
+async def _unhandled(_req: Request, exc: Exception) -> JSONResponse:
+    _log.error("unhandled %s", type(exc).__name__)  # type only: no message, no path, no trace
+    return JSONResponse({"detail": "Something went wrong."}, status_code=500)
+
+
+@app.exception_handler(RequestValidationError)
+async def _invalid(_req: Request, _exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse({"detail": "Invalid request."}, status_code=422)
+
+
+# ---- request schemas -----------------------------------------------------
 
 class ConversationUpsert(BaseModel):
     id: str | None = None
     title: str = "New Chat"
     pinned: bool = False
     tree: dict[str, Any] = {}
+    incognito: bool = False
 
 
 class SkillUpsert(BaseModel):
@@ -68,6 +77,37 @@ class ChatStreamRequest(BaseModel):
     parent_branch_id: str | None = None
     history: list[dict[str, Any]] = []
     lang: str = "en"
+    incognito: bool = False
+    project_id: str | None = None
+
+
+class TitleRequest(BaseModel):
+    messages: list[dict[str, Any]]
+    conversation_id: str | None = None
+
+
+class PersonalizeChatRequest(BaseModel):
+    message: str = Field(max_length=4000)
+    preview_only: bool = False
+
+
+class SwitchProfileRequest(BaseModel):
+    name: str
+    create: bool = False
+
+
+class ProjectUpsert(BaseModel):
+    name: str | None = None
+    instructions: str | None = None
+
+
+class ProjectImport(BaseModel):
+    paths: list[str] = Field(max_length=50)
+
+
+class ProjectSearch(BaseModel):
+    query: str
+    k: int = 5
 
 
 class VideoGenerateRequest(BaseModel):
@@ -75,10 +115,20 @@ class VideoGenerateRequest(BaseModel):
     model_id: str = "ltx-video-2b"
     aspect: str = "16:9"
     camera: str = "static"
-    anchor_image: str | None = None
+    start_frame: str | None = None
+    end_frame: str | None = None
+    seed: int | None = None
+    seed_lock: bool = False
     duration_sec: float = 4.0
+    fps: int = 24
+    motion: float = 0.5
     conversation_id: str | None = None
     take_number: int = 1
+
+
+class VideoRemixRequest(BaseModel):
+    media_id: str
+    seed: int | None = None
 
 
 class VideoExtendRequest(BaseModel):
@@ -95,45 +145,21 @@ class ImageGenerateRequest(BaseModel):
     prompt: str
     model_id: str = "flux-1-schnell-local"
     aspect: str = "1:1"
+    seed: int | None = None
+    seed_lock: bool = False
     conversation_id: str | None = None
 
 
-class PromptCompilerRequest(BaseModel):
-    prompt: str
+class FavoriteRequest(BaseModel):
+    favorite: bool
 
 
-class PrivacyAuditRequest(BaseModel):
-    query: str = ""
-    target_path: str = ""
+class EraseRequest(BaseModel):
+    kind: str
+    id: str
 
 
-class RepoXRayRequest(BaseModel):
-    subpath: str = ""
-    custom_root: str = ""
-
-
-class AgentAutopsyRequest(BaseModel):
-    conversation_id: str | None = None
-
-
-class ModelDiffRequest(BaseModel):
-    prompt: str
-    model_a: str = ""
-    model_b: str = ""
-
-
-class SelfEditApplyRequest(BaseModel):
-    relative_path: str
-    content: str
-    reason: str = "UI self-edit"
-    auto_heal: bool = True
-
-
-class QuarantineFileRequest(BaseModel):
-    relative_path: str
-
-
-# ---- Health, Telemetry & Models ------------------------------------------
+# ---- health, telemetry, models, privacy ---------------------------------
 
 @app.get("/api/health")
 def api_health() -> dict[str, Any]:
@@ -145,12 +171,128 @@ def api_telemetry() -> dict[str, Any]:
     return system.telemetry()
 
 
+_PATHISH = re.compile(r"(/Users/|/private/|/var/|/opt/|backend/|web_studio|rhen_core/|rhenium\.db|_quarantine|\.\./)")
+
+
+def _scrub(value: Any) -> Any:
+    """Recursively drop any string that looks like an internal path."""
+    if isinstance(value, dict):
+        return {k: _scrub(v) for k, v in value.items() if not _PATHISH.search(str(k))}
+    if isinstance(value, list):
+        return [_scrub(v) for v in value]
+    if isinstance(value, str) and _PATHISH.search(value):
+        return "[redacted]"
+    return value
+
+
+def _load_results(name: str) -> dict[str, Any] | None:
+    f = paths.WORKSPACE_ROOT / "benchmarks" / "results" / name
+    if not f.is_file():
+        return None
+    try:
+        return _scrub(json.loads(f.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return None
+
+
+@app.get("/api/system/engine-metrics")
+def api_engine_metrics() -> dict[str, Any]:
+    b2, b3 = _load_results("block2_m3_pro.json"), _load_results("block3_m3_pro.json")
+    return {"block2": {"available": b2 is not None, "data": b2}, "block3": {"available": b3 is not None, "data": b3},
+            "note": "Raw, unfiltered results measured on this machine."}
+
+
 @app.get("/api/models")
 def api_models() -> dict[str, Any]:
     return models.list_all_models()
 
 
-# ---- Conversations -------------------------------------------------------
+@app.get("/api/privacy/status")
+def api_privacy_status() -> dict[str, Any]:
+    return {
+        "encryption": crypto_store.status(),
+        "air_gap": {"bind": "127.0.0.1", "token_required": True, "external_requests": "only when you click a model download"},
+        "incognito_active_sessions": incognito.count(),
+        "csp": "default-src 'self'",
+    }
+
+
+_ERASERS = {
+    "conversation": (lambda i: db.rows("SELECT 1 FROM conversations WHERE id = ?", (i,)), db.delete_conversation),
+    "memory": (lambda i: db.rows("SELECT 1 FROM memory WHERE id = ?", (i,)), db.delete_memory),
+    "skill": (lambda i: db.rows("SELECT 1 FROM skills WHERE id = ?", (i,)), db.delete_skill),
+    "project": (lambda i: db.rows("SELECT 1 FROM projects WHERE id = ?", (i,)), projects.delete_project),
+}
+
+
+def _media_present(mid: str) -> tuple[bool, bool]:
+    item = db.media_item(mid)
+    if not item:
+        return False, False
+    return True, (paths.MEDIA_DIR / item["file_name"]).exists()
+
+
+def _erase_media(mid: str) -> bool:
+    item = db.media_item(mid)
+    if not item:
+        return False
+    (paths.MEDIA_DIR / item["file_name"]).unlink(missing_ok=True)
+    db.delete_media(mid)
+    return True
+
+
+@app.post("/api/privacy/erase")
+def api_privacy_erase(req: EraseRequest) -> dict[str, Any]:
+    """Erases an item and verifies it: VERIFIED_DELETED | NOT_FOUND | UNVERIFIABLE."""
+    kind, item_id = req.kind, req.id
+    if kind == "media":
+        existed = _media_present(item_id)[0]
+        if not existed:
+            return {"status": "NOT_FOUND", "kind": kind}
+        try:
+            _erase_media(item_id)
+        except OSError:
+            return {"status": "UNVERIFIABLE", "kind": kind}
+        row_gone, file_present = not db.media_item(item_id), (paths.MEDIA_DIR / re.sub(r"[^\w.-]", "", item_id)).exists()
+        verified = row_gone and not file_present
+    elif kind in _ERASERS:
+        present, delete = _ERASERS[kind]
+        if not present(item_id):
+            return {"status": "NOT_FOUND", "kind": kind}
+        try:
+            delete(item_id)
+        except Exception:
+            return {"status": "UNVERIFIABLE", "kind": kind}
+        verified = not present(item_id)
+    elif kind == "incognito":
+        if not incognito.wipe(item_id):
+            return {"status": "NOT_FOUND", "kind": kind}
+        verified = incognito.get(item_id) is None
+    else:
+        raise HTTPException(status_code=400, detail="Unknown item type.")
+    if not verified:
+        return {"status": "UNVERIFIABLE", "kind": kind}
+    db.record_erasure(kind, item_id)
+    return {"status": "VERIFIED_DELETED", "kind": kind}
+
+
+@app.post("/api/privacy/verify")
+def api_privacy_verify(req: EraseRequest) -> dict[str, Any]:
+    kind, item_id = req.kind, req.id
+    if kind == "media":
+        present = _media_present(item_id)[0]
+    elif kind in _ERASERS:
+        present = bool(_ERASERS[kind][0](item_id))
+    elif kind == "incognito":
+        present = incognito.get(item_id) is not None
+    else:
+        raise HTTPException(status_code=400, detail="Unknown item type.")
+    if present:
+        return {"status": "PRESENT", "kind": kind}
+    return {"status": "VERIFIED_DELETED" if db.has_erasure(kind, item_id) else "NOT_FOUND", "kind": kind}
+
+
+# ---- conversations (SQLite is encrypted; incognito lives in RAM only) -----
 
 @app.get("/api/conversations")
 def api_list_conversations() -> dict[str, Any]:
@@ -159,7 +301,7 @@ def api_list_conversations() -> dict[str, Any]:
 
 @app.get("/api/conversations/{cid}")
 def api_get_conversation(cid: str) -> dict[str, Any]:
-    conv = db.get_conversation(cid)
+    conv = incognito.get(cid) if incognito.is_incognito_id(cid) else db.get_conversation(cid)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
     return conv
@@ -167,22 +309,34 @@ def api_get_conversation(cid: str) -> dict[str, Any]:
 
 @app.post("/api/conversations")
 def api_create_conversation(req: ConversationUpsert) -> dict[str, Any]:
-    cid = req.id or db.new_id("chat")
-    return db.upsert_conversation(cid, req.title, req.tree, req.pinned)
+    if req.incognito or (req.id and incognito.is_incognito_id(req.id)):
+        cid = req.id if (req.id and incognito.is_incognito_id(req.id)) else incognito.new_id()
+        return incognito.upsert(cid, req.title, req.tree)
+    return db.upsert_conversation(req.id or db.new_id("chat"), req.title, req.tree, req.pinned)
 
 
 @app.put("/api/conversations/{cid}")
 def api_update_conversation(cid: str, req: ConversationUpsert) -> dict[str, Any]:
+    if incognito.is_incognito_id(cid):
+        return incognito.upsert(cid, req.title, req.tree)
     return db.upsert_conversation(cid, req.title, req.tree, req.pinned)
 
 
 @app.delete("/api/conversations/{cid}")
 def api_delete_conversation(cid: str) -> dict[str, Any]:
-    db.delete_conversation(cid)
+    if incognito.is_incognito_id(cid):
+        incognito.wipe(cid)
+    else:
+        db.delete_conversation(cid)
     return {"ok": True, "id": cid}
 
 
-# ---- Skills, Memory & Preferences ----------------------------------------
+@app.post("/api/incognito/wipe")
+def api_incognito_wipe() -> dict[str, Any]:
+    return {"ok": True, "wiped": incognito.wipe_all()}
+
+
+# ---- skills, memory & non-personal preferences ----------------------------
 
 @app.get("/api/skills")
 def api_list_skills() -> dict[str, Any]:
@@ -226,48 +380,231 @@ def api_set_prefs(values: dict[str, Any]) -> dict[str, Any]:
     return {"prefs": db.set_prefs(values)}
 
 
-# ---- Chat SSE Stream -----------------------------------------------------
+# ---- chat SSE + auto-title ------------------------------------------------
+
+SSE_HEADERS = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
+
 
 @app.post("/api/chat/stream")
 async def api_chat_stream(req: ChatStreamRequest) -> StreamingResponse:
-    return StreamingResponse(
-        chat.stream_chat_events(req.model_dump()),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
-    )
+    return StreamingResponse(chat.stream_chat_events(req.model_dump()), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
-# ---- Video Studio, Image & Media Vault -----------------------------------
+@app.post("/api/chat/title")
+async def api_chat_title(req: TitleRequest) -> dict[str, Any]:
+    result = await chat.generate_title(req.messages[-8:])
+    if req.conversation_id and not incognito.is_incognito_id(req.conversation_id):
+        db.set_conversation_title(req.conversation_id, result["title"])
+    return result
+
+
+# ---- /dev personalizer (personal layer only; core files sealed) -----------
+
+@app.get("/api/personalize/profile")
+def api_personalize_profile() -> dict[str, Any]:
+    return personalizer.public_view()
+
+
+@app.post("/api/personalize/chat")
+async def api_personalize_chat(req: PersonalizeChatRequest) -> StreamingResponse:
+    try:
+        result = await personalizer.process_directive(req.message, preview_only=req.preview_only)
+    except personalizer.SecurityRefusal as exc:
+        raise HTTPException(status_code=400, detail={"code": "security_refusal", "category": exc.category,
+                                                       "message": personalizer.REFUSAL_MESSAGES.get(exc.category, "Blocked.")}) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"code": "invalid_directive", "message": str(exc)}) from exc
+
+    async def events() -> AsyncIterator[str]:
+        yield f"event: summary\ndata: {json.dumps({'changes': result['changes'], 'applied': result['applied'], 'source': result.get('source'), 'message': result.get('message')}, ensure_ascii=False)}\n\n"
+        yield f"event: profile\ndata: {json.dumps(personalizer.public_view(), ensure_ascii=False)}\n\n"
+        yield "event: done\ndata: {}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@app.post("/api/personalize/profiles/switch")
+def api_personalize_switch(req: SwitchProfileRequest) -> dict[str, Any]:
+    try:
+        personalizer.switch_profile(req.name, create=req.create)
+    except personalizer.SecurityRefusal as exc:
+        raise HTTPException(status_code=400, detail={"code": "security_refusal", "category": exc.category}) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Profile not found.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return personalizer.public_view()
+
+
+@app.post("/api/personalize/undo")
+def api_personalize_undo() -> dict[str, Any]:
+    return {**personalizer.undo(), "view": personalizer.public_view()}
+
+
+@app.post("/api/personalize/reset")
+def api_personalize_reset() -> dict[str, Any]:
+    return {**personalizer.factory_reset(), "view": personalizer.public_view()}
+
+
+# ---- Projects ------------------------------------------------------------
+
+@app.get("/api/projects")
+def api_projects() -> dict[str, Any]:
+    return {"projects": projects.list_projects()}
+
+
+@app.post("/api/projects")
+def api_project_create(req: ProjectUpsert) -> dict[str, Any]:
+    return projects.create_project(req.name or "Untitled Project", req.instructions or "")
+
+
+@app.get("/api/projects/{pid}")
+def api_project_get(pid: str) -> dict[str, Any]:
+    proj = projects.get_project(pid)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return proj
+
+
+@app.put("/api/projects/{pid}")
+def api_project_update(pid: str, req: ProjectUpsert) -> dict[str, Any]:
+    proj = projects.update_project(pid, req.name, req.instructions)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return proj
+
+
+@app.delete("/api/projects/{pid}")
+def api_project_delete(pid: str) -> dict[str, Any]:
+    projects.delete_project(pid)
+    return {"ok": True, "id": pid}
+
+
+@app.post("/api/projects/{pid}/import")
+def api_project_import(pid: str, req: ProjectImport) -> dict[str, Any]:
+    try:
+        return projects.import_paths(pid, req.paths)
+    except projects.PathBlocked as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Project not found") from exc
+
+
+@app.delete("/api/projects/{pid}/files/{fid}")
+def api_project_file_delete(pid: str, fid: str) -> dict[str, Any]:
+    projects.delete_file(pid, fid)
+    return {"ok": True, "id": fid}
+
+
+@app.post("/api/projects/{pid}/search")
+def api_project_search(pid: str, req: ProjectSearch) -> dict[str, Any]:
+    if not projects.get_project(pid):
+        raise HTTPException(status_code=404, detail="Project not found")
+    return {"results": [{k: v for k, v in h.items() if k != "text"} for h in projects.search(pid, req.query, req.k)]}
+
+
+@app.get("/api/projects/{pid}/insights")
+def api_project_insights(pid: str, policy_check: bool = True) -> dict[str, Any]:
+    out = projects.insights(pid, policy_check)
+    if out is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return out
+
+
+# ---- Media engine / Library ----------------------------------------------
+
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
+
+
+def _serve(directory: Path, name: str) -> FileResponse:
+    if not _SAFE_NAME.match(name) or name.startswith("."):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    f = (directory / name).resolve()
+    if directory.resolve() not in f.parents or not f.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(f)
+
+
+@app.get("/api/media/file/{name}")
+def api_media_file(name: str) -> FileResponse:
+    return _serve(paths.MEDIA_DIR, name)
+
+
+@app.get("/api/exports/file/{name}")
+def api_export_file(name: str) -> FileResponse:
+    return _serve(paths.EXPORT_DIR, name)
+
+
+@app.get("/api/uploads/file/{name}")
+def api_upload_file_get(name: str) -> FileResponse:
+    return _serve(paths.UPLOAD_DIR, name)
+
+
+@app.get("/api/media/models")
+def api_media_models() -> dict[str, Any]:
+    return {"models": video.catalog_status(), "runtime_installed": video.runtime_available()}
+
+
+@app.get("/api/media/models/{model_id}/download")
+async def api_media_download(model_id: str) -> StreamingResponse:
+    """User-initiated download (the ONLY place the app contacts the network)."""
+    return StreamingResponse(video.download_weights(model_id), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@app.post("/api/media/models/{model_id}/cancel")
+def api_media_cancel(model_id: str) -> dict[str, Any]:
+    return {"ok": video.cancel_download(model_id)}
+
+
+@app.delete("/api/media/models/{model_id}")
+def api_media_model_remove(model_id: str) -> dict[str, Any]:
+    return {"ok": video.remove_weights(model_id)}
+
+
+def _unavailable(exc: video.GenerationUnavailable) -> HTTPException:
+    return HTTPException(status_code=409, detail={"code": exc.code, "message": exc.message})
+
 
 @app.post("/api/video/generate")
 def api_video_generate(req: VideoGenerateRequest) -> dict[str, Any]:
-    return video.create_video_job(
-        prompt=req.prompt,
-        model_id=req.model_id,
-        aspect=req.aspect,
-        camera=req.camera,
-        anchor_image=req.anchor_image,
-        duration_sec=req.duration_sec,
-        conversation_id=req.conversation_id,
-        take_number=req.take_number,
-    )
+    try:
+        return video.create_video_job(**req.model_dump())
+    except video.GenerationUnavailable as exc:
+        raise _unavailable(exc) from exc
 
 
-@app.get("/api/video/stream/{job_id}")
-async def api_video_stream(job_id: str) -> StreamingResponse:
-    return StreamingResponse(
-        video.stream_video_job(job_id),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
-    )
+@app.post("/api/video/remix")
+def api_video_remix(req: VideoRemixRequest) -> dict[str, Any]:
+    try:
+        params = video.remix_params(req.media_id)
+        return video.create_video_job(**params, seed=req.seed, seed_lock=req.seed is not None)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except video.GenerationUnavailable as exc:
+        raise _unavailable(exc) from exc
 
 
 @app.post("/api/video/extend")
 def api_video_extend(req: VideoExtendRequest) -> dict[str, Any]:
     try:
-        return {"media": video.extend_video(req.media_id, req.extra_seconds)}
+        src = db.media_item(req.media_id)
+        if not src or src["kind"] != "video":
+            raise FileNotFoundError("Source video not found.")
+        model_id = src["meta"].get("model_id", "ltx-video-2b")
+        video.precheck(model_id, start_frame="anchor")
+        frame = video.extract_last_frame(req.media_id)
+        return video.create_video_job(src["prompt"], model_id=model_id, start_frame=frame["id"], duration_sec=req.extra_seconds,
+                                      aspect=src["meta"].get("aspect", "16:9"), conversation_id=src.get("conversation_id"),
+                                      take_number=int(src["meta"].get("take_number", 1)) + 1, extend_from=req.media_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except video.GenerationUnavailable as exc:
+        raise _unavailable(exc) from exc
+
+
+@app.get("/api/video/stream/{job_id}")
+async def api_video_stream(job_id: str) -> StreamingResponse:
+    return StreamingResponse(video.stream_video_job(job_id), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 @app.post("/api/video/export")
@@ -276,179 +613,79 @@ def api_video_export(req: VideoExportRequest) -> dict[str, Any]:
         return video.export_video(req.media_id, req.resolution)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except video.GenerationUnavailable as exc:
+        raise _unavailable(exc) from exc
 
 
 @app.post("/api/image/generate")
 def api_image_generate(req: ImageGenerateRequest) -> dict[str, Any]:
-    return {"media": video.generate_image(req.prompt, req.model_id, req.aspect, req.conversation_id)}
+    try:
+        return video.create_video_job(req.prompt, model_id=req.model_id, aspect=req.aspect, seed=req.seed, seed_lock=req.seed_lock,
+                                      conversation_id=req.conversation_id)
+    except video.GenerationUnavailable as exc:
+        raise _unavailable(exc) from exc
+
+
+@app.post("/api/media/import")
+async def api_media_import(file: UploadFile = File(...)) -> dict[str, Any]:
+    async def chunks() -> list[bytes]:
+        out = []
+        while chunk := await file.read(1 << 20):
+            out.append(chunk)
+        return out
+
+    try:
+        return {"media": video.import_media(file.filename or "file", await chunks())}
+    except video.ImportRejected as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/media/vault")
-def api_media_vault(kind: str | None = None) -> dict[str, Any]:
-    return {"items": db.list_media(kind)}
+def api_media_vault(kind: str | None = None, favorites: bool = False) -> dict[str, Any]:
+    items = db.list_media(kind)
+    return {"items": [i for i in items if i["favorite"]] if favorites else items}
+
+
+@app.put("/api/media/vault/{mid}/favorite")
+def api_media_favorite(mid: str, req: FavoriteRequest) -> dict[str, Any]:
+    if not db.set_media_favorite(mid, req.favorite):
+        raise HTTPException(status_code=404, detail="Not found")
+    return {"ok": True}
 
 
 @app.delete("/api/media/vault/{mid}")
 def api_delete_media(mid: str) -> dict[str, Any]:
-    item = db.media_item(mid)
-    if item:
-        fpath = paths.MEDIA_DIR / item["file_name"]
-        if fpath.exists():
-            paths.QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(fpath), str(paths.QUARANTINE_DIR / f"media_{item['file_name']}"))
-        db.delete_media(mid)
+    _erase_media(mid)
     return {"ok": True, "id": mid}
 
 
 @app.post("/api/uploads")
 async def api_upload_file(file: UploadFile = File(...)) -> dict[str, Any]:
     paths.ensure_dirs()
-    safe_name = f"{db.new_id('up')}_{Path(file.filename or 'file').name}"
-    dest = paths.UPLOAD_DIR / safe_name
-    data = await file.read()
-    dest.write_bytes(data)
-    return {
-        "file_name": safe_name,
-        "original_name": file.filename,
-        "content_type": file.content_type,
-        "size_bytes": len(data),
-        "url": f"/uploads/{safe_name}",
-    }
+    suffix = re.sub(r"[^A-Za-z0-9.]", "", Path(file.filename or "file").suffix)[:10]
+    safe_name = f"{db.new_id('up')}{suffix}"
+    data = await file.read(25 * 1024 * 1024 + 1)
+    if len(data) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File too large.")
+    (paths.UPLOAD_DIR / safe_name).write_bytes(data)
+    return {"file_name": safe_name, "original_name": Path(file.filename or "file").name, "content_type": file.content_type,
+            "size_bytes": len(data), "url": f"/api/uploads/file/{safe_name}"}
 
 
-# ---- Engineering Labs ----------------------------------------------------
-
-@app.post("/api/labs/repo-xray")
-def api_lab_repo_xray(req: RepoXRayRequest) -> dict[str, Any]:
-    return labs.run_repo_xray(req.subpath, req.custom_root)
-
-
-@app.post("/api/labs/prompt-compiler")
-def api_lab_prompt_compiler(req: PromptCompilerRequest) -> dict[str, Any]:
-    return labs.run_prompt_compiler(req.prompt)
-
-
-@app.post("/api/labs/privacy-audit")
-def api_lab_privacy_audit(req: PrivacyAuditRequest) -> dict[str, Any]:
-    return labs.run_privacy_audit(req.query, req.target_path)
-
-
-@app.post("/api/labs/agent-autopsy")
-def api_lab_agent_autopsy(req: AgentAutopsyRequest) -> dict[str, Any]:
-    return labs.run_agent_autopsy(req.conversation_id)
-
-
-@app.post("/api/labs/model-diff")
-def api_lab_model_diff(req: ModelDiffRequest) -> dict[str, Any]:
-    return labs.run_model_diff(req.prompt, req.model_a, req.model_b)
-
-
-# ---- Self-Edit Architecture Map & 5x APFS Replicas -----------------------
-
-@app.get("/api/self-edit/doctor")
-def api_self_edit_doctor() -> dict[str, Any]:
-    return self_edit.run_doctor()
-
-
-@app.get("/api/self-edit/topology")
-def api_self_edit_topology() -> dict[str, Any]:
-    return self_edit.get_architecture_topology()
-
-
-@app.get("/api/self-edit/file")
-def api_self_edit_file(path: str) -> dict[str, Any]:
-    try:
-        return self_edit.read_workspace_file(path)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
-@app.post("/api/self-edit/apply")
-def api_self_edit_apply(req: SelfEditApplyRequest) -> dict[str, Any]:
-    try:
-        return self_edit.apply_safe_edit(req.relative_path, req.content, req.reason, req.auto_heal)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@app.post("/api/self-edit/quarantine")
-def api_self_edit_quarantine(req: QuarantineFileRequest) -> dict[str, Any]:
-    try:
-        return self_edit.quarantine_workspace_file(req.relative_path)
-    except (ValueError, FileNotFoundError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@app.get("/api/replicas")
-def api_replicas() -> dict[str, Any]:
-    return {"slots": system.replica_status()}
-
-
-@app.get("/api/replicas/diff")
-def api_replicas_diff() -> dict[str, Any]:
-    return self_edit.diff_vs_golden_master()
-
-
-@app.post("/api/replicas/{action}")
-def api_replicas_action(action: str) -> dict[str, Any]:
-    try:
-        return system.run_replica_command(action)
-    except (ValueError, FileNotFoundError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-# ---- Core Engine & Block 2 Hardware Benchmarks ---------------------------
-
-@app.get("/api/core/benchmarks")
-def api_core_benchmarks() -> dict[str, Any]:
-    res_path = paths.WORKSPACE_ROOT / "benchmarks" / "results" / "block2_m3_pro.json"
-    md_path = paths.WORKSPACE_ROOT / "benchmarks" / "results" / "BLOCK2_M3_PRO_REPORT.md"
-    bin_path = paths.WORKSPACE_ROOT / "build" / "block2_rhen_core_bench"
-    if not res_path.is_file():
-        return {
-            "available": False,
-            "binary_built": bin_path.is_file(),
-            "message": "Block 2 hardware benchmark has not been executed yet.",
-            "data": None,
-            "report_markdown": None,
-        }
-    return {
-        "available": True,
-        "binary_built": bin_path.is_file(),
-        "data": json.loads(res_path.read_text(encoding="utf-8")),
-        "report_markdown": md_path.read_text(encoding="utf-8") if md_path.is_file() else None,
-    }
-
-
-@app.post("/api/core/benchmarks/run")
-def api_core_benchmarks_run() -> dict[str, Any]:
-    bin_path = paths.WORKSPACE_ROOT / "build" / "block2_rhen_core_bench"
-    if not bin_path.is_file():
-        raise HTTPException(status_code=404, detail="build/block2_rhen_core_bench binary not built yet.")
-    proc = subprocess.run([str(bin_path)], cwd=paths.WORKSPACE_ROOT, capture_output=True, text=True, timeout=180)
-    if proc.returncode != 0:
-        raise HTTPException(status_code=500, detail=(proc.stdout + proc.stderr)[-2000:])
-    return api_core_benchmarks()
-
-
-# ---- Static Media, Exports & Built Web Studio ----------------------------
-
-paths.ensure_dirs()
-app.mount("/media", StaticFiles(directory=str(paths.MEDIA_DIR)), name="media")
-app.mount("/exports", StaticFiles(directory=str(paths.EXPORT_DIR)), name="exports")
-app.mount("/uploads", StaticFiles(directory=str(paths.UPLOAD_DIR)), name="uploads")
-
+# ---- built web studio (static, no secrets embedded) ------------------------
 
 @app.get("/{full_path:path}")
 def serve_web_studio(full_path: str) -> FileResponse:
-    if full_path.startswith("api/"):
-        raise HTTPException(status_code=404, detail="API endpoint not found")
-    dist = paths.WEB_DIST
+    if full_path.startswith("api/") or full_path == "api":
+        raise HTTPException(status_code=404, detail="Not found")
+    dist = paths.WEB_DIST.resolve()
     if dist.is_dir():
         candidate = (dist / full_path).resolve()
-        if full_path and candidate.is_file() and str(candidate).startswith(str(dist.resolve())):
+        if full_path and candidate.is_file() and dist in candidate.parents:
             return FileResponse(candidate)
         index_html = dist / "index.html"
         if index_html.is_file():
             return FileResponse(index_html)
-    raise HTTPException(status_code=404, detail="RHENIUM Web Studio build not found. Run npm run build in web_studio/.")
+    raise HTTPException(status_code=404, detail="Not found")

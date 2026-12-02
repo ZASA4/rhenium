@@ -3,32 +3,51 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from . import paths
+
 
 OLLAMA_BASE = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 
 
-def _has_open_video_weights(keyword: str) -> bool:
-    search_roots = [
-        paths.WORKSPACE_ROOT / "models_weights",
-        Path.home() / ".cache" / "huggingface" / "hub",
-    ]
-    kw = keyword.lower()
-    for root in search_roots:
-        if not root.is_dir():
-            continue
-        try:
-            for entry in root.iterdir():
-                if kw in entry.name.lower():
-                    return True
-        except Exception:
-            continue
-    return False
+_BRANDS = {"deepseek": "DeepSeek", "qwen": "Qwen", "llama": "Llama", "gemma": "Gemma", "mistral": "Mistral", "mixtral": "Mixtral",
+           "phi": "Phi", "gpt": "GPT", "oss": "OSS", "r1": "R1", "smollm": "SmolLM", "codellama": "CodeLlama", "starcoder": "StarCoder",
+           "granite": "Granite", "yi": "Yi", "glm": "GLM", "llava": "LLaVA", "mlx": "MLX", "it": "", "gguf": ""}
+_PARAM_RE = re.compile(r"^(\d+(?:\.\d+)?)([bm])$", re.I)
+_VERSION_RE = re.compile(r"^v\d+(?:\.\d+)*$", re.I)
+_QUANT_RE = re.compile(r"^(?:(\d+)-?bit|q\d\w*|fp16|bf16|int\d+)$", re.I)
+
+
+def format_model_name(raw: str) -> str:
+    """'deepseek-coder-v2:16b' -> 'DeepSeek Coder v2 · 16B'. Never exposes runtime prefixes or repo owners."""
+    name = raw.split("/")[-1]
+    base, _, tag = name.partition(":")
+    words: list[str] = []
+    meta: list[str] = []
+    for tok in [t for t in re.split(r"[-_\s]+", base) if t]:
+        if _PARAM_RE.match(tok):
+            meta.append(tok.upper())
+        elif _QUANT_RE.match(tok):
+            m = re.match(r"^(\d+)-?bit$", tok, re.I)
+            meta.append(f"{m.group(1)}-bit" if m else tok.upper())
+        elif _VERSION_RE.match(tok):
+            words.append(tok.lower())
+        elif tok.lower() in _BRANDS:
+            if _BRANDS[tok.lower()]:
+                words.append(_BRANDS[tok.lower()])
+        else:
+            words.append(tok if any(c.isupper() for c in tok[1:]) else tok.capitalize())
+    for tok in [t for t in re.split(r"[-_\s]+", tag) if t and t.lower() not in {"latest"}]:
+        if _PARAM_RE.match(tok):
+            meta.append(tok.upper())
+        elif _QUANT_RE.match(tok):
+            meta.append(tok.upper())
+    title = " ".join(words) or base
+    return title + (" \u00b7 " + " \u00b7 ".join(dict.fromkeys(meta)) if meta else "")
 
 
 def _probe_ollama() -> tuple[bool, list[dict[str, Any]]]:
@@ -51,10 +70,10 @@ def _probe_ollama() -> tuple[bool, list[dict[str, Any]]]:
                 meta_desc = " · ".join(p for p in (param_size, quant) if p) or "Local Ollama model"
                 discovered.append({
                     "id": f"ollama:{name}",
-                    "name": name,
+                    "name": format_model_name(name),
                     "family": "ollama",
                     "category": "chat",
-                    "provider": "Ollama (127.0.0.1:11434)",
+                    "provider": "Ollama",
                     "ram_gb": size_gb,
                     "size_bytes": size_bytes,
                     "parameter_size": param_size or None,
@@ -88,16 +107,16 @@ def _probe_mlx_local() -> tuple[bool, list[dict[str, Any]]]:
             )
             discovered.append({
                 "id": f"mlx:{repo_id}",
-                "name": repo_id.split("/")[-1],
+                "name": format_model_name(repo_id),
                 "family": "mlx",
                 "category": "chat",
-                "provider": "Apple MLX (mlx_lm)" if mlx_installed else "HF MLX Cache (mlx_lm not installed)",
+                "provider": "Apple MLX" if mlx_installed else "Apple MLX (runtime not installed)",
                 "ram_gb": round(total_bytes / (1024 ** 3), 2),
                 "size_bytes": total_bytes,
                 "status": "live" if mlx_installed else "runtime-missing",
                 "weights_installed": True,
                 "license": "Local",
-                "description": repo_id,
+                "description": "Apple MLX model",
                 "capabilities": ["chat", "thinking", "code"],
             })
             if len(discovered) >= 8:
@@ -108,63 +127,8 @@ def _probe_mlx_local() -> tuple[bool, list[dict[str, Any]]]:
 
 
 def _media_engines() -> list[dict[str, Any]]:
-    ltx_installed = _has_open_video_weights("ltx-video") or _has_open_video_weights("ltx_video")
-    wan_installed = _has_open_video_weights("wan2.1") or _has_open_video_weights("wan-2.1")
-    flux_installed = _has_open_video_weights("flux")
-
-    return [
-        {
-            "id": "ltx-video-2b",
-            "name": "LTX-Video 2B",
-            "family": "video",
-            "category": "video",
-            "provider": "Open Weights (Apache 2.0)" if ltx_installed else "Procedural Test Fallback (Weights Not Installed)",
-            "ram_gb": 6.2 if ltx_installed else 0.1,
-            "status": "neural-ready" if ltx_installed else "procedural-fallback",
-            "weights_installed": ltx_installed,
-            "license": "Apache 2.0",
-            "description": (
-                "Local LTX-Video 2B weights detected."
-                if ltx_installed
-                else "Open weights not installed on disk; runs labeled local procedural ffmpeg test clip."
-            ),
-            "capabilities": ["t2v", "i2v", "camera_control", "16:9", "9:16", "1:1"],
-        },
-        {
-            "id": "wan2.1-t2v-1.3b",
-            "name": "Wan2.1-T2V-1.3B",
-            "family": "video",
-            "category": "video",
-            "provider": "Open Weights (Apache 2.0)" if wan_installed else "Procedural Test Fallback (Weights Not Installed)",
-            "ram_gb": 5.4 if wan_installed else 0.1,
-            "status": "neural-ready" if wan_installed else "procedural-fallback",
-            "weights_installed": wan_installed,
-            "license": "Apache 2.0",
-            "description": (
-                "Local Wan2.1-T2V-1.3B weights detected."
-                if wan_installed
-                else "Open weights not installed on disk; runs labeled local procedural ffmpeg test clip."
-            ),
-            "capabilities": ["t2v", "extend", "camera_control", "16:9", "9:16", "1:1"],
-        },
-        {
-            "id": "flux-1-schnell-local",
-            "name": "FLUX.1-schnell (Local)",
-            "family": "image",
-            "category": "image",
-            "provider": "Open Weights (Apache 2.0)" if flux_installed else "Procedural Test Fallback (Weights Not Installed)",
-            "ram_gb": 4.8 if flux_installed else 0.1,
-            "status": "neural-ready" if flux_installed else "procedural-fallback",
-            "weights_installed": flux_installed,
-            "license": "Apache 2.0",
-            "description": (
-                "Local FLUX.1-schnell weights detected."
-                if flux_installed
-                else "Open weights not installed on disk; generates labeled procedural test image."
-            ),
-            "capabilities": ["t2i", "16:9", "9:16", "1:1"],
-        },
-    ]
+    from . import video
+    return video.catalog_status()
 
 
 def list_all_models() -> dict[str, Any]:

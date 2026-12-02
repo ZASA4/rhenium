@@ -1,6 +1,12 @@
-"""SQLite persistence: conversations (with full branch trees), skills, memory, media, preferences."""
+"""SQLite persistence with AES-256-GCM encryption at rest.
+
+Sensitive columns (titles, conversation trees, memories, skills, prompts, profiles, project text)
+are stored only as `enc:v1:` ciphertext, bound to table/column/row via AEAD associated data.
+Only opaque ids and timestamps stay in plaintext.
+"""
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -9,50 +15,70 @@ import uuid
 from contextlib import contextmanager
 from typing import Any, Iterator
 
+from . import crypto_store as cs
 from . import paths
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversations (
-    id TEXT PRIMARY KEY,
-    title TEXT NOT NULL,
-    pinned INTEGER NOT NULL DEFAULT 0,
-    created_at REAL NOT NULL,
-    updated_at REAL NOT NULL,
-    tree_json TEXT NOT NULL DEFAULT '{}'
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL, updated_at REAL NOT NULL, tree_json TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS skills (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    instruction TEXT NOT NULL,
-    enabled INTEGER NOT NULL DEFAULT 1,
-    created_at REAL NOT NULL
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, instruction TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS memory (
-    id TEXT PRIMARY KEY,
-    content TEXT NOT NULL,
-    source TEXT NOT NULL DEFAULT 'manual',
-    created_at REAL NOT NULL
+    id TEXT PRIMARY KEY, content TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'manual', created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS media (
-    id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL,
-    file_name TEXT NOT NULL,
-    prompt TEXT NOT NULL,
-    meta_json TEXT NOT NULL DEFAULT '{}',
-    conversation_id TEXT,
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, file_name TEXT NOT NULL, prompt TEXT NOT NULL,
+    meta_json TEXT NOT NULL DEFAULT '', conversation_id TEXT, favorite INTEGER NOT NULL DEFAULT 0,
     created_at REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS prefs (
-    key TEXT PRIMARY KEY,
-    value_json TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, instructions TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS project_files (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, display_name TEXT NOT NULL, sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL, chunk_count INTEGER NOT NULL, created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_chunks (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, file_id TEXT NOT NULL, idx INTEGER NOT NULL, text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chunks_project ON project_chunks(project_id);
+CREATE TABLE IF NOT EXISTS erasures (kind TEXT NOT NULL, id_hash TEXT NOT NULL, erased_at REAL NOT NULL, PRIMARY KEY(kind, id_hash));
 """
+
+# table -> (columns that are encrypted)
+ENCRYPTED_COLUMNS: dict[str, tuple[str, ...]] = {
+    "conversations": ("title", "tree_json"),
+    "skills": ("name", "instruction"),
+    "memory": ("content",),
+    "media": ("prompt", "meta_json"),
+    "projects": ("name", "instructions"),
+    "project_files": ("display_name",),
+    "project_chunks": ("text",),
+}
+ROW_KEY = {"prefs": "key"}
 
 
 def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
+def _aad(table: str, column: str, row_id: str) -> str:
+    return f"{table}:{column}:{row_id}"
+
+
+def enc(table: str, column: str, row_id: str, value: str) -> str:
+    return cs.encrypt_text(value, _aad(table, column, row_id))
+
+
+def dec(table: str, column: str, row_id: str, value: str) -> str:
+    return cs.decrypt_text(value, _aad(table, column, row_id)) if value else value
 
 
 @contextmanager
@@ -61,16 +87,12 @@ def connect() -> Iterator[sqlite3.Connection]:
     with _lock:
         conn = sqlite3.connect(paths.DB_PATH)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA secure_delete = ON")
         try:
             yield conn
             conn.commit()
         finally:
             conn.close()
-
-
-def init_db() -> None:
-    with connect() as c:
-        c.executescript(SCHEMA)
 
 
 def rows(sql: str, args: tuple = ()) -> list[dict[str, Any]]:
@@ -83,10 +105,51 @@ def execute(sql: str, args: tuple = ()) -> None:
         c.execute(sql, args)
 
 
+def init_db() -> None:
+    with connect() as c:
+        c.executescript(SCHEMA)
+        if "favorite" not in [r[1] for r in c.execute("PRAGMA table_info(media)")]:
+            c.execute("ALTER TABLE media ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
+    migrate_plaintext()
+    purge_procedural_media()
+
+
+def migrate_plaintext() -> int:
+    """Re-encrypt any legacy plaintext rows, then VACUUM so old plaintext pages are rewritten."""
+    migrated = 0
+    with connect() as c:
+        for table, columns in ENCRYPTED_COLUMNS.items():
+            for r in c.execute(f"SELECT id, {', '.join(columns)} FROM {table}").fetchall():
+                updates = {col: enc(table, col, r["id"], r[col] or "") for col in columns if r[col] and not cs.is_encrypted(r[col])}
+                if updates:
+                    sets = ", ".join(f"{k} = ?" for k in updates)
+                    c.execute(f"UPDATE {table} SET {sets} WHERE id = ?", (*updates.values(), r["id"]))
+                    migrated += 1
+        for r in c.execute("SELECT key, value_json FROM prefs").fetchall():
+            if not cs.is_encrypted(r["value_json"]):
+                c.execute("UPDATE prefs SET value_json = ? WHERE key = ?", (enc("prefs", "value", r["key"], r["value_json"]), r["key"]))
+                migrated += 1
+    if migrated:
+        vacuum()
+    return migrated
+
+
+def vacuum() -> None:
+    with _lock:
+        conn = sqlite3.connect(paths.DB_PATH)
+        try:
+            conn.execute("VACUUM")
+        finally:
+            conn.close()
+
+
 # ---- conversations -------------------------------------------------------
 
 def list_conversations() -> list[dict[str, Any]]:
-    return rows("SELECT id, title, pinned, created_at, updated_at FROM conversations ORDER BY pinned DESC, updated_at DESC")
+    out = rows("SELECT id, title, pinned, created_at, updated_at FROM conversations ORDER BY pinned DESC, updated_at DESC")
+    for r in out:
+        r["title"] = dec("conversations", "title", r["id"], r["title"])
+    return out
 
 
 def get_conversation(cid: str) -> dict[str, Any] | None:
@@ -94,7 +157,8 @@ def get_conversation(cid: str) -> dict[str, Any] | None:
     if not found:
         return None
     conv = found[0]
-    conv["tree"] = json.loads(conv.pop("tree_json") or "{}")
+    conv["title"] = dec("conversations", "title", cid, conv["title"])
+    conv["tree"] = json.loads(dec("conversations", "tree_json", cid, conv.pop("tree_json")) or "{}")
     return conv
 
 
@@ -102,21 +166,39 @@ def upsert_conversation(cid: str, title: str, tree: dict[str, Any], pinned: bool
     now = time.time()
     existing = rows("SELECT created_at FROM conversations WHERE id = ?", (cid,))
     created = existing[0]["created_at"] if existing else now
+    clean_title = title[:120] or "Untitled"
     execute(
         "INSERT OR REPLACE INTO conversations (id, title, pinned, created_at, updated_at, tree_json) VALUES (?,?,?,?,?,?)",
-        (cid, title[:120] or "Untitled", int(pinned), created, now, json.dumps(tree)),
+        (cid, enc("conversations", "title", cid, clean_title), int(pinned), created, now,
+         enc("conversations", "tree_json", cid, json.dumps(tree, ensure_ascii=False))),
     )
-    return {"id": cid, "title": title, "pinned": int(pinned), "created_at": created, "updated_at": now}
+    return {"id": cid, "title": clean_title, "pinned": int(pinned), "created_at": created, "updated_at": now}
 
 
-def delete_conversation(cid: str) -> None:
+def set_conversation_title(cid: str, title: str) -> bool:
+    if not rows("SELECT 1 FROM conversations WHERE id = ?", (cid,)):
+        return False
+    execute("UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
+            (enc("conversations", "title", cid, title[:120]), time.time(), cid))
+    return True
+
+
+def delete_conversation(cid: str) -> bool:
+    existed = bool(rows("SELECT 1 FROM conversations WHERE id = ?", (cid,)))
     execute("DELETE FROM conversations WHERE id = ?", (cid,))
+    return existed
 
 
 # ---- skills & memory -----------------------------------------------------
 
+def _skill_public(r: dict[str, Any]) -> dict[str, Any]:
+    r["name"] = dec("skills", "name", r["id"], r["name"])
+    r["instruction"] = dec("skills", "instruction", r["id"], r["instruction"])
+    return r
+
+
 def list_skills() -> list[dict[str, Any]]:
-    return rows("SELECT * FROM skills ORDER BY created_at DESC")
+    return [_skill_public(r) for r in rows("SELECT * FROM skills ORDER BY created_at DESC")]
 
 
 def upsert_skill(sid: str | None, name: str, instruction: str, enabled: bool = True) -> dict[str, Any]:
@@ -124,45 +206,76 @@ def upsert_skill(sid: str | None, name: str, instruction: str, enabled: bool = T
     now = time.time()
     existing = rows("SELECT created_at FROM skills WHERE id = ?", (skill_id,))
     created = existing[0]["created_at"] if existing else now
+    clean = name.strip() or "Untitled Skill"
     execute(
         "INSERT OR REPLACE INTO skills (id, name, instruction, enabled, created_at) VALUES (?,?,?,?,?)",
-        (skill_id, name.strip() or "Untitled Skill", instruction, int(enabled), created),
+        (skill_id, enc("skills", "name", skill_id, clean), enc("skills", "instruction", skill_id, instruction), int(enabled), created),
     )
-    return {"id": skill_id, "name": name.strip() or "Untitled Skill", "instruction": instruction, "enabled": int(enabled), "created_at": created}
+    return {"id": skill_id, "name": clean, "instruction": instruction, "enabled": int(enabled), "created_at": created}
 
 
-def delete_skill(sid: str) -> None:
+def delete_skill(sid: str) -> bool:
+    existed = bool(rows("SELECT 1 FROM skills WHERE id = ?", (sid,)))
     execute("DELETE FROM skills WHERE id = ?", (sid,))
+    return existed
 
 
 def list_memory() -> list[dict[str, Any]]:
-    return rows("SELECT * FROM memory ORDER BY created_at DESC")
+    out = rows("SELECT * FROM memory ORDER BY created_at DESC")
+    for r in out:
+        r["content"] = dec("memory", "content", r["id"], r["content"])
+    return out
 
 
 def add_memory(content: str, source: str = "manual") -> dict[str, Any]:
     mid = new_id("mem")
     now = time.time()
-    execute(
-        "INSERT INTO memory (id, content, source, created_at) VALUES (?,?,?,?)",
-        (mid, content.strip(), source, now),
-    )
+    execute("INSERT INTO memory (id, content, source, created_at) VALUES (?,?,?,?)",
+            (mid, enc("memory", "content", mid, content.strip()), source, now))
     return {"id": mid, "content": content.strip(), "source": source, "created_at": now}
 
 
-def delete_memory(mid: str) -> None:
+def delete_memory(mid: str) -> bool:
+    existed = bool(rows("SELECT 1 FROM memory WHERE id = ?", (mid,)))
     execute("DELETE FROM memory WHERE id = ?", (mid,))
+    return existed
 
 
-# ---- preferences ---------------------------------------------------------
+# ---- preferences (encrypted JSON values) ---------------------------------
+
+def get_pref(key: str, default: Any = None) -> Any:
+    found = rows("SELECT value_json FROM prefs WHERE key = ?", (key,))
+    if not found:
+        return default
+    return json.loads(dec("prefs", "value", key, found[0]["value_json"]))
+
+
+def set_pref(key: str, value: Any) -> None:
+    execute("INSERT OR REPLACE INTO prefs (key, value_json) VALUES (?, ?)",
+            (key, enc("prefs", "value", key, json.dumps(value, ensure_ascii=False))))
+
+
+def delete_pref(key: str) -> None:
+    execute("DELETE FROM prefs WHERE key = ?", (key,))
+
+
+PERSONAL_PREF_KEYS = {"personalization"}
+
 
 def get_prefs() -> dict[str, Any]:
-    return {r["key"]: json.loads(r["value_json"]) for r in rows("SELECT key, value_json FROM prefs")}
+    out: dict[str, Any] = {}
+    for r in rows("SELECT key, value_json FROM prefs"):
+        if r["key"] in PERSONAL_PREF_KEYS:
+            continue
+        out[r["key"]] = json.loads(dec("prefs", "value", r["key"], r["value_json"]))
+    return out
 
 
 def set_prefs(values: dict[str, Any]) -> dict[str, Any]:
-    with connect() as c:
-        for k, v in values.items():
-            c.execute("INSERT OR REPLACE INTO prefs (key, value_json) VALUES (?, ?)", (k, json.dumps(v)))
+    for k, v in values.items():
+        if k in PERSONAL_PREF_KEYS or not isinstance(k, str) or len(k) > 64:
+            continue
+        set_pref(k, v)
     return get_prefs()
 
 
@@ -170,19 +283,17 @@ def set_prefs(values: dict[str, Any]) -> dict[str, Any]:
 
 def add_media(kind: str, file_name: str, prompt: str, meta: dict[str, Any], conversation_id: str | None = None) -> dict[str, Any]:
     mid = new_id("med")
-    now = time.time()
     execute(
         "INSERT INTO media (id, kind, file_name, prompt, meta_json, conversation_id, created_at) VALUES (?,?,?,?,?,?,?)",
-        (mid, kind, file_name, prompt, json.dumps(meta), conversation_id, now),
+        (mid, kind, file_name, enc("media", "prompt", mid, prompt), enc("media", "meta_json", mid, json.dumps(meta)),
+         conversation_id, time.time()),
     )
     return media_item(mid)  # type: ignore[return-value]
 
 
 def media_item(mid: str) -> dict[str, Any] | None:
     found = rows("SELECT * FROM media WHERE id = ?", (mid,))
-    if not found:
-        return None
-    return _media_public(found[0])
+    return _media_public(found[0]) if found else None
 
 
 def list_media(kind: str | None = None) -> list[dict[str, Any]]:
@@ -193,19 +304,58 @@ def list_media(kind: str | None = None) -> list[dict[str, Any]]:
     return [_media_public(r) for r in items]
 
 
+def set_media_favorite(mid: str, favorite: bool) -> bool:
+    if not rows("SELECT 1 FROM media WHERE id = ?", (mid,)):
+        return False
+    execute("UPDATE media SET favorite = ? WHERE id = ?", (int(favorite), mid))
+    return True
+
+
 def delete_media(mid: str) -> None:
     execute("DELETE FROM media WHERE id = ?", (mid,))
 
 
 def _media_public(r: dict[str, Any]) -> dict[str, Any]:
-    meta = json.loads(r.get("meta_json") or "{}")
+    meta = json.loads(dec("media", "meta_json", r["id"], r["meta_json"]) or "{}")
     return {
-        "id": r["id"],
-        "kind": r["kind"],
-        "file_name": r["file_name"],
-        "url": f"/media/{r['file_name']}",
-        "prompt": r["prompt"],
-        "meta": meta,
-        "conversation_id": r.get("conversation_id"),
+        "id": r["id"], "kind": r["kind"], "file_name": r["file_name"],
+        "url": f"/api/media/file/{r['file_name']}",
+        "prompt": dec("media", "prompt", r["id"], r["prompt"]), "meta": meta,
+        "favorite": bool(r.get("favorite", 0)), "conversation_id": r.get("conversation_id"),
         "created_at": r["created_at"],
     }
+
+
+def purge_procedural_media() -> int:
+    """Delete every legacy procedural/noise clip (DB rows AND files). Neural/imported media is kept."""
+    removed = 0
+    for item in list_media():
+        meta = item["meta"]
+        legacy = meta.get("is_neural") is False or "PROCEDURAL" in str(meta.get("render_mode", "")).upper()
+        if legacy:
+            (paths.MEDIA_DIR / item["file_name"]).unlink(missing_ok=True)
+            delete_media(item["id"])
+            removed += 1
+    if paths.MEDIA_DIR.is_dir():
+        known = {i["file_name"] for i in list_media()}
+        for f in paths.MEDIA_DIR.iterdir():
+            if f.is_file() and f.name not in known and f.name.startswith(("vidjob_", "vidext_", "img_")):
+                f.unlink(missing_ok=True)
+                removed += 1
+    if removed:
+        vacuum()
+    return removed
+
+
+# ---- erasure receipts ----------------------------------------------------
+
+def _id_hash(kind: str, item_id: str) -> str:
+    return hashlib.sha256(f"{kind}:{item_id}".encode()).hexdigest()
+
+
+def record_erasure(kind: str, item_id: str) -> None:
+    execute("INSERT OR REPLACE INTO erasures (kind, id_hash, erased_at) VALUES (?,?,?)", (kind, _id_hash(kind, item_id), time.time()))
+
+
+def has_erasure(kind: str, item_id: str) -> bool:
+    return bool(rows("SELECT 1 FROM erasures WHERE kind = ? AND id_hash = ?", (kind, _id_hash(kind, item_id))))
