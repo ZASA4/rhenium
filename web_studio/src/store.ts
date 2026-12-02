@@ -1,949 +1,1093 @@
 import { create } from "zustand";
+import { apiJson, streamGetSSE, streamPostSSE, ApiError } from "./lib/api";
 import type {
-  AspectRatio,
-  AssistantVariant,
-  CameraMove,
-  CanvasMode,
-  ChatAttachment,
+  ArtifactItem,
   ChatMessage,
-  CodeArtifact,
+  ComposerMode,
+  ContextPanelState,
+  ConversationDetail,
   ConversationSummary,
-  DockMode,
-  ForensicLabId,
+  EffortLevel,
+  EngineMetricsResponse,
   Lang,
-  MainView,
   MediaItem,
   MemoryItem,
-  MindMapNode,
+  MessageVariant,
   ModelInfo,
-  OfflineNotice,
-  ReasoningEffort,
+  ModelsResponse,
+  NavSection,
+  PersonalizeView,
+  PrivacyStatus,
+  ProjectDetail,
+  ProjectInsights,
+  ProjectSummary,
   SkillItem,
   TelemetryData,
   ThemeMode,
+  VideoAspect,
+  VideoCamera,
   VideoPreset,
 } from "./types";
 
-const uid = (p: string) => `${p}_${Math.random().toString(36).slice(2, 10)}`;
-
-interface RheniumState {
-  lang: Lang;
-  theme: ThemeMode;
-  videoPreset: VideoPreset;
-  uiFontSize: number;
-  uiCompact: boolean;
-
-  sidebarOpen: boolean;
-  mainView: MainView;
-  canvasOpen: boolean;
-  canvasMode: CanvasMode;
-  activeLab: ForensicLabId;
-  mindMapCanvasMessageId: string | null;
-  settingsOpen: boolean;
-  searchOpen: boolean;
-
-  models: ModelInfo[];
-  ollamaOnline: boolean;
-  anyLiveLlm: boolean;
-  selectedModelId: string;
-  selectedVideoModelId: string;
-  selectedImageModelId: string;
-  effort: ReasoningEffort;
-  citedResearch: boolean;
-  dockMode: DockMode;
-  videoAspect: AspectRatio;
-  videoCamera: CameraMove;
-  videoAnchorName: string | null;
-  draftPrompt: string;
-
-  telemetry: TelemetryData | null;
-  conversations: ConversationSummary[];
-  activeConversationId: string | null;
-  messages: ChatMessage[];
-  streaming: boolean;
-  interveningMessageId: string | null;
-  abortController: AbortController | null;
-
-  codeTabs: CodeArtifact[];
-  activeCodeTabId: string | null;
-  videoTakes: MediaItem[];
-  activeVideoTakeId: string | null;
-
-  mediaVault: MediaItem[];
-  skills: SkillItem[];
-  memory: MemoryItem[];
-
-  init: () => Promise<void>;
-  refreshTelemetry: () => Promise<void>;
-  refreshModels: () => Promise<void>;
-  refreshVault: () => Promise<void>;
-  refreshSkillsAndMemory: () => Promise<void>;
-  refreshConversations: () => Promise<void>;
-
-  setLang: (lang: Lang) => void;
-  setTheme: (theme: ThemeMode) => void;
-  setVideoPreset: (preset: VideoPreset) => void;
-  setUiFontSize: (size: number) => void;
-  setUiCompact: (compact: boolean) => void;
-  setSidebarOpen: (open: boolean) => void;
-  setMainView: (view: MainView) => void;
-  setCanvasOpen: (open: boolean) => void;
-  setCanvasMode: (mode: CanvasMode) => void;
-  openLab: (lab: ForensicLabId) => void;
-  openMindMapInCanvas: (messageId: string) => void;
-  setSettingsOpen: (open: boolean) => void;
-  setSearchOpen: (open: boolean) => void;
-
-  setSelectedModelId: (id: string) => void;
-  setEffort: (effort: ReasoningEffort) => void;
-  setCitedResearch: (v: boolean) => void;
-  setDockMode: (mode: DockMode) => void;
-  setVideoAspect: (a: AspectRatio) => void;
-  setVideoCamera: (c: CameraMove) => void;
-  setVideoAnchorName: (name: string | null) => void;
-  setDraftPrompt: (v: string) => void;
-
-  newChat: () => void;
-  loadConversation: (cid: string) => Promise<void>;
-  renameConversation: (cid: string, title: string) => Promise<void>;
-  togglePinConversation: (cid: string) => Promise<void>;
-  deleteConversation: (cid: string) => Promise<void>;
-  persistActiveConversation: () => Promise<void>;
-
-  sendPrompt: (prompt: string, attachments?: ChatAttachment[]) => Promise<void>;
-  stopStreaming: () => void;
-  pauseAndIntervene: (messageId: string) => void;
-  clearIntervention: () => void;
-  resumeFromMindMap: (
-    messageId: string,
-    editedNodes: MindMapNode[],
-    steeringConstraints: string[],
-    draftResponsePrefix?: string
-  ) => Promise<void>;
-  switchVariant: (messageId: string, delta: number) => void;
-
-  openCodeArtifact: (artifact: CodeArtifact) => void;
-  updateCodeTab: (id: string, content: string) => void;
-  closeCodeTab: (id: string) => void;
-  setActiveCodeTabId: (id: string) => void;
-
-  openVideoInCanvas: (media: MediaItem) => void;
-  setActiveVideoTakeId: (id: string) => void;
-  remixMedia: (media: MediaItem) => void;
-  extendVideoTake: (mediaId: string) => Promise<void>;
-  deleteMediaItem: (mediaId: string) => Promise<void>;
-
-  saveSkill: (skill: { id?: string; name: string; instruction: string; enabled: boolean }) => Promise<void>;
-  deleteSkill: (id: string) => Promise<void>;
-  addMemoryEntry: (content: string) => Promise<void>;
-  deleteMemoryEntry: (id: string) => Promise<void>;
+function uid(prefix: string): string {
+  return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
 }
 
-function applyDomAttributes(lang: Lang, theme: ThemeMode, videoPreset: VideoPreset, fontSize: number) {
+function applyProfileToDom(view: PersonalizeView | null, theme: ThemeMode, lang: Lang) {
+  if (typeof document === "undefined") return;
   const root = document.documentElement;
-  root.setAttribute("lang", lang);
-  root.setAttribute("dir", lang === "ar" ? "rtl" : "ltr");
-  root.setAttribute("data-theme", theme);
-  root.setAttribute("data-video-preset", videoPreset);
-  root.style.setProperty("--ui-font-size", `${fontSize}px`);
-}
+  root.dataset.theme = theme;
+  root.lang = lang;
+  root.dir = lang === "ar" ? "rtl" : "ltr";
 
-async function readSseStream(
-  response: Response,
-  onEvent: (event: string, data: Record<string, unknown>) => void
-) {
-  const reader = response.body?.getReader();
-  if (!reader) return;
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const frames = buffer.split("\n\n");
-    buffer = frames.pop() ?? "";
-    for (const frame of frames) {
-      let eventName = "message";
-      let dataStr = "";
-      for (const line of frame.split("\n")) {
-        if (line.startsWith("event:")) eventName = line.slice(6).trim();
-        else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
-      }
-      if (!dataStr) continue;
-      try {
-        onEvent(eventName, JSON.parse(dataStr));
-      } catch {
-        // ignore partial json
-      }
-    }
+  if (!view) return;
+  const p = view.profile;
+  root.dataset.density = p.density;
+  root.dataset.fontPairing = p.font_pairing;
+  root.style.setProperty("--reading-width", `${p.reading_width_px}px`);
+  root.style.setProperty("--font-scale", String(p.font_scale));
+  const preset = view.accent_presets[p.accent];
+  if (preset) {
+    root.style.setProperty("--user-accent", theme === "dark" ? preset.dark : preset.light);
   }
 }
 
-export const useRheniumStore = create<RheniumState>((set, get) => ({
-  lang: "en",
+export interface CustomizeTurn {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  isError?: boolean;
+  changes?: { field: string; before: unknown; after: unknown }[];
+}
+
+interface DownloadProgress {
+  percent: number | null;
+  bytes: number;
+  totalBytes: number;
+  file?: string;
+}
+
+interface RheniumStore {
+  // Core UI state
+  theme: ThemeMode;
+  lang: Lang;
+  sidebarOpen: boolean;
+  activeNav: NavSection;
+  settingsOpen: boolean;
+  settingsTab: string;
+  searchOpen: boolean;
+  shortcutsOpen: boolean;
+  contextPanel: ContextPanelState;
+  videoPreset: VideoPreset;
+
+  // Chat state
+  conversations: ConversationSummary[];
+  activeConversationId: string | null;
+  messages: ChatMessage[];
+  incognitoMode: boolean;
+  composerMode: ComposerMode;
+  effort: EffortLevel;
+  citedMode: boolean;
+  activeProjectId: string | null;
+  selectedModelId: string;
+  quotedText: string;
+  composerDraft: string;
+  isStreaming: boolean;
+  streamAbort: AbortController | null;
+
+  // Video composer options
+  videoAspect: VideoAspect;
+  videoCamera: VideoCamera;
+  videoDuration: number;
+  videoSeedLock: boolean;
+  videoSeed: number;
+  videoStartFrame: string | null;
+  videoEndFrame: string | null;
+  videoJobStatus: { jobId: string; progress: number; stage: string; error?: string } | null;
+
+  // Models & Media
+  modelsInfo: ModelsResponse | null;
+  mediaItems: MediaItem[];
+  downloads: Record<string, DownloadProgress>;
+
+  // Personalizer (/dev)
+  personalize: PersonalizeView | null;
+  customizeHistory: CustomizeTurn[];
+  customizeBusy: boolean;
+
+  // Projects
+  projects: ProjectSummary[];
+  activeProjectDetail: ProjectDetail | null;
+  activeProjectInsights: ProjectInsights | null;
+
+  // Settings data
+  skills: SkillItem[];
+  memories: MemoryItem[];
+  privacyStatus: PrivacyStatus | null;
+  telemetry: TelemetryData | null;
+  engineMetrics: EngineMetricsResponse | null;
+
+  // Actions
+  bootstrap: () => Promise<void>;
+  setTheme: (theme: ThemeMode) => void;
+  toggleTheme: () => void;
+  setLang: (lang: Lang) => void;
+  toggleLang: () => void;
+  setSidebarOpen: (open: boolean) => void;
+  setActiveNav: (nav: NavSection) => void;
+  openSettings: (tab?: string) => void;
+  closeSettings: () => void;
+  setSearchOpen: (open: boolean) => void;
+  setShortcutsOpen: (open: boolean) => void;
+  setContextPanel: (panel: ContextPanelState) => void;
+  setVideoPreset: (preset: VideoPreset) => void;
+
+  // Chat actions
+  newChat: (incognito?: boolean) => void;
+  toggleIncognito: () => void;
+  selectConversation: (id: string) => Promise<void>;
+  deleteConversation: (id: string) => Promise<void>;
+  togglePinConversation: (id: string) => Promise<void>;
+  setComposerMode: (mode: ComposerMode) => void;
+  setEffort: (effort: EffortLevel) => void;
+  setCitedMode: (v: boolean) => void;
+  setActiveProjectId: (id: string | null) => void;
+  setSelectedModelId: (id: string) => void;
+  setQuotedText: (text: string) => void;
+  setComposerDraft: (text: string) => void;
+  setVideoOptions: (opts: Partial<{ aspect: VideoAspect; camera: VideoCamera; duration: number; seedLock: boolean; seed: number; startFrame: string | null; endFrame: string | null }>) => void;
+  sendMessage: (prompt: string, attachments?: { name: string; url: string; contentType?: string }[]) => Promise<void>;
+  stopStreaming: () => void;
+  pauseAndSteer: (messageId: string) => void;
+  continueFromThoughtMap: (messageId: string, editedSteps: string[], constraints: string[]) => Promise<void>;
+  selectMessageVariant: (messageId: string, index: number) => void;
+  openArtifact: (artifact: ArtifactItem) => void;
+
+  // Media actions
+  refreshMedia: () => Promise<void>;
+  refreshModels: () => Promise<void>;
+  importMediaFile: (file: File) => Promise<MediaItem | null>;
+  toggleFavoriteMedia: (id: string, fav: boolean) => Promise<void>;
+  deleteMediaItem: (id: string) => Promise<void>;
+  exportVideo: (id: string, resolution: "480p" | "720p" | "1080p") => Promise<{ download_url: string; file_name: string } | null>;
+  startWeightDownload: (modelId: string) => Promise<void>;
+  cancelWeightDownload: (modelId: string) => Promise<void>;
+  removeWeights: (modelId: string) => Promise<void>;
+
+  // Personalizer actions
+  refreshPersonalize: () => Promise<void>;
+  sendCustomizeDirective: (message: string) => Promise<void>;
+  switchProfile: (name: string, create?: boolean) => Promise<void>;
+  undoPersonalize: () => Promise<void>;
+  resetPersonalize: () => Promise<void>;
+
+  // Projects actions
+  refreshProjects: () => Promise<void>;
+  selectProject: (id: string) => Promise<void>;
+  createProject: (name: string, instructions: string) => Promise<ProjectDetail | null>;
+  updateProject: (id: string, name: string, instructions: string) => Promise<void>;
+  deleteProject: (id: string) => Promise<void>;
+  importProjectPaths: (id: string, paths: string[]) => Promise<{ imported: { id: string; name: string; chunks: number }[]; skipped: { name: string; reason: string }[] }>;
+  deleteProjectFile: (pid: string, fid: string) => Promise<void>;
+
+  // Skills, Memory, Privacy, System
+  refreshSettingsData: () => Promise<void>;
+  saveSkill: (name: string, instruction: string, id?: string, enabled?: boolean) => Promise<void>;
+  deleteSkill: (id: string) => Promise<void>;
+  addMemory: (content: string) => Promise<void>;
+  deleteMemory: (id: string) => Promise<void>;
+}
+
+export const useStore = create<RheniumStore>((set, get) => ({
   theme: "light",
-  videoPreset: "1",
-  uiFontSize: 14.5,
-  uiCompact: false,
-
+  lang: "en",
   sidebarOpen: true,
-  mainView: "chat",
-  canvasOpen: false,
-  canvasMode: "code",
-  activeLab: "repo-xray",
-  mindMapCanvasMessageId: null,
+  activeNav: "chats",
   settingsOpen: false,
+  settingsTab: "general",
   searchOpen: false,
+  shortcutsOpen: false,
+  contextPanel: null,
+  videoPreset: 1,
 
-  models: [],
-  ollamaOnline: false,
-  anyLiveLlm: false,
-  selectedModelId: "",
-  selectedVideoModelId: "ltx-video-2b",
-  selectedImageModelId: "flux-1-schnell-local",
-  effort: "medium",
-  citedResearch: false,
-  dockMode: "chat",
-  videoAspect: "16:9",
-  videoCamera: "static",
-  videoAnchorName: null,
-  draftPrompt: "",
-
-  telemetry: null,
   conversations: [],
   activeConversationId: null,
   messages: [],
-  streaming: false,
-  interveningMessageId: null,
-  abortController: null,
+  incognitoMode: false,
+  composerMode: "chat",
+  effort: "medium",
+  citedMode: false,
+  activeProjectId: null,
+  selectedModelId: "",
+  quotedText: "",
+  composerDraft: "",
+  isStreaming: false,
+  streamAbort: null,
 
-  codeTabs: [
-    {
-      id: "welcome_doc",
-      title: "notes.md",
-      language: "markdown",
-      content: "# RHENIUM v1.0 Workspace\n\nLive split-view editor, preview, and diff canvas.",
-      originalContent: "# RHENIUM v1.0 Workspace\n\nLive split-view editor, preview, and diff canvas.",
-    },
-  ],
-  activeCodeTabId: "welcome_doc",
-  videoTakes: [],
-  activeVideoTakeId: null,
+  videoAspect: "16:9",
+  videoCamera: "static",
+  videoDuration: 4,
+  videoSeedLock: false,
+  videoSeed: 4242,
+  videoStartFrame: null,
+  videoEndFrame: null,
+  videoJobStatus: null,
 
-  mediaVault: [],
+  modelsInfo: null,
+  mediaItems: [],
+  downloads: {},
+
+  personalize: null,
+  customizeHistory: [],
+  customizeBusy: false,
+
+  projects: [],
+  activeProjectDetail: null,
+  activeProjectInsights: null,
+
   skills: [],
-  memory: [],
+  memories: [],
+  privacyStatus: null,
+  telemetry: null,
+  engineMetrics: null,
 
-  init: async () => {
-    const s = get();
-    applyDomAttributes(s.lang, s.theme, s.videoPreset, s.uiFontSize);
-    await Promise.all([
-      s.refreshModels(),
-      s.refreshTelemetry(),
-      s.refreshConversations(),
-      s.refreshVault(),
-      s.refreshSkillsAndMemory(),
-    ]);
-  },
-
-  refreshTelemetry: async () => {
+  bootstrap: async () => {
     try {
-      const r = await fetch("/api/system/telemetry");
-      if (r.ok) set({ telemetry: await r.json() });
-    } catch {
-      // ignore
-    }
-  },
+      const [modelsRes, convRes, mediaRes, persRes, projRes, prefsRes] = await Promise.all([
+        apiJson<ModelsResponse>("/api/models").catch(() => null),
+        apiJson<{ conversations: ConversationSummary[] }>("/api/conversations").catch(() => ({ conversations: [] })),
+        apiJson<{ items: MediaItem[] }>("/api/media/vault").catch(() => ({ items: [] })),
+        apiJson<PersonalizeView>("/api/personalize/profile").catch(() => null),
+        apiJson<{ projects: ProjectSummary[] }>("/api/projects").catch(() => ({ projects: [] })),
+        apiJson<{ prefs: Record<string, unknown> }>("/api/prefs").catch(() => ({ prefs: {} })),
+      ]);
 
-  refreshModels: async () => {
-    try {
-      const r = await fetch("/api/models");
-      if (r.ok) {
-        const data = await r.json();
-        const models: ModelInfo[] = data.models ?? [];
-        const liveChat = models.filter((m) => m.category === "chat" && m.status === "live");
-        set((st) => ({
-          models,
-          ollamaOnline: Boolean(data.ollama_online),
-          anyLiveLlm: Boolean(data.any_live_llm),
-          selectedModelId: liveChat.some((m) => m.id === st.selectedModelId)
-            ? st.selectedModelId
-            : liveChat[0]?.id ?? "",
-        }));
-      }
-    } catch {
-      // ignore
-    }
-  },
+      const prefs = (prefsRes.prefs ?? {}) as Record<string, unknown>;
+      const savedLang: Lang = prefs.lang === "ar" ? "ar" : "en";
+      let savedTheme: ThemeMode = prefs.theme === "dark" ? "dark" : "light";
+      if (persRes?.profile.theme_schedule === "dark") savedTheme = "dark";
+      if (persRes?.profile.theme_schedule === "light" && !prefs.theme) savedTheme = "light";
 
-  refreshVault: async () => {
-    try {
-      const r = await fetch("/api/media/vault");
-      if (r.ok) {
-        const data = await r.json();
-        const items: MediaItem[] = data.items ?? [];
-        const videos = items.filter((i) => i.kind === "video");
-        set((st) => ({
-          mediaVault: items,
-          videoTakes: videos.slice(0, 8),
-          activeVideoTakeId: st.activeVideoTakeId ?? videos[0]?.id ?? null,
-        }));
-      }
-    } catch {
-      // ignore
-    }
-  },
+      const liveChat = modelsRes?.chat_models.filter((m) => m.status === "live") ?? [];
+      const firstModel = liveChat[0]?.id ?? "";
 
-  refreshSkillsAndMemory: async () => {
-    try {
-      const [sr, mr] = await Promise.all([fetch("/api/skills"), fetch("/api/memory")]);
-      if (sr.ok) set({ skills: (await sr.json()).skills ?? [] });
-      if (mr.ok) set({ memory: (await mr.json()).memory ?? [] });
+      set({
+        modelsInfo: modelsRes,
+        selectedModelId: firstModel,
+        conversations: convRes.conversations,
+        mediaItems: mediaRes.items,
+        personalize: persRes,
+        projects: projRes.projects,
+        lang: savedLang,
+        theme: savedTheme,
+        effort: persRes?.profile.default_effort ?? "medium",
+      });
+      applyProfileToDom(persRes, savedTheme, savedLang);
     } catch {
-      // ignore
+      applyProfileToDom(null, "light", "en");
     }
-  },
-
-  refreshConversations: async () => {
-    try {
-      const r = await fetch("/api/conversations");
-      if (r.ok) set({ conversations: (await r.json()).conversations ?? [] });
-    } catch {
-      // ignore
-    }
-  },
-
-  setLang: (lang) => {
-    const s = get();
-    applyDomAttributes(lang, s.theme, s.videoPreset, s.uiFontSize);
-    set({ lang });
   },
 
   setTheme: (theme) => {
-    const s = get();
-    applyDomAttributes(s.lang, theme, s.videoPreset, s.uiFontSize);
     set({ theme });
+    applyProfileToDom(get().personalize, theme, get().lang);
+    apiJson("/api/prefs", { method: "PUT", body: JSON.stringify({ theme }) }).catch(() => {});
   },
 
-  setVideoPreset: (videoPreset) => {
-    const s = get();
-    applyDomAttributes(s.lang, s.theme, videoPreset, s.uiFontSize);
-    set({ videoPreset });
+  toggleTheme: () => {
+    get().setTheme(get().theme === "light" ? "dark" : "light");
   },
 
-  setUiFontSize: (uiFontSize) => {
-    const s = get();
-    applyDomAttributes(s.lang, s.theme, s.videoPreset, uiFontSize);
-    set({ uiFontSize });
+  setLang: (lang) => {
+    set({ lang });
+    applyProfileToDom(get().personalize, get().theme, lang);
+    apiJson("/api/prefs", { method: "PUT", body: JSON.stringify({ lang }) }).catch(() => {});
   },
 
-  setUiCompact: (uiCompact) => set({ uiCompact }),
+  toggleLang: () => {
+    get().setLang(get().lang === "en" ? "ar" : "en");
+  },
+
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
-  setMainView: (mainView) => set({ mainView }),
-  setCanvasOpen: (canvasOpen) => set({ canvasOpen }),
-  setCanvasMode: (canvasMode) => set({ canvasMode, canvasOpen: true }),
-  openLab: (activeLab) => set({ activeLab, canvasMode: "labs", canvasOpen: true }),
-  openMindMapInCanvas: (messageId) =>
-    set({ mindMapCanvasMessageId: messageId, canvasMode: "mindmap", canvasOpen: true }),
-  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  setActiveNav: (activeNav) => {
+    set({ activeNav });
+    if (activeNav === "projects") void get().refreshProjects();
+    if (activeNav === "library") void get().refreshMedia();
+    if (activeNav === "customize") void get().refreshPersonalize();
+  },
+
+  openSettings: (tab = "general") => {
+    set({ settingsOpen: true, settingsTab: tab });
+    void get().refreshSettingsData();
+  },
+  closeSettings: () => set({ settingsOpen: false }),
   setSearchOpen: (searchOpen) => set({ searchOpen }),
-
-  setSelectedModelId: (id) => {
-    const model = get().models.find((m) => m.id === id);
-    if (model?.category === "video") {
-      set({ selectedVideoModelId: id, dockMode: "video", mainView: "chat" });
-    } else if (model?.category === "image") {
-      set({ selectedImageModelId: id, dockMode: "image", mainView: "chat" });
-    } else {
-      set({ selectedModelId: id, dockMode: "chat", mainView: "chat" });
+  setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
+  setContextPanel: (contextPanel) => set({ contextPanel }),
+  setVideoPreset: (videoPreset) => {
+    set({ videoPreset });
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.videoPreset = String(videoPreset);
     }
   },
-  setEffort: (effort) => set({ effort }),
-  setCitedResearch: (citedResearch) => set({ citedResearch }),
-  setDockMode: (dockMode) => set({ dockMode }),
-  setVideoAspect: (videoAspect) => set({ videoAspect }),
-  setVideoCamera: (videoCamera) => set({ videoCamera }),
-  setVideoAnchorName: (videoAnchorName) => set({ videoAnchorName }),
-  setDraftPrompt: (draftPrompt) => set({ draftPrompt }),
 
-  newChat: () => {
+  newChat: (incognito) => {
     get().stopStreaming();
-    set({ activeConversationId: null, messages: [], draftPrompt: "", mainView: "chat", interveningMessageId: null });
-  },
-
-  loadConversation: async (cid) => {
-    get().stopStreaming();
-    const r = await fetch(`/api/conversations/${cid}`);
-    if (!r.ok) return;
-    const conv = await r.json();
+    const prevId = get().activeConversationId;
+    if (prevId && prevId.startsWith("tmp_")) {
+      apiJson(`/api/conversations/${prevId}`, { method: "DELETE" }).catch(() => {});
+    }
     set({
-      activeConversationId: conv.id,
-      messages: conv.tree?.messages ?? [],
-      mainView: "chat",
-      interveningMessageId: null,
+      activeNav: "chats",
+      activeConversationId: null,
+      messages: [],
+      quotedText: "",
+      contextPanel: null,
+      incognitoMode: incognito ?? false,
     });
   },
 
-  renameConversation: async (cid, title) => {
-    const r = await fetch(`/api/conversations/${cid}`);
-    if (!r.ok) return;
-    const conv = await r.json();
-    await fetch(`/api/conversations/${cid}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: cid, title, pinned: Boolean(conv.pinned), tree: conv.tree ?? {} }),
-    });
-    await get().refreshConversations();
+  toggleIncognito: () => {
+    const next = !get().incognitoMode;
+    get().newChat(next);
   },
 
-  togglePinConversation: async (cid) => {
-    const r = await fetch(`/api/conversations/${cid}`);
-    if (!r.ok) return;
-    const conv = await r.json();
-    await fetch(`/api/conversations/${cid}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: cid, title: conv.title, pinned: !conv.pinned, tree: conv.tree ?? {} }),
-    });
-    await get().refreshConversations();
-  },
-
-  deleteConversation: async (cid) => {
-    await fetch(`/api/conversations/${cid}`, { method: "DELETE" });
-    if (get().activeConversationId === cid) {
-      set({ activeConversationId: null, messages: [] });
+  selectConversation: async (id) => {
+    get().stopStreaming();
+    try {
+      const detail = await apiJson<ConversationDetail>(`/api/conversations/${id}`);
+      set({
+        activeNav: "chats",
+        activeConversationId: detail.id,
+        messages: detail.tree?.messages ?? [],
+        activeProjectId: detail.tree?.projectId ?? null,
+        incognitoMode: Boolean(detail.incognito),
+        contextPanel: null,
+      });
+    } catch {
+      // ignore missing
     }
-    await get().refreshConversations();
   },
 
-  persistActiveConversation: async () => {
-    const { activeConversationId, messages, conversations } = get();
-    if (messages.length === 0) return;
-    const firstUser = messages.find((m) => m.role === "user")?.content ?? "New Chat";
-    const existing = conversations.find((c) => c.id === activeConversationId);
-    const title = existing?.title ?? firstUser.slice(0, 64);
-    const cid = activeConversationId ?? uid("chat");
-    await fetch(`/api/conversations/${cid}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        id: cid,
-        title,
-        pinned: Boolean(existing?.pinned),
-        tree: { messages },
-      }),
-    });
-    set({ activeConversationId: cid });
-    await get().refreshConversations();
+  deleteConversation: async (id) => {
+    await apiJson(`/api/conversations/${id}`, { method: "DELETE" }).catch(() => {});
+    const remaining = get().conversations.filter((c) => c.id !== id);
+    if (get().activeConversationId === id) {
+      set({ conversations: remaining, activeConversationId: null, messages: [], contextPanel: null });
+    } else {
+      set({ conversations: remaining });
+    }
   },
+
+  togglePinConversation: async (id) => {
+    const target = get().conversations.find((c) => c.id === id);
+    if (!target) return;
+    const detail = await apiJson<ConversationDetail>(`/api/conversations/${id}`).catch(() => null);
+    if (!detail) return;
+    await apiJson(`/api/conversations/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({ title: detail.title, pinned: !detail.pinned, tree: detail.tree }),
+    });
+    const convRes = await apiJson<{ conversations: ConversationSummary[] }>("/api/conversations");
+    set({ conversations: convRes.conversations });
+  },
+
+  setComposerMode: (composerMode) => set({ composerMode }),
+  setEffort: (effort) => set({ effort }),
+  setCitedMode: (citedMode) => set({ citedMode }),
+  setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
+  setSelectedModelId: (selectedModelId) => set({ selectedModelId }),
+  setQuotedText: (quotedText) => set({ quotedText }),
+  setComposerDraft: (composerDraft) => set({ composerDraft }),
+  setVideoOptions: (opts) =>
+    set((s) => ({
+      videoAspect: opts.aspect ?? s.videoAspect,
+      videoCamera: opts.camera ?? s.videoCamera,
+      videoDuration: opts.duration ?? s.videoDuration,
+      videoSeedLock: opts.seedLock ?? s.videoSeedLock,
+      videoSeed: opts.seed ?? s.videoSeed,
+      videoStartFrame: opts.startFrame !== undefined ? opts.startFrame : s.videoStartFrame,
+      videoEndFrame: opts.endFrame !== undefined ? opts.endFrame : s.videoEndFrame,
+    })),
 
   stopStreaming: () => {
-    const ctrl = get().abortController;
-    if (ctrl) ctrl.abort();
-    set({ streaming: false, abortController: null });
+    const abort = get().streamAbort;
+    if (abort) abort.abort();
+    set((s) => ({
+      isStreaming: false,
+      streamAbort: null,
+      messages: s.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false, isThinking: false } : m)),
+    }));
   },
 
-  pauseAndIntervene: (messageId) => {
-    const ctrl = get().abortController;
-    if (ctrl) ctrl.abort();
-    set((st) => ({
-      streaming: false,
-      abortController: null,
-      interveningMessageId: messageId,
-      messages: st.messages.map((m) => {
-        if (m.id !== messageId || !m.variants) return m;
-        const vars = [...m.variants];
-        const idx = m.activeVariantIndex ?? 0;
-        const v = { ...vars[idx], interrupted: true };
-        if (v.thinkingLiveBuffer && v.thinkingLiveBuffer.trim()) {
-          v.thinkingSteps = [...v.thinkingSteps, v.thinkingLiveBuffer.trim()];
-          v.thinkingNodes = [
-            ...(v.thinkingNodes ?? []),
-            { id: uid("node"), kind: "reasoning", text: v.thinkingLiveBuffer.trim() },
-          ];
-          v.thinkingLiveBuffer = "";
-        }
-        vars[idx] = v;
-        return { ...m, variants: vars };
+  pauseAndSteer: (messageId) => {
+    get().stopStreaming();
+    set({ contextPanel: { kind: "thought", messageId } });
+  },
+
+  selectMessageVariant: (messageId, index) => {
+    set((s) => ({
+      messages: s.messages.map((m) => {
+        if (m.id !== messageId || !m.variants || index < 0 || index >= m.variants.length) return m;
+        return { ...m, activeVariant: index, content: m.variants[index].content };
       }),
     }));
   },
 
-  clearIntervention: () => set({ interveningMessageId: null }),
+  openArtifact: (artifact) => {
+    set({ contextPanel: { kind: "artifact", artifact } });
+  },
 
-  sendPrompt: async (rawPrompt, attachments = []) => {
+  sendMessage: async (rawPrompt, attachments = []) => {
     const prompt = rawPrompt.trim();
-    if (!prompt || get().streaming) return;
+    if (!prompt) return;
+
+    // Intercept /dev shortcut to open Customize directly
+    if (prompt === "/dev" || prompt.startsWith("/dev ")) {
+      const rest = prompt.slice(4).trim();
+      set({ activeNav: "customize", composerDraft: "" });
+      if (rest) {
+        await get().sendCustomizeDirective(rest);
+      }
+      return;
+    }
 
     const state = get();
+    const quoted = state.quotedText.trim();
+    const fullPrompt = quoted ? `> ${quoted}\n\n${prompt}` : prompt;
+
+    // Video or Image generation mode
+    if (state.composerMode === "video" || state.composerMode === "image") {
+      set({ composerDraft: "", quotedText: "" });
+      const endpoint = state.composerMode === "video" ? "/api/video/generate" : "/api/image/generate";
+      const payload =
+        state.composerMode === "video"
+          ? {
+              prompt: fullPrompt,
+              model_id: "ltx-video-2b",
+              aspect: state.videoAspect,
+              camera: state.videoCamera,
+              start_frame: state.videoStartFrame,
+              end_frame: state.videoEndFrame,
+              seed: state.videoSeedLock ? state.videoSeed : null,
+              seed_lock: state.videoSeedLock,
+              duration_sec: state.videoDuration,
+              conversation_id: state.activeConversationId,
+            }
+          : {
+              prompt: fullPrompt,
+              model_id: "flux-1-schnell-local",
+              aspect: state.videoAspect,
+              seed: state.videoSeedLock ? state.videoSeed : null,
+              seed_lock: state.videoSeedLock,
+              conversation_id: state.activeConversationId,
+            };
+      try {
+        const job = await apiJson<{ job_id: string }>(endpoint, { method: "POST", body: JSON.stringify(payload) });
+        set({
+          videoJobStatus: { jobId: job.job_id, progress: 5, stage: "Starting…" },
+          contextPanel: { kind: "video", jobId: job.job_id },
+        });
+        await streamGetSSE(`/api/video/stream/${job.job_id}`, {
+          onEvent: (ev, data) => {
+            if (ev === "progress") {
+              set({
+                videoJobStatus: {
+                  jobId: job.job_id,
+                  progress: Number(data.progress ?? 0),
+                  stage: String(data.stage ?? ""),
+                },
+              });
+            } else if (ev === "done" && data.media) {
+              const med = data.media as MediaItem;
+              set((s) => ({
+                videoJobStatus: null,
+                mediaItems: [med, ...s.mediaItems],
+                contextPanel: { kind: "video", mediaId: med.id },
+              }));
+            } else if (ev === "error") {
+              set({
+                videoJobStatus: {
+                  jobId: job.job_id,
+                  progress: 0,
+                  stage: "",
+                  error: String(data.message ?? "Generation unavailable."),
+                },
+              });
+            }
+          },
+        });
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : "Media model not ready.";
+        set({
+          videoJobStatus: { jobId: "", progress: 0, stage: "", error: msg },
+          contextPanel: { kind: "video" },
+        });
+      }
+      return;
+    }
+
+    // Standard Chat SSE Stream
+    get().stopStreaming();
     const userMsg: ChatMessage = {
       id: uid("msg"),
       role: "user",
       content: prompt,
-      attachments,
+      quotedText: quoted || undefined,
+      attachments: attachments.length ? attachments : undefined,
       createdAt: Date.now(),
     };
-
-    // ---- VIDEO MODE ----
-    if (state.dockMode === "video") {
-      const assistantId = uid("msg");
-      const takeNum = state.videoTakes.length + 1;
-      const controller = new AbortController();
-
-      const res = await fetch("/api/video/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          prompt,
-          model_id: state.selectedVideoModelId,
-          aspect: state.videoAspect,
-          camera: state.videoCamera,
-          anchor_image: state.videoAnchorName,
-          conversation_id: state.activeConversationId,
-          take_number: takeNum,
-        }),
-      });
-      if (!res.ok) return;
-      const job = await res.json();
-
-      const variant: AssistantVariant = {
-        id: uid("var"),
-        modelId: state.selectedVideoModelId,
-        effort: state.effort,
-        thinkingSteps: [],
-        content: "",
-        videoJob: {
-          jobId: job.job_id,
-          prompt,
-          aspect: state.videoAspect,
-          camera: state.videoCamera,
-          progress: 5,
-          stage: job.stage ?? "Initializing...",
-          status: "running",
-        },
-        createdAt: Date.now(),
-      };
-
-      const assistantMsg: ChatMessage = {
-        id: assistantId,
-        role: "assistant",
-        content: "",
-        variants: [variant],
-        activeVariantIndex: 0,
-        createdAt: Date.now(),
-      };
-
-      set({
-        mainView: "chat",
-        messages: [...state.messages, userMsg, assistantMsg],
-        streaming: true,
-        abortController: controller,
-        draftPrompt: "",
-      });
-
-      try {
-        const streamRes = await fetch(`/api/video/stream/${job.job_id}`, { signal: controller.signal });
-        await readSseStream(streamRes, (evt, data) => {
-          set((st) => ({
-            messages: st.messages.map((m) => {
-              if (m.id !== assistantId || !m.variants) return m;
-              const vars = [...m.variants];
-              const v = { ...vars[0] };
-              if (evt === "progress" && v.videoJob) {
-                v.videoJob = {
-                  ...v.videoJob,
-                  progress: Number(data.progress ?? v.videoJob.progress),
-                  stage: String(data.stage ?? v.videoJob.stage),
-                };
-              } else if (evt === "done" && v.videoJob) {
-                const media = data.media as MediaItem;
-                v.videoJob = { ...v.videoJob, progress: 100, stage: String(data.stage ?? "Ready"), status: "completed", media };
-                const badge = media.meta.render_mode ?? "LOCAL PROCEDURAL TEST CLIP (Open Weights Not Installed)";
-                v.content = `**${badge}** — Take ${takeNum} (\`${state.videoAspect}\`, \`${state.videoCamera}\`).`;
-              } else if (evt === "error" && v.videoJob) {
-                v.videoJob = { ...v.videoJob, status: "failed", stage: String(data.error ?? "Failed") };
-              }
-              vars[0] = v;
-              return { ...m, variants: vars };
-            }),
-          }));
-          if (evt === "done" && data.media) {
-            get().openVideoInCanvas(data.media as MediaItem);
-            void get().refreshVault();
-          }
-        });
-      } catch {
-        // aborted
-      } finally {
-        set({ streaming: false, abortController: null });
-        await get().persistActiveConversation();
-      }
-      return;
-    }
-
-    // ---- IMAGE MODE ----
-    if (state.dockMode === "image") {
-      const assistantId = uid("msg");
-      set({ mainView: "chat", messages: [...state.messages, userMsg], streaming: true, draftPrompt: "" });
-      try {
-        const res = await fetch("/api/image/generate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            prompt,
-            model_id: state.selectedImageModelId,
-            aspect: state.videoAspect,
-            conversation_id: state.activeConversationId,
-          }),
-        });
-        if (res.ok) {
-          const { media } = (await res.json()) as { media: MediaItem };
-          const assistantMsg: ChatMessage = {
-            id: assistantId,
-            role: "assistant",
-            content: "",
-            variants: [
-              {
-                id: uid("var"),
-                modelId: state.selectedImageModelId,
-                effort: state.effort,
-                thinkingSteps: [],
-                content: `**${media.meta.render_mode ?? "LOCAL PROCEDURAL TEST CLIP"}** — saved to Media Vault.`,
-                imageMedia: media,
-                createdAt: Date.now(),
-              },
-            ],
-            activeVariantIndex: 0,
-            createdAt: Date.now(),
-          };
-          set((st) => ({ messages: [...st.messages, assistantMsg] }));
-          await get().refreshVault();
-        }
-      } finally {
-        set({ streaming: false });
-        await get().persistActiveConversation();
-      }
-      return;
-    }
-
-    // ---- CHAT MODE (STRICTLY REAL LOCAL RUNTIME SSE) ----
-    const assistantId = uid("msg");
-    const controller = new AbortController();
-
-    const initialVariant: AssistantVariant = {
-      id: uid("var"),
-      modelId: state.selectedModelId || "offline",
-      effort: state.effort,
-      thinkingSteps: [],
-      thinkingNodes: [],
-      thinkingLiveBuffer: "",
+    const assistantMsgId = uid("msg");
+    const initialVariant: MessageVariant = {
+      branchId: uid("br"),
       content: "",
-      createdAt: Date.now(),
+      thinkingSteps: [],
+      thinkingRaw: "",
     };
-
     const assistantMsg: ChatMessage = {
-      id: assistantId,
+      id: assistantMsgId,
       role: "assistant",
       content: "",
-      variants: [initialVariant],
-      activeVariantIndex: 0,
       createdAt: Date.now(),
+      variants: [initialVariant],
+      activeVariant: 0,
+      isStreaming: true,
+      isThinking: true,
     };
 
-    const history = state.messages.map((m) => {
-      if (m.role === "user") return { role: "user", content: m.content };
-      const v = m.variants?.[m.activeVariantIndex ?? 0];
-      return { role: "assistant", content: v?.content ?? m.content };
-    });
-
+    const nextMessages = [...state.messages, userMsg, assistantMsg];
+    const abort = new AbortController();
     set({
-      mainView: "chat",
-      messages: [...state.messages, userMsg, assistantMsg],
-      streaming: true,
-      interveningMessageId: null,
-      abortController: controller,
-      draftPrompt: "",
+      messages: nextMessages,
+      composerDraft: "",
+      quotedText: "",
+      isStreaming: true,
+      streamAbort: abort,
     });
 
-    try {
-      const res = await fetch("/api/chat/stream", {
+    // Ensure conversation exists
+    let cid = state.activeConversationId;
+    if (!cid) {
+      const created = await apiJson<ConversationSummary>("/api/conversations", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
         body: JSON.stringify({
-          prompt,
-          model_id: state.selectedModelId,
-          effort: state.effort,
-          cited_research: state.citedResearch,
-          history,
-          lang: state.lang,
+          title: state.lang === "ar" ? "محادثة جديدة" : "New Chat",
+          incognito: state.incognitoMode,
+          tree: { messages: nextMessages, projectId: state.activeProjectId },
         }),
-      });
-
-      await readSseStream(res, (evt, data) => {
-        set((st) => ({
-          messages: st.messages.map((m) => {
-            if (m.id !== assistantId || !m.variants) return m;
-            const vars = [...m.variants];
-            const idx = m.activeVariantIndex ?? 0;
-            const v = { ...vars[idx] };
-            if (evt === "thinking_start" && typeof data.model_id === "string") {
-              v.modelId = data.model_id;
-            } else if (evt === "thinking_delta" && typeof data.step === "string") {
-              v.thinkingSteps = [...v.thinkingSteps, data.step];
-              v.thinkingNodes = [
-                ...(v.thinkingNodes ?? []),
-                { id: uid("node"), kind: data.steered ? "decision" : "reasoning", text: data.step, steered: Boolean(data.steered) },
-              ];
-              v.thinkingLiveBuffer = "";
-            } else if (evt === "thinking_token" && typeof data.delta === "string") {
-              v.thinkingLiveBuffer = (v.thinkingLiveBuffer ?? "") + data.delta;
-            } else if (evt === "thinking_end") {
-              v.thinkingElapsedMs = Number(data.elapsed_ms ?? 0);
-              v.thinkingLiveBuffer = "";
-            } else if (evt === "content_delta" && typeof data.delta === "string") {
-              v.content += data.delta;
-            } else if (evt === "offline") {
-              v.offlineNotice = {
-                reason: String(data.reason ?? "offline"),
-                message: String(data.message ?? "No local LLM runtime is currently running."),
-                commands: Array.isArray(data.commands) ? data.commands.map(String) : ["ollama serve"],
-              };
-            }
-            vars[idx] = v;
-            return { ...m, variants: vars, content: v.content };
-          }),
+      }).catch(() => null);
+      if (created) {
+        cid = created.id;
+        set((s) => ({
+          activeConversationId: created.id,
+          conversations: created.incognito ? s.conversations : [created, ...s.conversations],
         }));
-      });
-    } catch {
-      // aborted by user or Pause & Intervene
-    } finally {
-      set({ streaming: false, abortController: null });
-      await get().persistActiveConversation();
-    }
-  },
-
-  resumeFromMindMap: async (messageId, editedNodes, steeringConstraints, draftResponsePrefix) => {
-    const state = get();
-    if (state.streaming) return;
-    const msgIdx = state.messages.findIndex((m) => m.id === messageId);
-    if (msgIdx < 0) return;
-
-    let userPrompt = "";
-    for (let i = msgIdx - 1; i >= 0; i--) {
-      if (state.messages[i].role === "user") {
-        userPrompt = state.messages[i].content;
-        break;
       }
     }
-    if (!userPrompt) return;
 
-    const existingMsg = state.messages[msgIdx];
-    const parentVariant = existingMsg.variants?.[existingMsg.activeVariantIndex ?? 0];
-    const editedPrefix = editedNodes.map((n) => n.text.trim()).filter(Boolean).join("\n");
-
-    const controller = new AbortController();
-    const newVariant: AssistantVariant = {
-      id: uid("var"),
-      modelId: state.selectedModelId || "offline",
-      effort: state.effort,
-      thinkingSteps: [],
-      thinkingNodes: [],
-      thinkingLiveBuffer: "",
-      content: draftResponsePrefix?.trim() ? `${draftResponsePrefix.trim()}\n\n` : "",
-      steered: true,
-      steeringConstraints,
-      createdAt: Date.now(),
+    const history = state.messages.slice(-10).map((m) => ({ role: m.role, content: m.content }));
+    const updateActiveVariant = (fn: (v: MessageVariant) => MessageVariant, flags?: Partial<ChatMessage>) => {
+      set((s) => ({
+        messages: s.messages.map((m) => {
+          if (m.id !== assistantMsgId) return m;
+          const variants = [...(m.variants ?? [initialVariant])];
+          const idx = m.activeVariant ?? 0;
+          const updated = fn(variants[idx]);
+          variants[idx] = updated;
+          return { ...m, ...flags, variants, content: updated.content };
+        }),
+      }));
     };
 
-    let targetVariantIdx = 0;
-    set((st) => ({
-      streaming: true,
-      interveningMessageId: null,
-      abortController: controller,
-      messages: st.messages.map((m) => {
-        if (m.id !== messageId) return m;
-        const vars = [...(m.variants ?? []), newVariant];
-        targetVariantIdx = vars.length - 1;
-        return { ...m, variants: vars, activeVariantIndex: targetVariantIdx };
-      }),
-    }));
-
     try {
-      const res = await fetch("/api/chat/stream", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          prompt: userPrompt,
+      await streamPostSSE(
+        "/api/chat/stream",
+        {
+          prompt: fullPrompt,
           model_id: state.selectedModelId,
           effort: state.effort,
-          cited_research: state.citedResearch,
-          edited_thinking_prefix: editedPrefix,
-          steering_constraints: steeringConstraints,
-          draft_response_prefix: draftResponsePrefix || null,
-          parent_branch_id: parentVariant?.id ?? null,
+          cited_research: state.citedMode,
+          history,
           lang: state.lang,
-        }),
-      });
-
-      await readSseStream(res, (evt, data) => {
-        set((st) => ({
-          messages: st.messages.map((m) => {
-            if (m.id !== messageId || !m.variants) return m;
-            const vars = [...m.variants];
-            const v = { ...vars[targetVariantIdx] };
-            if (evt === "thinking_start" && typeof data.model_id === "string") {
-              v.modelId = data.model_id;
-            } else if (evt === "thinking_delta" && typeof data.step === "string") {
-              v.thinkingSteps = [...v.thinkingSteps, data.step];
-              v.thinkingNodes = [
-                ...(v.thinkingNodes ?? []),
-                { id: uid("node"), kind: data.steered ? "decision" : "reasoning", text: data.step, steered: Boolean(data.steered) },
-              ];
-              v.thinkingLiveBuffer = "";
-            } else if (evt === "thinking_token" && typeof data.delta === "string") {
-              v.thinkingLiveBuffer = (v.thinkingLiveBuffer ?? "") + data.delta;
-            } else if (evt === "thinking_end") {
-              v.thinkingElapsedMs = Number(data.elapsed_ms ?? 0);
-              v.thinkingLiveBuffer = "";
-            } else if (evt === "content_delta" && typeof data.delta === "string") {
-              v.content += data.delta;
-            } else if (evt === "offline") {
-              v.offlineNotice = {
-                reason: String(data.reason ?? "offline"),
-                message: String(data.message ?? "No local LLM runtime is currently running."),
-                commands: Array.isArray(data.commands) ? data.commands.map(String) : ["ollama serve"],
-              };
+          incognito: state.incognitoMode,
+          project_id: state.activeProjectId,
+        },
+        {
+          onEvent: (ev, data) => {
+            if (ev === "thinking_start") {
+              updateActiveVariant((v) => ({
+                ...v,
+                branchId: String(data.branch_id ?? v.branchId),
+                parentBranchId: (data.parent_branch_id as string | null) ?? null,
+                modelId: String(data.model_id ?? ""),
+                modelName: String(data.model_name ?? ""),
+              }));
+            } else if (ev === "citations") {
+              updateActiveVariant((v) => ({
+                ...v,
+                citations: (data.citations as MessageVariant["citations"]) ?? [],
+              }));
+            } else if (ev === "thinking_delta") {
+              const step = String(data.step ?? "").trim();
+              if (step) {
+                updateActiveVariant((v) => ({ ...v, thinkingSteps: [...v.thinkingSteps, step] }));
+              }
+            } else if (ev === "thinking_token") {
+              const delta = String(data.delta ?? "");
+              updateActiveVariant((v) => ({ ...v, thinkingRaw: (v.thinkingRaw ?? "") + delta }));
+            } else if (ev === "thinking_end") {
+              updateActiveVariant(
+                (v) => ({ ...v, thinkingElapsedMs: Number(data.elapsed_ms ?? 0) }),
+                { isThinking: false }
+              );
+            } else if (ev === "content_delta") {
+              const delta = String(data.delta ?? "");
+              updateActiveVariant((v) => ({ ...v, content: v.content + delta }), { isThinking: false });
+            } else if (ev === "offline") {
+              updateActiveVariant(
+                (v) => ({
+                  ...v,
+                  offlineInfo: {
+                    reason: String(data.reason ?? "offline"),
+                    message: String(data.message ?? "No local model running."),
+                    commands: (data.commands as string[]) ?? [],
+                  },
+                }),
+                { isThinking: false, isStreaming: false }
+              );
+            } else if (ev === "done") {
+              updateActiveVariant((v) => v, { isStreaming: false, isThinking: false });
             }
-            vars[targetVariantIdx] = v;
-            return { ...m, variants: vars, content: v.content };
+          },
+        },
+        abort.signal
+      );
+    } catch (err) {
+      if ((err as Error).name !== "AbortError") {
+        updateActiveVariant(
+          (v) => ({
+            ...v,
+            offlineInfo: {
+              reason: "network",
+              message: err instanceof Error ? err.message : "Local stream interrupted.",
+            },
           }),
-        }));
+          { isStreaming: false, isThinking: false }
+        );
+      }
+    } finally {
+      set({ isStreaming: false, streamAbort: null });
+      const finalMsgs = get().messages;
+      if (cid) {
+        const existingTitle = get().conversations.find((c) => c.id === cid)?.title ?? "New Chat";
+        await apiJson(`/api/conversations/${cid}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            title: existingTitle,
+            incognito: get().incognitoMode,
+            tree: { messages: finalMsgs, projectId: get().activeProjectId },
+          }),
+        }).catch(() => {});
+
+        // Auto-title on first 1-2 user messages (non-incognito)
+        const userCount = finalMsgs.filter((m) => m.role === "user").length;
+        if (!get().incognitoMode && userCount <= 2) {
+          const titleRes = await apiJson<{ title: string }>("/api/chat/title", {
+            method: "POST",
+            body: JSON.stringify({
+              conversation_id: cid,
+              messages: finalMsgs.map((m) => ({ role: m.role, content: m.content })),
+            }),
+          }).catch(() => null);
+          if (titleRes?.title) {
+            set((s) => ({
+              conversations: s.conversations.map((c) => (c.id === cid ? { ...c, title: titleRes.title } : c)),
+            }));
+          }
+        }
+      }
+    }
+  },
+
+  continueFromThoughtMap: async (messageId, editedSteps, constraints) => {
+    const state = get();
+    const msgIdx = state.messages.findIndex((m) => m.id === messageId);
+    if (msgIdx < 0) return;
+    const prevUser = [...state.messages.slice(0, msgIdx)].reverse().find((m) => m.role === "user");
+    if (!prevUser) return;
+
+    const targetMsg = state.messages[msgIdx];
+    const currentVariant = targetMsg.variants?.[targetMsg.activeVariant ?? 0];
+    const parentBranchId = currentVariant?.branchId ?? null;
+
+    const newVariant: MessageVariant = {
+      branchId: uid("br"),
+      parentBranchId,
+      content: "",
+      thinkingSteps: [],
+      thinkingRaw: "",
+      steered: true,
+    };
+
+    const nextVariantIdx = targetMsg.variants ? targetMsg.variants.length : 1;
+    const abort = new AbortController();
+
+    set((s) => ({
+      isStreaming: true,
+      streamAbort: abort,
+      messages: s.messages.map((m) =>
+        m.id !== messageId
+          ? m
+          : {
+              ...m,
+              variants: [...(m.variants ?? []), newVariant],
+              activeVariant: nextVariantIdx,
+              content: "",
+              isStreaming: true,
+              isThinking: true,
+            }
+      ),
+    }));
+
+    const updateBranch = (fn: (v: MessageVariant) => MessageVariant, flags?: Partial<ChatMessage>) => {
+      set((s) => ({
+        messages: s.messages.map((m) => {
+          if (m.id !== messageId || !m.variants) return m;
+          const variants = [...m.variants];
+          variants[nextVariantIdx] = fn(variants[nextVariantIdx]);
+          return { ...m, ...flags, variants, content: variants[nextVariantIdx].content };
+        }),
+      }));
+    };
+
+    try {
+      await streamPostSSE(
+        "/api/chat/stream",
+        {
+          prompt: prevUser.content,
+          model_id: state.selectedModelId,
+          effort: state.effort,
+          cited_research: state.citedMode,
+          edited_thinking_prefix: editedSteps.join("\n"),
+          steering_constraints: constraints,
+          parent_branch_id: parentBranchId,
+          history: state.messages.slice(0, Math.max(0, msgIdx - 1)).map((m) => ({ role: m.role, content: m.content })),
+          lang: state.lang,
+          incognito: state.incognitoMode,
+          project_id: state.activeProjectId,
+        },
+        {
+          onEvent: (ev, data) => {
+            if (ev === "thinking_start") {
+              updateBranch((v) => ({
+                ...v,
+                branchId: String(data.branch_id ?? v.branchId),
+                modelName: String(data.model_name ?? ""),
+              }));
+            } else if (ev === "thinking_delta") {
+              const step = String(data.step ?? "").trim();
+              if (step) updateBranch((v) => ({ ...v, thinkingSteps: [...v.thinkingSteps, step] }));
+            } else if (ev === "thinking_end") {
+              updateBranch((v) => ({ ...v, thinkingElapsedMs: Number(data.elapsed_ms ?? 0) }), { isThinking: false });
+            } else if (ev === "content_delta") {
+              updateBranch((v) => ({ ...v, content: v.content + String(data.delta ?? "") }), { isThinking: false });
+            } else if (ev === "done") {
+              updateBranch((v) => v, { isStreaming: false, isThinking: false });
+            }
+          },
+        },
+        abort.signal
+      );
+    } catch {
+      updateBranch((v) => v, { isStreaming: false, isThinking: false });
+    } finally {
+      set({ isStreaming: false, streamAbort: null });
+      const cid = get().activeConversationId;
+      if (cid) {
+        const title = get().conversations.find((c) => c.id === cid)?.title ?? "New Chat";
+        apiJson(`/api/conversations/${cid}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            title,
+            incognito: get().incognitoMode,
+            tree: { messages: get().messages, projectId: get().activeProjectId },
+          }),
+        }).catch(() => {});
+      }
+    }
+  },
+
+  refreshMedia: async () => {
+    const res = await apiJson<{ items: MediaItem[] }>("/api/media/vault").catch(() => ({ items: [] }));
+    set({ mediaItems: res.items });
+  },
+
+  refreshModels: async () => {
+    const modelsRes = await apiJson<ModelsResponse>("/api/models").catch(() => null);
+    if (modelsRes) {
+      const liveChat = modelsRes.chat_models.filter((m) => m.status === "live");
+      set((s) => ({
+        modelsInfo: modelsRes,
+        selectedModelId: s.selectedModelId || liveChat[0]?.id || "",
+      }));
+    }
+  },
+
+  importMediaFile: async (file) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const res = await apiJson<{ media: MediaItem }>("/api/media/import", { method: "POST", body: fd });
+      set((s) => ({ mediaItems: [res.media, ...s.mediaItems] }));
+      return res.media;
+    } catch {
+      return null;
+    }
+  },
+
+  toggleFavoriteMedia: async (id, fav) => {
+    await apiJson(`/api/media/vault/${id}/favorite`, { method: "PUT", body: JSON.stringify({ favorite: fav }) });
+    set((s) => ({ mediaItems: s.mediaItems.map((m) => (m.id === id ? { ...m, favorite: fav } : m)) }));
+  },
+
+  deleteMediaItem: async (id) => {
+    await apiJson(`/api/media/vault/${id}`, { method: "DELETE" });
+    set((s) => ({ mediaItems: s.mediaItems.filter((m) => m.id !== id) }));
+  },
+
+  exportVideo: async (id, resolution) => {
+    try {
+      return await apiJson<{ download_url: string; file_name: string }>("/api/video/export", {
+        method: "POST",
+        body: JSON.stringify({ media_id: id, resolution }),
       });
     } catch {
-      // aborted
+      return null;
+    }
+  },
+
+  startWeightDownload: async (modelId) => {
+    set((s) => ({ downloads: { ...s.downloads, [modelId]: { percent: 0, bytes: 0, totalBytes: 0 } } }));
+    try {
+      await streamGetSSE(`/api/media/models/${modelId}/download`, {
+        onEvent: (ev, data) => {
+          if (ev === "plan") {
+            set((s) => ({
+              downloads: { ...s.downloads, [modelId]: { percent: 0, bytes: 0, totalBytes: Number(data.total_bytes ?? 0) } },
+            }));
+          } else if (ev === "progress") {
+            set((s) => ({
+              downloads: {
+                ...s.downloads,
+                [modelId]: {
+                  percent: data.percent != null ? Number(data.percent) : null,
+                  bytes: Number(data.bytes ?? 0),
+                  totalBytes: Number(data.total_bytes ?? 0),
+                  file: String(data.file ?? ""),
+                },
+              },
+            }));
+          } else if (ev === "done" || ev === "cancelled" || ev === "error") {
+            set((s) => {
+              const next = { ...s.downloads };
+              delete next[modelId];
+              return { downloads: next };
+            });
+            void get().refreshModels();
+          }
+        },
+      });
+    } catch {
+      set((s) => {
+        const next = { ...s.downloads };
+        delete next[modelId];
+        return { downloads: next };
+      });
+    }
+  },
+
+  cancelWeightDownload: async (modelId) => {
+    await apiJson(`/api/media/models/${modelId}/cancel`, { method: "POST" }).catch(() => {});
+  },
+
+  removeWeights: async (modelId) => {
+    await apiJson(`/api/media/models/${modelId}`, { method: "DELETE" }).catch(() => {});
+    await get().refreshModels();
+  },
+
+  refreshPersonalize: async () => {
+    const view = await apiJson<PersonalizeView>("/api/personalize/profile").catch(() => null);
+    if (view) {
+      set({ personalize: view, effort: view.profile.default_effort });
+      applyProfileToDom(view, get().theme, get().lang);
+    }
+  },
+
+  sendCustomizeDirective: async (message) => {
+    const clean = message.trim();
+    if (!clean) return;
+    set((s) => ({
+      customizeBusy: true,
+      customizeHistory: [...s.customizeHistory, { id: uid("cz"), role: "user", text: clean }],
+    }));
+    try {
+      let summaryChanges: { field: string; before: unknown; after: unknown }[] = [];
+      let summaryMessage = "";
+      let applied = false;
+      await streamPostSSE("/api/personalize/chat", { message: clean }, {
+        onEvent: (ev, data) => {
+          if (ev === "summary") {
+            summaryChanges = (data.changes as typeof summaryChanges) ?? [];
+            summaryMessage = String(data.message ?? "");
+            applied = Boolean(data.applied);
+          } else if (ev === "profile") {
+            const view = data as unknown as PersonalizeView;
+            const nextTheme =
+              view.profile.theme_schedule === "dark"
+                ? "dark"
+                : view.profile.theme_schedule === "light"
+                ? "light"
+                : get().theme;
+            set({ personalize: view, effort: view.profile.default_effort, theme: nextTheme });
+            applyProfileToDom(view, nextTheme, get().lang);
+          }
+        },
+      });
+      const replyText =
+        summaryMessage ||
+        (applied && summaryChanges.length
+          ? `Updated ${summaryChanges.map((c) => c.field).join(", ")}.`
+          : "Profile updated.");
+      set((s) => ({
+        customizeHistory: [
+          ...s.customizeHistory,
+          { id: uid("cz"), role: "assistant", text: replyText, changes: summaryChanges },
+        ],
+      }));
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : "Could not apply directive.";
+      set((s) => ({
+        customizeHistory: [...s.customizeHistory, { id: uid("cz"), role: "assistant", text: msg, isError: true }],
+      }));
     } finally {
-      set({ streaming: false, abortController: null });
-      await get().persistActiveConversation();
+      set({ customizeBusy: false });
     }
   },
 
-  switchVariant: (messageId, delta) => {
-    set((st) => ({
-      messages: st.messages.map((m) => {
-        if (m.id !== messageId || !m.variants || m.variants.length <= 1) return m;
-        const next = Math.max(0, Math.min(m.variants.length - 1, (m.activeVariantIndex ?? 0) + delta));
-        return { ...m, activeVariantIndex: next };
-      }),
-    }));
-  },
-
-  openCodeArtifact: (artifact) => {
-    set((st) => {
-      const exists = st.codeTabs.some((t) => t.id === artifact.id);
-      return {
-        codeTabs: exists ? st.codeTabs : [...st.codeTabs, artifact],
-        activeCodeTabId: artifact.id,
-        canvasMode: "code",
-        canvasOpen: true,
-      };
+  switchProfile: async (name, create = false) => {
+    const view = await apiJson<PersonalizeView>("/api/personalize/profiles/switch", {
+      method: "POST",
+      body: JSON.stringify({ name, create }),
     });
+    set({ personalize: view, effort: view.profile.default_effort });
+    applyProfileToDom(view, get().theme, get().lang);
   },
 
-  updateCodeTab: (id, content) => {
-    set((st) => ({
-      codeTabs: st.codeTabs.map((t) => (t.id === id ? { ...t, content } : t)),
-    }));
+  undoPersonalize: async () => {
+    const res = await apiJson<{ view: PersonalizeView }>("/api/personalize/undo", { method: "POST" });
+    set({ personalize: res.view, effort: res.view.profile.default_effort });
+    applyProfileToDom(res.view, get().theme, get().lang);
   },
 
-  closeCodeTab: (id) => {
-    set((st) => {
-      const remaining = st.codeTabs.filter((t) => t.id !== id);
-      return {
-        codeTabs: remaining,
-        activeCodeTabId: st.activeCodeTabId === id ? remaining[0]?.id ?? null : st.activeCodeTabId,
-      };
-    });
+  resetPersonalize: async () => {
+    const res = await apiJson<{ view: PersonalizeView }>("/api/personalize/reset", { method: "POST" });
+    set({ personalize: res.view, effort: res.view.profile.default_effort, customizeHistory: [] });
+    applyProfileToDom(res.view, get().theme, get().lang);
   },
 
-  setActiveCodeTabId: (activeCodeTabId) => set({ activeCodeTabId }),
-
-  openVideoInCanvas: (media) => {
-    set((st) => {
-      const exists = st.videoTakes.some((v) => v.id === media.id);
-      return {
-        videoTakes: exists ? st.videoTakes : [media, ...st.videoTakes],
-        activeVideoTakeId: media.id,
-        canvasMode: "video",
-        canvasOpen: true,
-      };
-    });
+  refreshProjects: async () => {
+    const res = await apiJson<{ projects: ProjectSummary[] }>("/api/projects").catch(() => ({ projects: [] }));
+    set({ projects: res.projects });
   },
 
-  setActiveVideoTakeId: (activeVideoTakeId) => set({ activeVideoTakeId }),
+  selectProject: async (id) => {
+    const [detail, insights] = await Promise.all([
+      apiJson<ProjectDetail>(`/api/projects/${id}`).catch(() => null),
+      apiJson<ProjectInsights>(`/api/projects/${id}/insights`).catch(() => null),
+    ]);
+    set({ activeProjectDetail: detail, activeProjectInsights: insights });
+  },
 
-  remixMedia: (media) => {
+  createProject: async (name, instructions) => {
+    const detail = await apiJson<ProjectDetail>("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name, instructions }),
+    }).catch(() => null);
+    await get().refreshProjects();
+    if (detail) await get().selectProject(detail.id);
+    return detail;
+  },
+
+  updateProject: async (id, name, instructions) => {
+    await apiJson(`/api/projects/${id}`, { method: "PUT", body: JSON.stringify({ name, instructions }) });
+    await get().refreshProjects();
+    await get().selectProject(id);
+  },
+
+  deleteProject: async (id) => {
+    await apiJson(`/api/projects/${id}`, { method: "DELETE" });
+    if (get().activeProjectDetail?.id === id) {
+      set({ activeProjectDetail: null, activeProjectInsights: null });
+    }
+    if (get().activeProjectId === id) {
+      set({ activeProjectId: null });
+    }
+    await get().refreshProjects();
+  },
+
+  importProjectPaths: async (id, paths) => {
+    const res = await apiJson<{
+      imported: { id: string; name: string; chunks: number }[];
+      skipped: { name: string; reason: string }[];
+    }>(`/api/projects/${id}/import`, { method: "POST", body: JSON.stringify({ paths }) });
+    await get().selectProject(id);
+    await get().refreshProjects();
+    return res;
+  },
+
+  deleteProjectFile: async (pid, fid) => {
+    await apiJson(`/api/projects/${pid}/files/${fid}`, { method: "DELETE" });
+    await get().selectProject(pid);
+    await get().refreshProjects();
+  },
+
+  refreshSettingsData: async () => {
+    const [sk, mem, priv, tel, eng] = await Promise.all([
+      apiJson<{ skills: SkillItem[] }>("/api/skills").catch(() => ({ skills: [] })),
+      apiJson<{ memory: MemoryItem[] }>("/api/memory").catch(() => ({ memory: [] })),
+      apiJson<PrivacyStatus>("/api/privacy/status").catch(() => null),
+      apiJson<TelemetryData>("/api/system/telemetry").catch(() => null),
+      apiJson<EngineMetricsResponse>("/api/system/engine-metrics").catch(() => null),
+    ]);
     set({
-      mainView: "chat",
-      dockMode: media.kind === "video" ? "video" : "image",
-      draftPrompt: media.prompt,
-      videoAspect: media.meta.aspect ?? "16:9",
-      videoCamera: media.meta.camera ?? "static",
+      skills: sk.skills,
+      memories: mem.memory,
+      privacyStatus: priv,
+      telemetry: tel,
+      engineMetrics: eng,
     });
+    void get().refreshModels();
   },
 
-  extendVideoTake: async (mediaId) => {
-    const res = await fetch("/api/video/extend", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ media_id: mediaId, extra_seconds: 3.0 }),
-    });
-    if (res.ok) {
-      const { media } = (await res.json()) as { media: MediaItem };
-      get().openVideoInCanvas(media);
-      await get().refreshVault();
-    }
-  },
-
-  deleteMediaItem: async (mediaId) => {
-    await fetch(`/api/media/vault/${mediaId}`, { method: "DELETE" });
-    set((st) => {
-      const takes = st.videoTakes.filter((v) => v.id !== mediaId);
-      return {
-        videoTakes: takes,
-        activeVideoTakeId: st.activeVideoTakeId === mediaId ? takes[0]?.id ?? null : st.activeVideoTakeId,
-      };
-    });
-    await get().refreshVault();
-  },
-
-  saveSkill: async (skill) => {
-    await fetch("/api/skills", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(skill),
-    });
-    await get().refreshSkillsAndMemory();
+  saveSkill: async (name, instruction, id, enabled = true) => {
+    await apiJson("/api/skills", { method: "POST", body: JSON.stringify({ id, name, instruction, enabled }) });
+    const sk = await apiJson<{ skills: SkillItem[] }>("/api/skills");
+    set({ skills: sk.skills });
   },
 
   deleteSkill: async (id) => {
-    await fetch(`/api/skills/${id}`, { method: "DELETE" });
-    await get().refreshSkillsAndMemory();
+    await apiJson(`/api/skills/${id}`, { method: "DELETE" });
+    set((s) => ({ skills: s.skills.filter((k) => k.id !== id) }));
   },
 
-  addMemoryEntry: async (content) => {
-    await fetch("/api/memory", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content }),
-    });
-    await get().refreshSkillsAndMemory();
+  addMemory: async (content) => {
+    await apiJson("/api/memory", { method: "POST", body: JSON.stringify({ content }) });
+    const mem = await apiJson<{ memory: MemoryItem[] }>("/api/memory");
+    set({ memories: mem.memory });
   },
 
-  deleteMemoryEntry: async (id) => {
-    await fetch(`/api/memory/${id}`, { method: "DELETE" });
-    await get().refreshSkillsAndMemory();
+  deleteMemory: async (id) => {
+    await apiJson(`/api/memory/${id}`, { method: "DELETE" });
+    set((s) => ({ memories: s.memories.filter((m) => m.id !== id) }));
   },
 }));

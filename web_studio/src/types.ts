@@ -1,13 +1,11 @@
-export type Lang = "en" | "ar";
 export type ThemeMode = "light" | "dark";
-export type VideoPreset = "1" | "2";
-export type ReasoningEffort = "low" | "medium" | "high" | "max";
-export type DockMode = "chat" | "video" | "image";
-export type AspectRatio = "16:9" | "9:16" | "1:1";
-export type CameraMove = "static" | "zoom_in" | "pan_left" | "orbit";
-export type MainView = "chat" | "vault" | "skills" | "self-edit" | "benchmarks";
-export type CanvasMode = "code" | "video" | "labs" | "mindmap";
-export type ForensicLabId = "repo-xray" | "prompt-compiler" | "privacy-audit" | "agent-autopsy" | "model-diff";
+export type Lang = "en" | "ar";
+export type NavSection = "chats" | "projects" | "library" | "customize";
+export type ComposerMode = "chat" | "video" | "image";
+export type EffortLevel = "low" | "medium" | "high" | "max";
+export type VideoPreset = 1 | 2;
+export type VideoAspect = "16:9" | "9:16" | "1:1";
+export type VideoCamera = "static" | "zoom_in" | "pan_left" | "orbit";
 
 export interface ModelInfo {
   id: string;
@@ -20,36 +18,84 @@ export interface ModelInfo {
   parameter_size?: string | null;
   quantization?: string | null;
   status: string;
-  weights_installed?: boolean;
+  weights_installed: boolean;
+  runtime_installed?: boolean;
+  downloading?: boolean;
   license: string;
   description: string;
   capabilities: string[];
 }
 
-export interface TelemetryData {
-  chip: string;
-  ram_total_gb: number;
-  ram_used_gb: number;
-  ram_percent: number;
-  cpu_percent: number;
-  cpu_count: number;
-  disk_total_gb: number;
-  disk_free_gb: number;
-  platform: string;
+export interface ModelsResponse {
+  models: ModelInfo[];
+  chat_models: ModelInfo[];
+  ollama_online: boolean;
+  ollama_count: number;
+  mlx_runtime_installed: boolean;
+  mlx_count: number;
+  any_live_llm: boolean;
 }
 
-export interface OfflineNotice {
-  reason: string;
-  message: string;
-  commands: string[];
+export interface Citation {
+  n: number;
+  file: string;
+  snippet: string;
 }
 
-export interface CodeArtifact {
+export interface ArtifactItem {
   id: string;
   title: string;
   language: string;
+  code: string;
+  previousCode?: string;
+}
+
+export interface MessageVariant {
+  branchId: string;
+  parentBranchId?: string | null;
   content: string;
-  originalContent?: string;
+  thinkingSteps: string[];
+  thinkingRaw?: string;
+  thinkingElapsedMs?: number;
+  modelId?: string;
+  modelName?: string;
+  steered?: boolean;
+  citations?: Citation[];
+  offlineInfo?: {
+    reason: string;
+    message: string;
+    commands?: string[];
+  };
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: number;
+  variants?: MessageVariant[];
+  activeVariant?: number;
+  attachments?: { name: string; url: string; contentType?: string }[];
+  mediaIds?: string[];
+  quotedText?: string;
+  isStreaming?: boolean;
+  isThinking?: boolean;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  pinned: number;
+  created_at: number;
+  updated_at: number;
+  incognito?: boolean;
+}
+
+export interface ConversationDetail extends ConversationSummary {
+  tree: {
+    messages: ChatMessage[];
+    projectId?: string | null;
+  };
 }
 
 export interface MediaItem {
@@ -60,83 +106,108 @@ export interface MediaItem {
   prompt: string;
   meta: {
     model_id?: string;
-    render_mode?: string;
-    is_neural?: boolean;
-    aspect?: AspectRatio;
-    camera?: CameraMove;
+    source?: string;
+    is_neural?: boolean | null;
+    aspect?: VideoAspect;
+    camera?: VideoCamera;
+    seed?: number;
+    seed_locked?: boolean;
     duration_sec?: number;
     fps?: number;
+    motion?: number;
     width?: number;
     height?: number;
     take_number?: number;
-    anchor_image?: string | null;
     size_bytes?: number;
-    extended_from?: string;
+    original_name?: string;
   };
+  favorite: boolean;
   conversation_id?: string | null;
   created_at: number;
 }
 
-export interface VideoPlaceholder {
-  jobId: string;
-  prompt: string;
-  aspect: AspectRatio;
-  camera: CameraMove;
-  progress: number;
-  stage: string;
-  status: "running" | "completed" | "failed";
-  media?: MediaItem;
-}
-
-export interface MindMapNode {
-  id: string;
-  kind: "reasoning" | "constraint" | "decision";
-  text: string;
-  steered?: boolean;
-}
-
-export interface AssistantVariant {
-  id: string;
-  modelId: string;
-  effort: ReasoningEffort;
-  thinkingSteps: string[];
-  thinkingNodes?: MindMapNode[];
-  thinkingLiveBuffer?: string;
-  thinkingElapsedMs?: number;
-  content: string;
-  steered?: boolean;
-  interrupted?: boolean;
-  steeringConstraints?: string[];
-  offlineNotice?: OfflineNotice;
-  artifact?: CodeArtifact;
-  videoJob?: VideoPlaceholder;
-  imageMedia?: MediaItem;
-  createdAt: number;
-}
-
-export interface ChatAttachment {
+export interface SlashCommand {
   name: string;
-  kind: "file" | "image" | "url";
-  url?: string;
-  sizeBytes?: number;
+  description: string;
+  template: string;
 }
 
-export interface ChatMessage {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  attachments?: ChatAttachment[];
-  variants?: AssistantVariant[];
-  activeVariantIndex?: number;
-  createdAt: number;
+export interface Persona {
+  name: string;
+  rules: string[];
 }
 
-export interface ConversationSummary {
+export interface UserInstanceProfile {
+  density: "airy" | "balanced" | "compact";
+  reading_width_px: number;
+  font_scale: number;
+  font_pairing: "plex-general" | "sf-system" | "serif-editorial";
+  theme_schedule: "light" | "dark" | "system" | "sunset";
+  accent: "graphite" | "indigo" | "teal" | "crimson" | "amber" | "violet";
+  default_effort: EffortLevel;
+  hidden_tools: ("attach" | "voice" | "project_context" | "cited_mode" | "compare_models")[];
+  personas: Persona[];
+  active_persona: string | null;
+  commands: SlashCommand[];
+}
+
+export interface ProfileDiffItem {
+  field: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface PersonalizeView {
+  active_profile: string;
+  profiles: string[];
+  profile: UserInstanceProfile;
+  diff_vs_default: ProfileDiffItem[];
+  history_count: number;
+  accent_presets: Record<string, { light: string; dark: string }>;
+  core: string;
+  layer: string;
+}
+
+export interface ProjectSummary {
   id: string;
-  title: string;
-  pinned: number;
+  name: string;
+  instructions: string;
   created_at: number;
-  updated_at: number;
+  file_count: number;
+  size_bytes: number;
+}
+
+export interface ProjectFile {
+  id: string;
+  name: string;
+  size_bytes: number;
+  chunks: number;
+  sha256: string;
+}
+
+export interface ProjectDetail {
+  id: string;
+  name: string;
+  instructions: string;
+  created_at: number;
+  files: ProjectFile[];
+}
+
+export interface ProjectSearchHit {
+  n: number;
+  file: string;
+  chunk: number;
+  score: number;
+  snippet: string;
+}
+
+export interface ProjectInsights {
+  files: number;
+  chunks: number;
+  total_bytes: number;
+  by_type: { type: string; files: number }[];
+  largest: { name: string; size_bytes: number }[];
+  policy_conflicts?: { a: string; b: string }[];
 }
 
 export interface SkillItem {
@@ -154,11 +225,41 @@ export interface MemoryItem {
   created_at: number;
 }
 
-export interface ReplicaSlot {
-  name: string;
-  role: string;
-  exists: boolean;
-  read_only?: boolean;
-  manifest_sha256?: string;
-  file_count?: number;
+export interface PrivacyStatus {
+  encryption: {
+    cipher: string;
+    key_bits: number;
+    key_store: string;
+  };
+  air_gap: {
+    bind: string;
+    token_required: boolean;
+    external_requests: string;
+  };
+  incognito_active_sessions: number;
+  csp: string;
 }
+
+export interface TelemetryData {
+  chip: string;
+  ram_total_gb: number;
+  ram_used_gb: number;
+  ram_percent: number;
+  cpu_percent: number;
+  cpu_count: number;
+  disk_total_gb: number;
+  disk_free_gb: number;
+  platform: string;
+}
+
+export interface EngineMetricsResponse {
+  block2: { available: boolean; data: Record<string, unknown> | null };
+  block3: { available: boolean; data: Record<string, unknown> | null };
+  note: string;
+}
+
+export type ContextPanelState =
+  | null
+  | { kind: "artifact"; artifact: ArtifactItem }
+  | { kind: "thought"; messageId: string }
+  | { kind: "video"; mediaId?: string; jobId?: string };

@@ -1,8 +1,8 @@
+import { useMemo, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { ChatCircleText, FilmStrip, Flask, MagnifyingGlass, Plus } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { ChatCircleText, FolderSimple, MagnifyingGlass, Plus, SlidersHorizontal } from "@phosphor-icons/react";
 import { t } from "../i18n";
-import { useRheniumStore } from "../store";
+import { useStore } from "../store";
 
 export function CommandSearch() {
   const {
@@ -10,100 +10,115 @@ export function CommandSearch() {
     searchOpen,
     setSearchOpen,
     conversations,
-    loadConversation,
+    projects,
+    selectConversation,
+    selectProject,
+    setActiveNav,
     newChat,
-    openLab,
-    setCanvasMode,
-  } = useRheniumStore();
+  } = useStore();
 
-  const copy = t(lang);
-  const [query, setQuery] = useState("");
+  const [q, setQ] = useState("");
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setSearchOpen(!searchOpen);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [searchOpen, setSearchOpen]);
+  const filteredChats = useMemo(() => {
+    const low = q.trim().toLowerCase();
+    return low ? conversations.filter((c) => c.title.toLowerCase().includes(low)) : conversations.slice(0, 6);
+  }, [conversations, q]);
 
-  const q = query.trim().toLowerCase();
-  const filteredChats = conversations.filter((c) => !q || c.title.toLowerCase().includes(q));
+  const filteredProjects = useMemo(() => {
+    const low = q.trim().toLowerCase();
+    return low ? projects.filter((p) => p.name.toLowerCase().includes(low)) : projects.slice(0, 4);
+  }, [projects, q]);
 
   return (
-    <Dialog.Root open={searchOpen} onOpenChange={setSearchOpen}>
+    <Dialog.Root
+      open={searchOpen}
+      onOpenChange={(o) => {
+        setSearchOpen(o);
+        if (!o) setQ("");
+      }}
+    >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[2px]" />
-        <Dialog.Content
-          className="fixed z-50 top-[18%] start-1/2 -translate-x-1/2 w-[90vw] max-w-[520px] rounded-2xl border shadow-2xl overflow-hidden"
-          style={{ backgroundColor: "var(--bg)", borderColor: "var(--border-strong)", color: "var(--text)" }}
-        >
-          <div className="px-3.5 py-3 border-b flex items-center gap-2" style={{ borderColor: "var(--border-hairline)" }}>
-            <MagnifyingGlass size={16} style={{ color: "var(--text-muted)" }} />
+        <Dialog.Content className="fixed left-1/2 top-[18%] z-50 -translate-x-1/2 w-[92vw] max-w-[520px] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg)] shadow-2xl overflow-hidden focus:outline-none">
+          <Dialog.Title className="sr-only">{t(lang, "search")}</Dialog.Title>
+          <div className="flex items-center gap-2.5 px-4 h-12 border-b border-[var(--border-hairline)]">
+            <MagnifyingGlass size={16} className="text-[var(--text-muted)]" />
             <input
               autoFocus
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={copy.searchPlaceholder}
-              className="flex-1 bg-transparent outline-none text-sm"
+              type="text"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder={`${t(lang, "search")}…`}
+              className="flex-1 bg-transparent text-[14px] focus:outline-none"
             />
           </div>
 
-          <div className="max-h-[340px] overflow-y-auto p-2 space-y-1 text-xs">
-            <button
-              type="button"
-              onClick={() => {
-                newChat();
-                setSearchOpen(false);
-              }}
-              className="w-full text-start px-3 py-2 rounded-lg flex items-center gap-2 hover:bg-[var(--secondary)]"
-            >
-              <Plus size={14} />
-              <span>{copy.newChat}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setCanvasMode("video");
-                setSearchOpen(false);
-              }}
-              className="w-full text-start px-3 py-2 rounded-lg flex items-center gap-2 hover:bg-[var(--secondary)]"
-            >
-              <FilmStrip size={14} />
-              <span>Open {copy.videoStudio}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                openLab("repo-xray");
-                setSearchOpen(false);
-              }}
-              className="w-full text-start px-3 py-2 rounded-lg flex items-center gap-2 hover:bg-[var(--secondary)]"
-            >
-              <Flask size={14} />
-              <span>Run {copy.labRepoXray}</span>
-            </button>
+          <div className="max-h-[340px] overflow-y-auto p-2 space-y-2 text-[13px]">
+            <div className="space-y-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  newChat(false);
+                  setSearchOpen(false);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[var(--surface-subtle)] text-start cursor-pointer"
+              >
+                <Plus size={15} />
+                <span>{t(lang, "newChat")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveNav("customize");
+                  setSearchOpen(false);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[var(--surface-subtle)] text-start cursor-pointer"
+              >
+                <SlidersHorizontal size={15} />
+                <span>{t(lang, "customize")} (/dev)</span>
+              </button>
+            </div>
 
             {filteredChats.length > 0 && (
-              <div className="pt-2 mt-1 border-t" style={{ borderColor: "var(--border-hairline)" }}>
-                <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-                  {copy.chats}
+              <div className="pt-1 border-t border-[var(--border-hairline)] space-y-0.5">
+                <div className="px-3 py-1 text-[11px] font-medium uppercase text-[var(--text-muted)]">
+                  {t(lang, "chats")}
                 </div>
-                {filteredChats.slice(0, 8).map((c) => (
+                {filteredChats.map((c) => (
                   <button
                     key={c.id}
                     type="button"
                     onClick={() => {
-                      void loadConversation(c.id);
+                      void selectConversation(c.id);
                       setSearchOpen(false);
                     }}
-                    className="w-full text-start px-3 py-2 rounded-lg flex items-center gap-2 hover:bg-[var(--secondary)]"
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[var(--surface-subtle)] text-start cursor-pointer"
                   >
-                    <ChatCircleText size={14} style={{ color: "var(--text-muted)" }} />
-                    <span className="truncate">{c.title}</span>
+                    <ChatCircleText size={15} className="text-[var(--text-muted)]" />
+                    <span className="truncate bidi-auto">{c.title}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {filteredProjects.length > 0 && (
+              <div className="pt-1 border-t border-[var(--border-hairline)] space-y-0.5">
+                <div className="px-3 py-1 text-[11px] font-medium uppercase text-[var(--text-muted)]">
+                  {t(lang, "projects")}
+                </div>
+                {filteredProjects.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveNav("projects");
+                      void selectProject(p.id);
+                      setSearchOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[var(--surface-subtle)] text-start cursor-pointer"
+                  >
+                    <FolderSimple size={15} className="text-[var(--text-muted)]" />
+                    <span className="truncate">{p.name}</span>
                   </button>
                 ))}
               </div>

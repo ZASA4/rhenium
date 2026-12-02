@@ -1,186 +1,112 @@
-import * as Collapsible from "@radix-ui/react-collapsible";
+import { useMemo } from "react";
 import {
-  Brain,
-  CaretDown,
   ChatCircleText,
-  Code,
-  Cpu,
-  FilmStrip,
-  Flask,
+  FolderSimple,
   GearSix,
-  GitDiff,
-  Globe,
-  Graph,
+  Images,
   MagnifyingGlass,
   Moon,
-  PencilSimple,
   Plus,
-  Pulse,
   PushPin,
-  ShieldCheck,
-  SidebarSimple,
+  SlidersHorizontal,
   Sun,
   Trash,
 } from "@phosphor-icons/react";
-import { useState } from "react";
 import { t } from "../i18n";
-import { useRheniumStore } from "../store";
-import type { ConversationSummary, ForensicLabId, MainView } from "../types";
+import { useStore } from "../store";
+import type { ConversationSummary, NavSection } from "../types";
 
-function groupConversations(items: ConversationSummary[]) {
+function groupByDate(list: ConversationSummary[]) {
   const now = Date.now() / 1000;
-  const dayAgo = now - 86400;
-  const weekAgo = now - 7 * 86400;
+  const day = 86400;
   const today: ConversationSummary[] = [];
-  const last7: ConversationSummary[] = [];
-  const prev: ConversationSummary[] = [];
+  const week: ConversationSummary[] = [];
+  const older: ConversationSummary[] = [];
 
-  for (const c of items) {
-    if (c.updated_at >= dayAgo) today.push(c);
-    else if (c.updated_at >= weekAgo) last7.push(c);
-    else prev.push(c);
+  for (const c of list) {
+    const age = now - c.updated_at;
+    if (age < day) today.push(c);
+    else if (age < day * 7) week.push(c);
+    else older.push(c);
   }
-  return { today, last7, prev };
+  return { today, week, older };
 }
 
 export function Sidebar() {
   const {
     lang,
-    setLang,
     theme,
-    setTheme,
     sidebarOpen,
-    setSidebarOpen,
-    mainView,
-    setMainView,
+    activeNav,
     conversations,
     activeConversationId,
+    setActiveNav,
     newChat,
-    loadConversation,
-    renameConversation,
-    togglePinConversation,
+    selectConversation,
     deleteConversation,
-    openLab,
-    telemetry,
-    setSettingsOpen,
+    togglePinConversation,
     setSearchOpen,
-  } = useRheniumStore();
+    toggleTheme,
+    toggleLang,
+    openSettings,
+  } = useStore();
 
-  const copy = t(lang);
-  const [labsOpen, setLabsOpen] = useState(true);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameText, setRenameText] = useState("");
+  const grouped = useMemo(() => groupByDate(conversations), [conversations]);
 
   if (!sidebarOpen) return null;
 
-  const grouped = groupConversations(conversations);
-
-  const navItems: { id: MainView; label: string; icon: typeof ChatCircleText }[] = [
-    { id: "chat", label: copy.chats, icon: ChatCircleText },
-    { id: "vault", label: copy.mediaVault, icon: FilmStrip },
-    { id: "skills", label: copy.skillsMemory, icon: Brain },
-    { id: "self-edit", label: copy.selfEditMap, icon: Graph },
-    { id: "benchmarks", label: copy.coreBenchmarks, icon: Cpu },
+  const navItems: { id: NavSection; label: string; icon: typeof ChatCircleText }[] = [
+    { id: "chats", label: t(lang, "chats"), icon: ChatCircleText },
+    { id: "projects", label: t(lang, "projects"), icon: FolderSimple },
+    { id: "library", label: t(lang, "library"), icon: Images },
+    { id: "customize", label: t(lang, "customize"), icon: SlidersHorizontal },
   ];
 
-  const labItems: { id: ForensicLabId; label: string; icon: typeof Flask }[] = [
-    { id: "repo-xray", label: copy.labRepoXray, icon: Flask },
-    { id: "privacy-audit", label: copy.labPrivacyAudit, icon: ShieldCheck },
-    { id: "agent-autopsy", label: copy.labAgentAutopsy, icon: Pulse },
-    { id: "prompt-compiler", label: copy.labPromptCompiler, icon: Code },
-    { id: "model-diff", label: copy.labModelDiff, icon: GitDiff },
-  ];
-
-  const renderGroup = (label: string, items: ConversationSummary[]) => {
-    if (items.length === 0) return null;
+  const renderGroup = (title: string, items: ConversationSummary[]) => {
+    if (!items.length) return null;
     return (
-      <div className="mb-2.5">
-        <div
-          className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider"
-          style={{ color: "var(--text-muted)" }}
-        >
-          {label}
+      <div className="mb-4">
+        <div className="px-2.5 pb-1.5 text-[11px] font-medium tracking-wide uppercase text-[var(--text-muted)]">
+          {title}
         </div>
         <div className="space-y-0.5">
           {items.map((c) => {
-            const active = mainView === "chat" && c.id === activeConversationId;
+            const active = activeNav === "chats" && activeConversationId === c.id;
             return (
               <div
                 key={c.id}
-                className="group rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-1 text-xs cursor-pointer transition-colors"
-                style={{
-                  backgroundColor: active ? "var(--secondary)" : "transparent",
-                  color: "var(--text)",
-                }}
-                onClick={() => {
-                  if (renamingId !== c.id) void loadConversation(c.id);
-                }}
+                className={`group flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[13.5px] transition-colors cursor-pointer ${
+                  active
+                    ? "bg-[var(--secondary)] text-[var(--text)] font-medium"
+                    : "text-[var(--text)]/80 hover:bg-[var(--surface-subtle)]"
+                }`}
+                onClick={() => void selectConversation(c.id)}
               >
-                {renamingId === c.id ? (
-                  <input
-                    autoFocus
-                    dir="auto"
-                    value={renameText}
-                    onChange={(e) => setRenameText(e.target.value)}
-                    onBlur={() => {
-                      if (renameText.trim()) void renameConversation(c.id, renameText.trim());
-                      setRenamingId(null);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        if (renameText.trim()) void renameConversation(c.id, renameText.trim());
-                        setRenamingId(null);
-                      } else if (e.key === "Escape") {
-                        setRenamingId(null);
-                      }
-                    }}
-                    className="w-full text-xs px-1.5 py-0.5 rounded border bg-transparent outline-none"
-                    style={{ borderColor: "var(--border-strong)" }}
-                    onClick={(e) => e.stopPropagation()}
-                  />
-                ) : (
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                    {c.pinned ? <PushPin size={11} weight="fill" className="shrink-0 opacity-70" /> : null}
-                    <span dir="auto" className="truncate bidi-auto">
-                      {c.title}
-                    </span>
-                  </div>
-                )}
-
-                <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                <span className="truncate bidi-auto flex-1 text-start">{c.title}</span>
+                <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity ms-1">
                   <button
                     type="button"
-                    title={c.pinned ? copy.unpin : copy.pin}
+                    title={c.pinned ? t(lang, "unpin") : t(lang, "pin")}
                     onClick={(e) => {
                       e.stopPropagation();
                       void togglePinConversation(c.id);
                     }}
-                    className="p-1 rounded hover:opacity-70"
+                    className={`p-1 rounded hover:bg-[var(--border-hairline)] ${
+                      c.pinned ? "text-[var(--text)]" : "text-[var(--text-muted)]"
+                    }`}
                   >
-                    <PushPin size={11} weight={c.pinned ? "fill" : "regular"} />
+                    <PushPin size={13} weight={c.pinned ? "fill" : "regular"} />
                   </button>
                   <button
                     type="button"
-                    title={copy.rename}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setRenamingId(c.id);
-                      setRenameText(c.title);
-                    }}
-                    className="p-1 rounded hover:opacity-70"
-                  >
-                    <PencilSimple size={11} />
-                  </button>
-                  <button
-                    type="button"
-                    title={copy.delete}
+                    title={t(lang, "delete")}
                     onClick={(e) => {
                       e.stopPropagation();
                       void deleteConversation(c.id);
                     }}
-                    className="p-1 rounded hover:opacity-70"
+                    className="p-1 rounded text-[var(--text-muted)] hover:text-red-500 hover:bg-[var(--border-hairline)]"
                   >
-                    <Trash size={11} />
+                    <Trash size={13} />
                   </button>
                 </div>
               </div>
@@ -192,188 +118,105 @@ export function Sidebar() {
   };
 
   return (
-    <aside
-      className="w-[264px] shrink-0 h-full border-e flex flex-col select-none"
-      style={{ backgroundColor: "var(--surface-elevated)", borderColor: "var(--border-hairline)" }}
-    >
-      {/* Top Brand + Collapse (traffic-light safe in frameless macOS shell) */}
-      <div
-        className="h-[52px] px-3 native-traffic-safe flex items-center justify-between border-b"
-        style={{ borderColor: "var(--border-hairline)" }}
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          <div
-            className="h-6 w-6 rounded-md flex items-center justify-center text-xs font-bold tracking-tight shrink-0"
-            style={{ backgroundColor: "var(--primary)", color: "var(--primary-fg)" }}
-          >
-            Re
-          </div>
-          <span className="font-semibold text-sm tracking-tight truncate">{copy.brand}</span>
-        </div>
-        <button
-          type="button"
-          onClick={() => setSidebarOpen(false)}
-          className="h-7 w-7 rounded-md flex items-center justify-center hover:opacity-75 shrink-0"
-          style={{ color: "var(--text-muted)" }}
-        >
-          <SidebarSimple size={16} />
-        </button>
-      </div>
-
-      {/* Prominent + New Chat & Cmd+K Search */}
-      <div className="p-2.5 space-y-2">
-        <button
-          type="button"
-          onClick={newChat}
-          className="w-full h-9 rounded-lg px-3 flex items-center justify-center gap-2 text-sm font-medium transition-opacity hover:opacity-90"
-          style={{ backgroundColor: "var(--primary)", color: "var(--primary-fg)" }}
-        >
-          <Plus size={15} weight="bold" />
-          <span>{copy.newChat}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setSearchOpen(true)}
-          className="w-full h-8 rounded-lg px-2.5 flex items-center justify-between text-xs border transition-colors"
-          style={{
-            backgroundColor: "var(--bg)",
-            borderColor: "var(--border-hairline)",
-            color: "var(--text-muted)",
-          }}
-        >
-          <span className="flex items-center gap-1.5">
-            <MagnifyingGlass size={13} />
-            {copy.searchPlaceholder}
-          </span>
-          <kbd className="font-mono text-[10px] px-1 py-0.5 rounded" style={{ backgroundColor: "var(--secondary)" }}>
-            ⌘K
-          </kbd>
-        </button>
-      </div>
-
-      {/* Full-Label Vertical Navigation (ZERO truncation!) */}
-      <nav className="px-2 space-y-0.5 pb-2 border-b" style={{ borderColor: "var(--border-hairline)" }}>
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const active = mainView === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setMainView(item.id)}
-              className="w-full text-start px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-xs font-medium transition-colors"
-              style={{
-                backgroundColor: active ? "var(--secondary)" : "transparent",
-                color: active ? "var(--text)" : "var(--text-muted)",
-              }}
-            >
-              <Icon size={15} weight={active ? "fill" : "regular"} />
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* Scrollable Chat History + Collapsible Engineering Labs */}
-      <div className="flex-1 overflow-y-auto px-2 py-2">
-        {conversations.length === 0 ? (
-          <div className="px-3 py-4 text-center text-xs" style={{ color: "var(--text-muted)" }}>
-            {copy.noChatsYet}
-          </div>
-        ) : (
-          <>
-            {renderGroup(copy.today, grouped.today)}
-            {renderGroup(copy.last7Days, grouped.last7)}
-            {renderGroup(copy.previousProjects, grouped.prev)}
-          </>
-        )}
-
-        <Collapsible.Root
-          open={labsOpen}
-          onOpenChange={setLabsOpen}
-          className="mt-2 pt-2 border-t"
-          style={{ borderColor: "var(--border-hairline)" }}
-        >
-          <Collapsible.Trigger
-            className="w-full px-2.5 py-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider"
-            style={{ color: "var(--text-muted)" }}
-          >
-            <span className="flex items-center gap-1.5">
-              <Flask size={12} />
-              {copy.engineeringLabs}
+    <aside className="w-[256px] shrink-0 h-full flex flex-col bg-[var(--surface-elevated)] border-e border-[var(--border-hairline)] select-none">
+      {/* Top actions (respects native macOS traffic lights when inside native shell) */}
+      <div className="macos-sidebar-top-safe px-3 pb-2 space-y-2">
+        <div className="flex items-center justify-between px-1 pb-1">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-[var(--primary)] text-[var(--primary-fg)] text-[11px] font-semibold tracking-tight">
+              Re
             </span>
-            <CaretDown size={12} className={`transition-transform ${labsOpen ? "rotate-0" : "-rotate-90"}`} />
-          </Collapsible.Trigger>
-          <Collapsible.Content className="space-y-0.5 mt-1">
-            {labItems.map((lab) => {
-              const Icon = lab.icon;
-              return (
-                <button
-                  key={lab.id}
-                  type="button"
-                  onClick={() => openLab(lab.id)}
-                  className="w-full text-start px-2.5 py-1.5 rounded-lg flex items-center gap-2 text-xs transition-colors hover:bg-[var(--secondary)]"
-                  style={{ color: "var(--text)" }}
-                >
-                  <Icon size={14} style={{ color: "var(--accent)" }} />
-                  <span>{lab.label}</span>
-                </button>
-              );
-            })}
-          </Collapsible.Content>
-        </Collapsible.Root>
-      </div>
-
-      {/* Footer */}
-      <div className="p-2.5 border-t space-y-2" style={{ borderColor: "var(--border-hairline)" }}>
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <div
-              className="h-7 w-7 rounded-full flex items-center justify-center text-[11px] font-semibold shrink-0"
-              style={{ backgroundColor: "var(--secondary)", color: "var(--text)" }}
-            >
-              ZA
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-medium truncate">Zaid Al-Hashimi</div>
-              <div className="text-[10px] font-mono truncate" style={{ color: "var(--text-muted)" }}>
-                {telemetry
-                  ? `M3 Pro · ${telemetry.ram_used_gb}/${telemetry.ram_total_gb} GB`
-                  : "Apple Silicon M3 Pro"}
-              </div>
-            </div>
+            <span className="text-[13px] font-semibold tracking-tight">{t(lang, "appName")}</span>
           </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="h-7 w-7 rounded-lg flex items-center justify-center hover:opacity-80 shrink-0"
-            style={{ backgroundColor: "var(--secondary)", color: "var(--text)" }}
-            title={copy.settings}
+            onClick={() => newChat(false)}
+            className="flex-1 flex items-center justify-center gap-1.5 h-8 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] text-[13px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
+          >
+            <Plus size={15} weight="bold" />
+            <span>{t(lang, "newChat")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSearchOpen(true)}
+            title={`${t(lang, "search")} (⌘K)`}
+            className="h-8 w-8 flex items-center justify-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
+          >
+            <MagnifyingGlass size={15} />
+          </button>
+        </div>
+
+        {/* 4 Serene Top-Level Items ONLY */}
+        <nav className="pt-1 space-y-0.5" aria-label="Primary">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeNav === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveNav(item.id)}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13.5px] transition-colors cursor-pointer text-start ${
+                  active
+                    ? "bg-[var(--secondary)] text-[var(--text)] font-medium"
+                    : "text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)]"
+                }`}
+              >
+                <Icon size={16} weight={active ? "fill" : "regular"} />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* Time-grouped chat history */}
+      <div className="flex-1 overflow-y-auto px-2.5 pt-2 pb-3">
+        {renderGroup(t(lang, "today"), grouped.today)}
+        {renderGroup(t(lang, "last7Days"), grouped.week)}
+        {renderGroup(t(lang, "older"), grouped.older)}
+      </div>
+
+      {/* Serene bottom profile row */}
+      <div className="px-3 py-2.5 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => openSettings("general")}
+          className="flex items-center gap-2 min-w-0 flex-1 text-start rounded-lg px-1.5 py-1 hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+        >
+          <span className="h-7 w-7 shrink-0 rounded-full bg-[var(--secondary)] border border-[var(--border-hairline)] flex items-center justify-center text-[11px] font-semibold">
+            ZA
+          </span>
+          <span className="text-[12.5px] font-medium truncate">{t(lang, "userName")}</span>
+        </button>
+
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={toggleLang}
+            title={t(lang, "language")}
+            className="h-7 px-1.5 rounded-md text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+          >
+            {lang === "en" ? "عربي" : "EN"}
+          </button>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={theme === "light" ? t(lang, "darkMode") : t(lang, "lightMode")}
+            className="h-7 w-7 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+          >
+            {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => openSettings("general")}
+            title={`${t(lang, "settings")} (⌘,)`}
+            className="h-7 w-7 flex items-center justify-center rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
           >
             <GearSix size={15} />
-          </button>
-        </div>
-
-        <div className="flex items-center justify-between gap-1.5">
-          <button
-            type="button"
-            onClick={() => setLang(lang === "en" ? "ar" : "en")}
-            className="flex-1 h-7 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1.5 border"
-            style={{ backgroundColor: "var(--bg)", borderColor: "var(--border-hairline)", color: "var(--text)" }}
-          >
-            <Globe size={13} />
-            <span>{lang === "en" ? "EN / عربي" : "عربي / EN"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTheme(theme === "light" ? "dark" : "light")}
-            className="h-7 px-2.5 rounded-lg text-[11px] font-medium flex items-center gap-1 border"
-            style={{ backgroundColor: "var(--bg)", borderColor: "var(--border-hairline)", color: "var(--text)" }}
-          >
-            {theme === "light" ? <Moon size={13} /> : <Sun size={13} />}
-            <span>{theme === "light" ? "Dark" : "Light"}</span>
           </button>
         </div>
       </div>

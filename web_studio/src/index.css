@@ -6,7 +6,7 @@
 @import "@fontsource/jetbrains-mono/500.css";
 
 /* =========================================================================
-   RHENIUM v1.0 — Approved Calm Design System Tokens (100% Logical Props)
+   RHENIUM v1.0 — Approved Color Tokens & Logical Layout System
    ========================================================================= */
 
 :root,
@@ -21,7 +21,7 @@
   --surface-subtle: #F3F4F7;
   --border-hairline: rgba(9, 10, 13, 0.08);
   --border-strong: rgba(9, 10, 13, 0.16);
-  --text-muted: rgba(9, 10, 13, 0.58);
+  --text-muted: rgba(9, 10, 13, 0.56);
   --primary-fg: #FFFFFF;
 
   --vs-bg: #060709;
@@ -30,8 +30,17 @@
   --vs-secondary: #15171E;
   --vs-accent: #E2E8F0;
 
-  --ui-font-size: 14.5px;
-  --ui-radius: 14px;
+  /* Dynamic personalizer overlay variables */
+  --reading-width: 760px;
+  --font-scale: 1;
+  --ui-font-size: calc(14.5px * var(--font-scale));
+  --density-gap: 1.25rem;
+  --density-pad: 1rem;
+  --user-accent: var(--accent);
+
+  /* Native macOS traffic-light safe insets (set dynamically by native_shell) */
+  --macos-tl-left: 0px;
+  --macos-tl-right: 0px;
 }
 
 [data-theme="dark"] {
@@ -45,7 +54,7 @@
   --surface-subtle: #161820;
   --border-hairline: rgba(240, 242, 245, 0.08);
   --border-strong: rgba(240, 242, 245, 0.16);
-  --text-muted: rgba(240, 242, 245, 0.58);
+  --text-muted: rgba(240, 242, 245, 0.56);
   --primary-fg: #0C0D10;
 }
 
@@ -65,6 +74,21 @@
   --vs-accent: #F59E0B;
 }
 
+[data-density="airy"] {
+  --density-gap: 1.65rem;
+  --density-pad: 1.25rem;
+}
+
+[data-density="balanced"] {
+  --density-gap: 1.25rem;
+  --density-pad: 1rem;
+}
+
+[data-density="compact"] {
+  --density-gap: 0.85rem;
+  --density-pad: 0.7rem;
+}
+
 * {
   box-sizing: border-box;
   border-color: var(--border-hairline);
@@ -78,25 +102,53 @@ body,
   padding: 0;
   background-color: var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  font-family: "General Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans Arabic", system-ui, sans-serif;
   font-size: var(--ui-font-size);
-  line-height: 1.55;
+  line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow: hidden;
 }
 
+[data-font-pairing="sf-system"] body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "IBM Plex Sans Arabic", system-ui, sans-serif;
+}
+
+[data-font-pairing="serif-editorial"] body {
+  font-family: "Iowan Old Style", "New York", Georgia, "IBM Plex Sans Arabic", serif;
+}
+
 [dir="rtl"] body {
   font-family: "IBM Plex Sans Arabic", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  line-height: 1.75;
 }
 
 code,
 pre,
 .font-mono {
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
 }
 
-/* Subtle custom scrollbars */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Native frameless macOS traffic-light safe header padding (works in both EN & AR) */
+.macos-header-safe {
+  padding-left: calc(1rem + var(--macos-tl-left));
+  padding-right: calc(1rem + var(--macos-tl-right));
+}
+
+.macos-sidebar-top-safe {
+  padding-top: 12px;
+}
+
+[data-native-shell="true"] .macos-sidebar-top-safe {
+  padding-top: 44px;
+}
+
+/* Minimal hair-thin scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -112,7 +164,7 @@ pre,
   background: var(--accent);
 }
 
-/* BiDi-safe plaintext punctuation for mixed Arabic & English */
+/* Smart BiDi & prose typography */
 .bidi-auto,
 .rhenium-prose p,
 .rhenium-prose li,
@@ -122,16 +174,11 @@ input[type="text"] {
   unicode-bidi: plaintext;
 }
 
-/* Native frameless macOS window traffic-light safe inset (LTR/RTL safe) */
-[data-native-shell="true"] .native-traffic-safe {
-  padding-inline-start: 78px;
-}
-
-/* Streamdown prose polish using purely logical properties */
 .rhenium-prose {
   color: var(--text);
   word-break: break-word;
 }
+
 .rhenium-prose p {
   margin-block: 0.65em;
 }
@@ -141,6 +188,7 @@ input[type="text"] {
 .rhenium-prose p:last-child {
   margin-block-end: 0;
 }
+
 .rhenium-prose h1,
 .rhenium-prose h2,
 .rhenium-prose h3,
@@ -150,14 +198,17 @@ input[type="text"] {
   margin-block-start: 1.15em;
   margin-block-end: 0.45em;
 }
+
 .rhenium-prose ul,
 .rhenium-prose ol {
   padding-inline-start: 1.35em;
   margin-block: 0.6em;
 }
+
 .rhenium-prose li {
   margin-block: 0.25em;
 }
+
 .rhenium-prose pre {
   background: var(--surface-subtle);
   border: 1px solid var(--border-hairline);
@@ -166,32 +217,47 @@ input[type="text"] {
   overflow-x: auto;
   margin-block: 0.85em;
   font-size: 13px;
+  direction: ltr;
+  text-align: left;
 }
+
 .rhenium-prose code:not(pre code) {
   background: var(--secondary);
   padding: 0.12em 0.4em;
   border-radius: 5px;
   font-size: 0.88em;
+  direction: ltr;
+  unicode-bidi: isolate;
 }
+
 .rhenium-prose table {
   width: 100%;
   border-collapse: collapse;
   margin-block: 0.85em;
   font-size: 13.5px;
 }
+
 .rhenium-prose th,
 .rhenium-prose td {
   border: 1px solid var(--border-hairline);
   padding: 0.5rem 0.75rem;
   text-align: start;
 }
+
 .rhenium-prose th {
   background: var(--surface-subtle);
   font-weight: 600;
 }
+
 .rhenium-prose blockquote {
-  border-inline-start: 3px solid var(--accent);
+  border-inline-start: 3px solid var(--user-accent);
   padding-inline-start: 0.85rem;
   margin-inline: 0;
   color: var(--text-muted);
+}
+
+/* Video Studio dark-mode surface */
+.video-studio-surface {
+  background-color: var(--vs-bg);
+  color: var(--vs-text);
 }
