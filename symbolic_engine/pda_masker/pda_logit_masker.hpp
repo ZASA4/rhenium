@@ -54,14 +54,18 @@ struct VocabToken {
 
 struct PdaMaskBenchmark {
     uint32_t vocab_size = 0;
+    double mean_bitset_us = 0.0;
     double mean_mask_us = 0.0;
+    double mean_mask_ms = 0.0;
     double subprocess_json_roundtrip_us = 0.0;
     double speedup_vs_subprocess = 0.0;
 };
 
 // Microsecond Compiled Pushdown Automaton (PDA) + Type-State + Live Symbol Table Logit Masker
+// Pre-classified token-kind bitsets + ARM NEON SIMD (`vbslq_f32`) support 152,000-token vocabularies in microseconds.
 class PdaLogitMasker {
 public:
+    static constexpr uint32_t kQwen3ProductionVocabSize = 152000;
     static std::vector<VocabToken> default_structured_vocab(uint32_t pad_to_vocab_size = 4096);
     explicit PdaLogitMasker(std::vector<VocabToken> vocab = default_structured_vocab(4096));
 
@@ -70,14 +74,15 @@ public:
     void add_policy_blocked_token(const std::string& token_text);
 
     bool has_symbol(const std::string& name) const;
+    bool is_token_allowed_scalar_reference(uint32_t token_id) const;
     size_t scope_depth() const { return stack_.size(); }
     TypeState type_state() const { return state_; }
     const std::vector<VocabToken>& vocab() const { return vocab_; }
 
-    // Compute bitset of legal next tokens [ceil(vocab_size / 64) uint64 words] in ~microseconds
+    // Compute bitset of legal next tokens [ceil(vocab_size / 64) uint64 words] via pre-classified kind bitsets
     void compute_allowed_bitset(std::vector<uint64_t>& out_bits) const;
 
-    // Mask float logits in-place (sets illegal tokens to -INFINITY) and return count of legal tokens
+    // Mask float logits in-place (sets illegal tokens to -INFINITY via ARM NEON SIMD) and return count of legal tokens
     uint32_t apply_logit_mask(float* logits, size_t count) const;
 
     // Advance PDA + Type-State + Live Symbol Table on accepted token; returns RHEN_STATUS_PDA_MASK_REJECTED if illegal
@@ -93,8 +98,19 @@ public:
 
 private:
     bool is_token_allowed(const VocabToken& tok) const;
+    void rebuild_static_bitsets();
+    void rebuild_declared_ident_bits();
+    void set_ident_bits_for_symbol(const std::string& name, bool allowed);
 
     std::vector<VocabToken> vocab_;
+    size_t bitset_words_ = 0;
+    uint64_t tail_mask_ = ~uint64_t(0);
+    std::array<std::vector<uint64_t>, 16> kind_bits_{};
+    std::unordered_map<std::string, std::vector<uint32_t>> text_to_ids_;
+    std::unordered_map<std::string, std::vector<uint32_t>> ident_to_ids_;
+    std::vector<uint64_t> declared_ident_bits_;
+    std::vector<uint64_t> blocked_bits_;
+
     std::vector<char> stack_; // '{', '[', '('
     std::vector<std::unordered_map<std::string, SymbolType>> scoped_symbols_;
     std::unordered_set<std::string> policy_blocked_;

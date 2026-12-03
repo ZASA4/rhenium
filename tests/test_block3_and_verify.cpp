@@ -1,5 +1,6 @@
 #undef NDEBUG
 #include <cassert>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -95,7 +96,31 @@ int main() {
             assert(pda.step_token(tok) == RHEN_STATUS_OK);
         }
         assert(pda.can_accept_complete());
-        std::cout << "[PASS] 2. Compiled PDA + Type-State + Live Symbol Table Logit Masker\n";
+
+        // Verify 100% bit-exact equivalence of pre-classified bitset + ARM NEON SIMD logit masker across full 152,000-token vocab!
+        rhen::symbolic::PdaLogitMasker pda_152k(
+            rhen::symbolic::PdaLogitMasker::default_structured_vocab(rhen::symbolic::PdaLogitMasker::kQwen3ProductionVocabSize)
+        );
+        pda_152k.declare_symbol("x", rhen::symbolic::SymbolType::INT_T);
+        pda_152k.add_policy_blocked_token("tok_25");
+        assert(pda_152k.step_token(0) == RHEN_STATUS_OK);  // '{'
+        assert(pda_152k.step_token(11) == RHEN_STATUS_OK); // 'x'
+        assert(pda_152k.step_token(9) == RHEN_STATUS_OK);  // '='
+
+        std::vector<float> logits_152k(rhen::symbolic::PdaLogitMasker::kQwen3ProductionVocabSize, 0.75f);
+        uint32_t allowed_simd = pda_152k.apply_logit_mask(logits_152k.data(), logits_152k.size());
+        uint32_t allowed_ref = 0;
+        for (uint32_t i = 0; i < rhen::symbolic::PdaLogitMasker::kQwen3ProductionVocabSize; ++i) {
+            const bool ref_ok = pda_152k.is_token_allowed_scalar_reference(i);
+            if (ref_ok) {
+                ++allowed_ref;
+                assert(logits_152k[i] == 0.75f);
+            } else {
+                assert(std::isinf(logits_152k[i]) && logits_152k[i] < 0.0f);
+            }
+        }
+        assert(allowed_simd == allowed_ref);
+        std::cout << "[PASS] 2. Compiled PDA + NEON/Bitset Logit Masker (4K + 152,000 vocab bit-exact, allowed=" << allowed_simd << ")\n";
     }
 
     // 3. E-Graph Equality Saturation + CDCL/UNSAT Resolution + CEGIS Counterexample Branch Pruning

@@ -31,9 +31,12 @@ int main() {
     auto dev = gpu.device_info();
     std::cout << "Running RHENIUM v1.0 Block 3 VM, Symbolic & Verifier Benchmark on " << dev.device_name << "...\n";
 
-    // 1. PDA + Type-State Logit Masker (vocab=32000 & vocab=4096) vs POSIX Subprocess JSON
+    // 1. PDA + Type-State Logit Masker (vocab=4,096, 32,000, AND Qwen3/RHENIUM-1 full 152,000) vs POSIX Subprocess JSON
     auto pda_4k = rhen::symbolic::PdaLogitMasker::benchmark_vs_subprocess(4096, 1500);
-    auto pda_32k = rhen::symbolic::PdaLogitMasker::benchmark_vs_subprocess(32000, 500);
+    auto pda_32k = rhen::symbolic::PdaLogitMasker::benchmark_vs_subprocess(32000, 600);
+    auto pda_152k = rhen::symbolic::PdaLogitMasker::benchmark_vs_subprocess(
+        rhen::symbolic::PdaLogitMasker::kQwen3ProductionVocabSize, 400
+    );
 
     // 2. RHEN-IR SSA in-memory binary opcode dispatch latency (pure VM + symbolic opcodes)
     rhen::WhiteBoxProbeEngine probes(256, 0.45f);
@@ -178,10 +181,15 @@ int main() {
         jf << "  \"device\": \"" << dev.device_name << "\",\n";
         jf << "  \"rhen_ir_and_pda\": {\n";
         jf << "    \"ir_8op_dispatch_plus_pda_us\": " << mean_ir_pda_us << ",\n";
+        jf << "    \"pda_bitset_4096_vocab_us\": " << pda_4k.mean_bitset_us << ",\n";
         jf << "    \"pda_mask_4096_vocab_us\": " << pda_4k.mean_mask_us << ",\n";
         jf << "    \"pda_mask_32000_vocab_us\": " << pda_32k.mean_mask_us << ",\n";
+        jf << "    \"pda_bitset_152000_vocab_us\": " << pda_152k.mean_bitset_us << ",\n";
+        jf << "    \"pda_mask_152000_vocab_us\": " << pda_152k.mean_mask_us << ",\n";
+        jf << "    \"pda_mask_152000_vocab_ms\": " << pda_152k.mean_mask_ms << ",\n";
         jf << "    \"subprocess_json_roundtrip_us\": " << pda_4k.subprocess_json_roundtrip_us << ",\n";
-        jf << "    \"inprocess_speedup_vs_subprocess\": " << (pda_4k.subprocess_json_roundtrip_us / std::max(mean_ir_pda_us, 1e-6)) << "\n";
+        jf << "    \"inprocess_speedup_vs_subprocess\": " << (pda_4k.subprocess_json_roundtrip_us / std::max(mean_ir_pda_us, 1e-6)) << ",\n";
+        jf << "    \"pda_152k_speedup_vs_subprocess\": " << pda_152k.speedup_vs_subprocess << "\n";
         jf << "  },\n";
         jf << "  \"cow_kv_tree\": {\n";
         jf << "    \"parallel_branches\": " << cow_8.branch_count << ",\n";

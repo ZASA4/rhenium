@@ -103,7 +103,11 @@ int main() {
         for (size_t i = 0; i < io_rows.size(); ++i) {
             const auto& r = io_rows[i];
             jf << "    {\"chunk_kb\": " << (r.chunk_bytes / 1024) << ", \"pattern\": \"" << r.pattern
-               << "\", \"pread_ms\": " << r.pread_ms << ", \"pread_gbps\": " << r.pread_gbps
+               << "\", \"cold_pread_ms\": " << r.cold_pread_ms << ", \"cold_pread_gbps\": " << r.cold_pread_gbps
+               << ", \"cold_mmap_ms\": " << r.cold_mmap_ms << ", \"cold_mmap_gbps\": " << r.cold_mmap_gbps
+               << ", \"cold_mtlio_ms\": " << r.cold_mtlio_ms << ", \"cold_mtlio_gbps\": " << r.cold_mtlio_gbps
+               << ", \"cold_hybrid_ms\": " << r.cold_hybrid_ms << ", \"cold_hybrid_gbps\": " << r.cold_hybrid_gbps
+               << ", \"pread_ms\": " << r.pread_ms << ", \"pread_gbps\": " << r.pread_gbps
                << ", \"mmap_ms\": " << r.mmap_ms << ", \"mmap_gbps\": " << r.mmap_gbps
                << ", \"mtlio_ms\": " << r.mtlio_ms << ", \"mtlio_gbps\": " << r.mtlio_gbps
                << ", \"hybrid_ms\": " << r.hybrid_ms << ", \"hybrid_gbps\": " << r.hybrid_gbps
@@ -162,10 +166,25 @@ int main() {
                << r.acc_refined_4bit.max_abs_err << " | " << r.acc_refined_4bit.cosine_similarity << " |\n";
         }
 
-        mf << "\n## 2. Hybrid Adaptive NVMe Reader vs `MTLIOCommandQueue` vs `pread` vs `mmap`\n\n";
+        mf << "\n## 2. Cold Physical NVMe SSD (`F_NOCACHE`) vs Warm OS Page Cache (`pread` / `mmap` / `MTLIOCommandQueue` / Hybrid)\n\n";
+        mf << "- **Cold SSD Methodology:** Separate `~640 MB` pseudorandom high-entropy file written with `fcntl(fd, F_NOCACHE, 1)` BEFORE `write()` + `fcntl(fd, F_FULLFSYNC, 0)`, then read across disjoint unvisited NAND flash regions with `F_NOCACHE=1` (0% Unified Buffer Cache hits).\n";
+        mf << "- **Warm OS Page Cache Methodology:** Pre-faulted 32 MB resident region in macOS Unified Buffer Cache (RAM-backed page cache ceiling).\n";
         mf << "- **Adaptive Policy:** `< 2048 KB` or `scattered_random` -> `mmap_zero_syscall`; `>= 2048 KB` `contiguous_superblock` -> `mtlio_double_buffer`.\n\n";
         mf << std::setprecision(3);
-        mf << "| Chunk (KB) | Pattern | `pread` (ms / GB/s) | `mmap` (ms / GB/s) | `MTLIOCommandQueue` (ms / GB/s) | Hybrid Adaptive (ms / GB/s) | Selected Route |\n";
+        mf << "### 2A. Cold Physical NVMe SSD (`fcntl(fd, F_NOCACHE, 1)` + Disjoint NAND Slices)\n\n";
+        mf << "| Chunk (KB) | Pattern | Cold `pread` (ms / GB/s) | Cold `mmap` (ms / GB/s) | Cold `MTLIOCommandQueue` (ms / GB/s) | Cold Hybrid (ms / GB/s) | Selected Route |\n";
+        mf << "| --- | --- | --- | --- | --- | --- | --- |\n";
+        for (const auto& r : io_rows) {
+            mf << "| " << (r.chunk_bytes / 1024) << " | `" << r.pattern << "` | "
+               << r.cold_pread_ms << " ms / " << r.cold_pread_gbps << " | "
+               << r.cold_mmap_ms << " ms / " << r.cold_mmap_gbps << " | "
+               << r.cold_mtlio_ms << " ms / " << r.cold_mtlio_gbps << " | "
+               << r.cold_hybrid_ms << " ms / " << r.cold_hybrid_gbps << " | `"
+               << r.hybrid_route << "` |\n";
+        }
+
+        mf << "\n### 2B. Warm macOS Unified Buffer Cache (OS Page Cache Resident)\n\n";
+        mf << "| Chunk (KB) | Pattern | Warm `pread` (ms / GB/s) | Warm `mmap` (ms / GB/s) | Warm `MTLIOCommandQueue` (ms / GB/s) | Warm Hybrid (ms / GB/s) | Selected Route |\n";
         mf << "| --- | --- | --- | --- | --- | --- | --- |\n";
         for (const auto& r : io_rows) {
             mf << "| " << (r.chunk_bytes / 1024) << " | `" << r.pattern << "` | "

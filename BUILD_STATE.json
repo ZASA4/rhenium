@@ -80,7 +80,16 @@
     "f3_5": "verified",
     "f4": "verified",
     "f5": "verified",
-    "g1": "verified"
+    "g1": "verified",
+    "g2": "verified"
+  },
+  "g2_verification": {
+    "ctest": "2/2 test suites passed (including 152,000-vocab PDA bit-exact equivalence)",
+    "cold_ssd_fnocache_2mb_4mb": "Cold Hybrid MTLIO: 3.500 GB/s (2 MB) & 5.518 GB/s (4 MB contiguous, 9.66x vs Cold mmap 0.571 GB/s)",
+    "warm_page_cache": "Warm mmap 49.93-80.66 GB/s; Warm Hybrid >=2MB MTLIO 19.61-22.25 GB/s",
+    "pda_4k_vocab": "0.4561 us mask (0.0482 us bitset)",
+    "pda_152k_vocab": "17.2083 us / 0.0172 ms mask (1.8899 us bitset, 46.73x vs subprocess JSON)",
+    "settings_system_ui": "Cold SSD vs Warm Cache & 152K PDA tables rendered cleanly in Settings -> System & Verification"
   },
   "g1_verification": {
     "ram_only_ui_matches": 0,

@@ -36,6 +36,9 @@ interface GemvDisplayRow {
 interface NvmeDisplayRow {
   chunkKb: number;
   pattern: string;
+  coldPreadMs: number;
+  coldHybridMs: number;
+  coldHybridGbps: number;
   mmapMs: number;
   mtlioMs: number;
   hybridMs: number;
@@ -46,6 +49,8 @@ interface NvmeDisplayRow {
 interface Block3Summary {
   irPdaUs: number;
   pda4kUs: number;
+  pda152kUs: number;
+  pda152kBitsetUs: number;
   subprocessUs: number;
   speedupVsSubprocess: number;
   cowBranches: number;
@@ -119,6 +124,9 @@ function extractEngineDashboard(
       nvmeRows.push({
         chunkKb: Number(n.chunk_kb ?? 0),
         pattern: String(n.pattern ?? ""),
+        coldPreadMs: Number(n.cold_pread_ms ?? 0),
+        coldHybridMs: Number(n.cold_hybrid_ms ?? 0),
+        coldHybridGbps: Number(n.cold_hybrid_gbps ?? 0),
         mmapMs: Number(n.mmap_ms ?? 0),
         mtlioMs: Number(n.mtlio_ms ?? 0),
         hybridMs: Number(n.hybrid_ms ?? n.mmap_ms ?? 0),
@@ -151,6 +159,8 @@ function extractEngineDashboard(
     b3 = {
       irPdaUs: Number(ir.ir_8op_dispatch_plus_pda_us ?? 0),
       pda4kUs: Number(ir.pda_mask_4096_vocab_us ?? 0),
+      pda152kUs: Number(ir.pda_mask_152000_vocab_us ?? 0),
+      pda152kBitsetUs: Number(ir.pda_bitset_152000_vocab_us ?? 0),
       subprocessUs: Number(ir.subprocess_json_roundtrip_us ?? 0),
       speedupVsSubprocess: Number(ir.inprocess_speedup_vs_subprocess ?? 0),
       cowBranches: Number(cow.parallel_branches ?? 8),
@@ -755,7 +765,7 @@ export function SettingsModal() {
                 {bench.nvmeRows.length > 0 && (
                   <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-4 space-y-2.5">
                     <div className="text-[12.5px] font-semibold">
-                      Block 2 · Hybrid Adaptive NVMe Reader (&lt;2 MB mmap · ≥2 MB Contiguous MTLIO)
+                      Block 2 · NVMe Cold SSD (F_NOCACHE) vs Warm OS Page Cache
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-[11.5px] border-collapse whitespace-nowrap tabular-nums">
@@ -763,10 +773,10 @@ export function SettingsModal() {
                           <tr className="border-b border-[var(--border-hairline)] text-[var(--text-muted)]">
                             <th className="py-1.5 pe-4 text-start whitespace-nowrap">Chunk</th>
                             <th className="py-1.5 pe-4 text-start whitespace-nowrap">Pattern</th>
-                            <th className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">mmap</th>
-                            <th className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">MTLIO</th>
-                            <th className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">Hybrid</th>
-                            <th className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">GB/s</th>
+                            <th className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">Cold SSD (ms)</th>
+                            <th className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">Cold GB/s</th>
+                            <th className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">Warm Cache (ms)</th>
+                            <th className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">Warm GB/s</th>
                             <th className="py-1.5 text-end whitespace-nowrap">Route</th>
                           </tr>
                         </thead>
@@ -775,9 +785,9 @@ export function SettingsModal() {
                             <tr key={`${n.chunkKb}-${n.pattern}-${i}`}>
                               <td className="py-1.5 pe-4 whitespace-nowrap tabular-nums">{n.chunkKb} KB</td>
                               <td className="py-1.5 pe-4 whitespace-nowrap">{n.pattern === "contiguous_superblock" ? "contiguous" : "scattered"}</td>
-                              <td className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">{n.mmapMs.toFixed(3)} ms</td>
-                              <td className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">{n.mtlioMs.toFixed(3)} ms</td>
-                              <td className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums font-semibold">{n.hybridMs.toFixed(3)} ms</td>
+                              <td className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">{n.coldHybridMs.toFixed(3)} ms</td>
+                              <td className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums font-semibold">{n.coldHybridGbps.toFixed(2)}</td>
+                              <td className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">{n.hybridMs.toFixed(3)} ms</td>
                               <td className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">{n.hybridGbps.toFixed(2)}</td>
                               <td className="py-1.5 text-end whitespace-nowrap">{n.route === "mtlio_double_buffer" ? "MTLIO 2x" : "mmap"}</td>
                             </tr>
@@ -834,9 +844,21 @@ export function SettingsModal() {
                           <tr>
                             <td className="py-1.5 pe-4 whitespace-nowrap">PDA Logit Mask (4K Vocab)</td>
                             <td className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">{bench.b3.pda4kUs.toFixed(2)} µs</td>
-                            <td className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">Scope + Symbol Table</td>
+                            <td className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">Bitset + NEON SIMD</td>
                             <td className="py-1.5 text-end whitespace-nowrap">PASS</td>
                           </tr>
+                          {bench.b3.pda152kUs > 0 && (
+                            <tr>
+                              <td className="py-1.5 pe-4 whitespace-nowrap">PDA Logit Mask (152K Vocab)</td>
+                              <td className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums font-semibold">
+                                {bench.b3.pda152kUs.toFixed(2)} µs ({(bench.b3.pda152kUs / 1000).toFixed(3)} ms)
+                              </td>
+                              <td className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">
+                                Qwen3/RHENIUM-1 · Bitset {bench.b3.pda152kBitsetUs.toFixed(2)} µs
+                              </td>
+                              <td className="py-1.5 text-end whitespace-nowrap">PASS</td>
+                            </tr>
+                          )}
                           <tr>
                             <td className="py-1.5 pe-4 whitespace-nowrap">CoW Paged KV-Tree ({bench.b3.cowBranches} Branches)</td>
                             <td className="py-1.5 pe-4 text-end whitespace-nowrap tabular-nums">{bench.b3.cowMb.toFixed(1)} MB</td>

@@ -2,11 +2,16 @@
   "version": "RHENIUM v1.0",
   "device": "Apple M3 Pro",
   "rhen_ir_and_pda": {
-    "ir_8op_dispatch_plus_pda_us": 8.4290,
-    "pda_mask_4096_vocab_us": 26.2572,
-    "pda_mask_32000_vocab_us": 216.5083,
-    "subprocess_json_roundtrip_us": 618.2900,
-    "inprocess_speedup_vs_subprocess": 73.3527
+    "ir_8op_dispatch_plus_pda_us": 9.1782,
+    "pda_bitset_4096_vocab_us": 0.0482,
+    "pda_mask_4096_vocab_us": 0.4561,
+    "pda_mask_32000_vocab_us": 3.4795,
+    "pda_bitset_152000_vocab_us": 1.8899,
+    "pda_mask_152000_vocab_us": 17.2083,
+    "pda_mask_152000_vocab_ms": 0.0172,
+    "subprocess_json_roundtrip_us": 682.6250,
+    "inprocess_speedup_vs_subprocess": 74.3745,
+    "pda_152k_speedup_vs_subprocess": 46.7278
   },
   "cow_kv_tree": {
     "parallel_branches": 8,
@@ -14,12 +19,12 @@
     "cow_physical_mb": 5.0000,
     "naive_full_copy_mb": 33.0000,
     "ram_savings_pct": 84.8485,
-    "o1_fork_latency_us": 1.4049,
+    "o1_fork_latency_us": 1.5714,
     "leak_free_verified": true
   },
   "symbolic_cegis_and_skill_vault": {
-    "egraph_equality_saturation_us": 67.1670,
-    "zero_expert_bypass_us": 0.0394,
+    "egraph_equality_saturation_us": 30.3340,
+    "zero_expert_bypass_us": 0.0412,
     "bypass_ssd_bytes_read": 0,
     "bypass_neural_tokens": 0
   },
@@ -27,7 +32,7 @@
     "tcb_loc": 711,
     "tcb_loc_ceiling": 1500,
     "zero_ai_dependencies": true,
-    "mean_verify_ms": 0.6000,
+    "mean_verify_ms": 0.6070,
     "cryptographic_integrity_valid": true,
     "mathematical_correctness_valid": true
   }
