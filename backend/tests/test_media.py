@@ -205,9 +205,10 @@ def test_models_start_endpoint_auth_and_behaviors(client, anon, monkeypatch):
     r1 = client.post("/api/models/start")
     assert r1.status_code == 200 and r1.json()["already_running"] is True and r1.json()["ollama_online"] is True
 
-    # Case 2: offline and binary not installed
+    # Case 2: offline and binary + app bundle not installed
     monkeypatch.setattr(models, "_probe_ollama", lambda: (False, []))
     monkeypatch.setattr(models, "_find_ollama_binary", lambda: None)
+    monkeypatch.setattr(models, "_find_ollama_app_bundle", lambda: None)
     r2 = client.post("/api/models/start")
     assert r2.status_code == 200 and r2.json()["ollama_binary_found"] is False and r2.json()["started"] is False
 
@@ -229,6 +230,17 @@ def test_models_start_endpoint_auth_and_behaviors(client, anon, monkeypatch):
     assert r3.status_code == 200
     assert launched == [["/opt/homebrew/bin/ollama", "serve"]]
     assert r3.json()["started"] is True and r3.json()["ollama_online"] is True
+
+    # Case 4: .app bundle fallback (`open -g -a /Applications/Ollama.app`) when CLI binary is absent
+    launched.clear()
+    app_states = iter([(False, []), (True, [{"id": "ollama:qwen2.5:7b", "name": "Qwen 2.5 · 7B", "status": "live"}]), (True, [{"id": "ollama:qwen2.5:7b", "name": "Qwen 2.5 · 7B", "status": "live"}])])
+    monkeypatch.setattr(models, "_probe_ollama", lambda: next(app_states))
+    monkeypatch.setattr(models, "_find_ollama_binary", lambda: None)
+    monkeypatch.setattr(models, "_find_ollama_app_bundle", lambda: Path("/Applications/Ollama.app"))
+    r4 = client.post("/api/models/start")
+    assert r4.status_code == 200
+    assert launched == [["/usr/bin/open", "-g", "-a", "/Applications/Ollama.app"]]
+    assert r4.json()["started"] is True and r4.json()["ollama_online"] is True
 
 
 def test_runtime_missing_is_reported(client, monkeypatch, tmp_path):

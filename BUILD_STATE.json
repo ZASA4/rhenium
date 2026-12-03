@@ -1,6 +1,7 @@
 {
   "identity": "RHENIUM v1.0",
-  "version_lock": "1.0.0",
+  "version": "v1.0",
+  "version_lock": "v1.0",
   "repository": "https://github.com/ZASA4/rhenium",
   "owner": {
     "name": "ZAID SALAH ABDULWAHHAB ALHASHIMI",
@@ -78,7 +79,18 @@
     "f3": "verified",
     "f3_5": "verified",
     "f4": "verified",
-    "f5": "verified"
+    "f5": "verified",
+    "g1": "verified"
+  },
+  "g1_verification": {
+    "ram_only_ui_matches": 0,
+    "private_chat_ui": "Private Chat / محادثة خاصة + lowered h-14 pt-2.5 header + calm active pill",
+    "macos_traffic_lights": "Dynamic standardWindowButton(.closeButton) window-frame coordinates (92px windowed / 0px fullscreen)",
+    "ollama_app_bundle_launch": "Expanded macOS PATH + /Applications/Ollama.app fallback + 4.0s poll",
+    "duration_popover_and_cmdk": "w-[310px] whitespace-nowrap Duration header + max-h-[420px] pb-3 Cmd+K list",
+    "pytest": "91 passed, 0 failed",
+    "web_studio_build": "npx tsc --noEmit && npm run build -> 0 errors",
+    "native_shell": "build/RHENIUM Studio.app -> 0 errors"
   },
   "f3_5_verification": {
     "build": "web_studio (npx tsc --noEmit && npm run build -> 0 errors)",
@@ -163,7 +175,7 @@
       "status": "pending"
     },
     "block_5": {
-      "title": "Sovereign Local Model Forge (RHENIUM-1 Core/Reason/Code/Edge/Router, .rhen-cart Unlearning, Edge Slicer, Real M3 Pro Benchmarks & Release v1.0.0)",
+      "title": "Sovereign Local Model Forge (RHENIUM-1 Core/Reason/Code/Edge/Router, .rhen-pack Vertical Stack & Unlearning, Edge Slicer, Real M3 Pro Benchmarks & Release v1.0)",
       "status": "pending"
     }
   }

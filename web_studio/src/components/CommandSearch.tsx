@@ -4,11 +4,11 @@ import {
   ArrowsClockwise,
   ChatCircleText,
   Cpu,
-  Detective,
   FolderSimple,
   GearSix,
   Images,
   LockKey,
+  LockSimple,
   MagnifyingGlass,
   Moon,
   Plus,
@@ -89,12 +89,12 @@ export function CommandSearch() {
         },
       },
       {
-        id: "nav:ram-chat",
+        id: "nav:private-chat",
         group: navGroup,
-        label: t(lang, "tempRamChat"),
+        label: t(lang, "privateChatCmd"),
         badge: t(lang, "incognitoShort"),
-        keywords: "temporary incognito ram memory private محادثة مؤقتة ذاكرة",
-        icon: <Detective size={15} />,
+        keywords: "private chat incognito ephemeral محادثة خاصة",
+        icon: <LockSimple size={15} />,
         run: () => {
           newChat(true);
           close();
@@ -401,7 +401,7 @@ export function CommandSearch() {
             </kbd>
           </div>
 
-          <div ref={listRef} className="max-h-[400px] overflow-y-auto p-2 space-y-2 text-[13px]">
+          <div ref={listRef} className="max-h-[420px] overflow-y-auto p-2 pb-3 space-y-2 text-[13px]">
             {groupedSections.length === 0 ? (
               <div className="py-8 text-center text-[13px] text-[var(--text-muted)]">
                 {t(lang, "noResults")}

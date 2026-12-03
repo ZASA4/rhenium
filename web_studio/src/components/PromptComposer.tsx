@@ -503,11 +503,11 @@ export function PromptComposer({ centered = false }: Props) {
                     side="top"
                     align="start"
                     sideOffset={8}
-                    className="z-50 w-72 rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-3 shadow-xl space-y-3 text-[12px]"
+                    className="z-50 w-[310px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-3 shadow-xl space-y-3 text-[12px]"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium text-[var(--text)]">{t(lang, "duration")}</span>
-                      <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                    <div className="flex items-center justify-between gap-2 whitespace-nowrap">
+                      <span className="font-medium text-[var(--text)] whitespace-nowrap">{t(lang, "duration")}</span>
+                      <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums whitespace-nowrap">
                         {videoDuration === 75 ? "1:15 (75s)" : `${videoDuration}s`} ·{" "}
                         {segmentCount > 1
                           ? `${segmentCount} ${t(lang, "chainedSegments")}`

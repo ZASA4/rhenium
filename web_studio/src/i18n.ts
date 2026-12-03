@@ -13,9 +13,9 @@ const en = {
   last7Days: "Last 7 Days",
   older: "Older",
   greeting: "How can I help today?",
-  incognito: "Temporary Chat",
-  incognitoShort: "RAM-Only",
-  incognitoHint: "Stored in memory only. Cleared completely when closed.",
+  incognito: "Private Chat",
+  incognitoShort: "Private",
+  incognitoHint: "Not saved to history. Cleared when closed.",
   modeChat: "Chat",
   modeVideo: "Video",
   modeImage: "Image",
@@ -190,7 +190,7 @@ const en = {
   cmdQuickActions: "Quick Toggles & Engine",
   toggleThemeCmd: "Toggle Light / Dark Mode",
   toggleLangCmd: "Switch Language (English / العربية)",
-  tempRamChat: "Temporary RAM-Only Chat",
+  privateChatCmd: "New Private Chat",
 };
 
 const ar: typeof en = {
@@ -206,9 +206,9 @@ const ar: typeof en = {
   last7Days: "آخر ٧ أيام",
   older: "أقدم",
   greeting: "كيف يمكنني مساعدتك اليوم؟",
-  incognito: "محادثة مؤقتة",
-  incognitoShort: "الذاكرة فقط",
-  incognitoHint: "تُحفظ في الذاكرة المؤقتة فقط وتُمسح بالكامل عند الإغلاق.",
+  incognito: "محادثة خاصة",
+  incognitoShort: "خاصة",
+  incognitoHint: "لا تُحفظ في السجل وتُمسح فور الإغلاق.",
   modeChat: "محادثة",
   modeVideo: "فيديو",
   modeImage: "صورة",
@@ -383,7 +383,7 @@ const ar: typeof en = {
   cmdQuickActions: "إجراءات سريعة والمحرك",
   toggleThemeCmd: "تبديل الوضع الفاتح / الداكن",
   toggleLangCmd: "تغيير اللغة (English / العربية)",
-  tempRamChat: "محادثة مؤقتة في الذاكرة فقط",
+  privateChatCmd: "محادثة خاصة جديدة",
 };
 
 export type I18nKey = keyof typeof en;

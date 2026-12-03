@@ -150,73 +150,141 @@ def list_all_models() -> dict[str, Any]:
     }
 
 
+_MACOS_STANDARD_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+
+def _expanded_env() -> dict[str, str]:
+    existing_path = os.environ.get("PATH", "")
+    parts = [p for p in existing_path.split(":") if p]
+    for std in _MACOS_STANDARD_PATH.split(":"):
+        if std not in parts:
+            parts.append(std)
+    return {
+        **os.environ,
+        "PATH": ":".join(parts),
+        "OLLAMA_HOST": "127.0.0.1:11434",
+    }
+
+
 def _find_ollama_binary() -> str | None:
-    found = shutil.which("ollama")
+    env_path = _expanded_env()["PATH"]
+    found = shutil.which("ollama", path=env_path)
     if found:
         return found
     for candidate in (
         "/opt/homebrew/bin/ollama",
         "/usr/local/bin/ollama",
         "/Applications/Ollama.app/Contents/Resources/ollama",
+        str(Path.home() / "Applications" / "Ollama.app" / "Contents" / "Resources" / "ollama"),
     ):
         if Path(candidate).is_file() and os.access(candidate, os.X_OK):
             return candidate
     return None
 
 
-def start_or_refresh_local_models(wait_seconds: float = 1.5) -> dict[str, Any]:
-    """Safely launch installed local `ollama serve` on loopback if offline, then rescan live models."""
+def _find_ollama_app_bundle() -> Path | None:
+    for candidate in (
+        Path("/Applications/Ollama.app"),
+        Path.home() / "Applications" / "Ollama.app",
+    ):
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def start_or_refresh_local_models(wait_seconds: float = 4.0) -> dict[str, Any]:
+    """Safely launch installed local Ollama inside CLI or macOS .app bundle, then poll live models up to 4s."""
     ollama_online, _ = _probe_ollama()
     binary = _find_ollama_binary()
+    app_bundle = _find_ollama_app_bundle()
     if ollama_online:
+        state = list_all_models()
+        count = state["ollama_count"] + state["mlx_count"]
         return {
-            **list_all_models(),
+            **state,
             "started": False,
             "already_running": True,
-            "ollama_binary_found": binary is not None,
-            "message": "Local model engine is online.",
+            "ollama_binary_found": bool(binary or app_bundle),
+            "message": (
+                f"Local model engine is online ({count} model{'s' if count != 1 else ''} ready)."
+                if count > 0
+                else "Ollama is online on 127.0.0.1:11434, but no models are pulled yet (run `ollama pull qwen2.5:7b`)."
+            ),
         }
-    if not binary:
+    if not binary and not app_bundle:
         return {
             **list_all_models(),
             "started": False,
             "already_running": False,
             "ollama_binary_found": False,
-            "message": "Ollama is not installed on this Mac yet.",
+            "message": "Ollama is not installed on this Mac yet (install via `brew install ollama` or Ollama.app).",
         }
 
+    env = _expanded_env()
     spawned = False
-    try:
-        env = {**os.environ, "OLLAMA_HOST": "127.0.0.1:11434"}
-        subprocess.Popen(
-            [binary, "serve"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            env=env,
-        )
-        spawned = True
-    except OSError:
-        spawned = False
+    if binary:
+        try:
+            subprocess.Popen(
+                [binary, "serve"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                env=env,
+            )
+            spawned = True
+        except OSError:
+            spawned = False
+
+    if not spawned and app_bundle is not None:
+        try:
+            subprocess.Popen(
+                ["/usr/bin/open", "-g", "-a", str(app_bundle)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                env=env,
+            )
+            spawned = True
+        except OSError:
+            spawned = False
 
     if spawned and wait_seconds > 0:
         deadline = time.monotonic() + min(wait_seconds, 4.0)
+        used_app_fallback = binary is None
         while time.monotonic() < deadline:
             online, _ = _probe_ollama()
             if online:
                 break
+            # If CLI daemon failed to bind within 1.4s and Ollama.app exists, trigger background app launch
+            if not used_app_fallback and app_bundle is not None and (deadline - time.monotonic()) < 2.6:
+                used_app_fallback = True
+                try:
+                    subprocess.Popen(
+                        ["/usr/bin/open", "-g", "-a", str(app_bundle)],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                        env=env,
+                    )
+                except OSError:
+                    pass
             time.sleep(0.2)
 
     state = list_all_models()
+    count = state["ollama_count"] + state["mlx_count"]
     return {
         **state,
         "started": bool(spawned and state["ollama_online"]),
         "already_running": False,
         "ollama_binary_found": True,
         "message": (
-            "Started local Ollama engine."
+            f"Started local Ollama engine ({count} model{'s' if count != 1 else ''} discovered)."
+            if state["ollama_online"] and count > 0
+            else "Started local Ollama engine on 127.0.0.1:11434 (pull a model via `ollama pull qwen2.5:7b`)."
             if state["ollama_online"]
-            else "Attempted to start Ollama; engine is still warming up or has no models pulled."
+            else "Attempted to launch Ollama; engine did not respond on 127.0.0.1:11434 within 4s."
         ),
     }

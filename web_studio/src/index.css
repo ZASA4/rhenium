@@ -141,11 +141,15 @@ pre,
 }
 
 .macos-sidebar-top-safe {
-  padding-top: 12px;
+  padding-top: 16px;
 }
 
 [data-native-shell="true"] .macos-sidebar-top-safe {
-  padding-top: 44px;
+  padding-top: 42px;
+}
+
+[data-native-shell="true"][data-macos-fullscreen="true"] .macos-sidebar-top-safe {
+  padding-top: 16px;
 }
 
 /* Minimal hair-thin scrollbars */

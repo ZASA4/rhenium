@@ -89,7 +89,7 @@ final class QuickAskPanel: NSPanel, NSTextFieldDelegate {
     }
 }
 
-final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class RheniumAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
     private var statusItem: NSStatusItem!
@@ -112,16 +112,17 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         let config = WKWebViewConfiguration()
         config.mediaTypesRequiringUserActionForPlayback = []
 
-        // Detect macOS system UI direction for pixel-perfect RTL/LTR traffic-light safe insets
+        // Initial fallback before window layout; refined immediately via standardWindowButton(.closeButton)
         let isRTL = NSApp.userInterfaceLayoutDirection == .rightToLeft
-        let tlLeft = isRTL ? "0px" : "80px"
-        let tlRight = isRTL ? "80px" : "0px"
+        let tlLeft = isRTL ? "0px" : "92px"
+        let tlRight = isRTL ? "92px" : "0px"
         let tokenJSON = Self.jsonEscape(sessionToken)
 
         let bootstrapJS = """
         window.__RHENIUM_NATIVE_SHELL__ = true;
         window.__RHENIUM_TOKEN__ = \(tokenJSON);
         document.documentElement.dataset.nativeShell = 'true';
+        document.documentElement.dataset.macosFullscreen = 'false';
         document.documentElement.style.setProperty('--macos-tl-left', '\(tlLeft)');
         document.documentElement.style.setProperty('--macos-tl-right', '\(tlRight)');
         """
@@ -145,6 +146,7 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
             backing: .buffered,
             defer: false
         )
+        window.delegate = self
         window.title = "RHENIUM v1.0"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -154,6 +156,7 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         window.contentView = webView
         window.center()
         window.makeKeyAndOrderFront(nil)
+        syncTrafficLightInsets()
 
         quickPanel = QuickAskPanel { [weak self] prompt in
             self?.dispatchQuickAsk(prompt)
@@ -164,6 +167,62 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKNavigationDel
         setupQuickAskHotkey()
         loadWithRetry(attempts: 12)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func computeTrafficLightInsets() -> (left: String, right: String, fullScreen: Bool) {
+        guard let window = self.window else {
+            let isRTL = NSApp.userInterfaceLayoutDirection == .rightToLeft
+            return (isRTL ? "0px" : "92px", isRTL ? "92px" : "0px", false)
+        }
+        if window.styleMask.contains(.fullScreen) {
+            return ("0px", "0px", true)
+        }
+        let winWidth = max(window.frame.width, 1.0)
+        if let closeBtn = window.standardWindowButton(.closeButton) {
+            let rectInWindow = closeBtn.convert(closeBtn.bounds, to: nil)
+            if rectInWindow.width > 0 && winWidth > 120 {
+                if rectInWindow.midX > winWidth * 0.5 {
+                    return ("0px", "92px", false)
+                } else {
+                    return ("92px", "0px", false)
+                }
+            }
+        }
+        let isRTL = window.windowTitlebarLayoutDirection == .rightToLeft
+            || NSApp.userInterfaceLayoutDirection == .rightToLeft
+        return (isRTL ? "0px" : "92px", isRTL ? "92px" : "0px", false)
+    }
+
+    private func syncTrafficLightInsets() {
+        guard webView != nil else { return }
+        let insets = computeTrafficLightInsets()
+        let fsFlag = insets.fullScreen ? "true" : "false"
+        let js = """
+        document.documentElement.dataset.macosFullscreen = '\(fsFlag)';
+        document.documentElement.style.setProperty('--macos-tl-left', '\(insets.left)');
+        document.documentElement.style.setProperty('--macos-tl-right', '\(insets.right)');
+        """
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        syncTrafficLightInsets()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        syncTrafficLightInsets()
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        syncTrafficLightInsets()
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        syncTrafficLightInsets()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        syncTrafficLightInsets()
     }
 
     private static func jsonEscape(_ value: String) -> String {

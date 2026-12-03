@@ -9,6 +9,7 @@ import {
   Code,
   Copy,
   GitBranch,
+  LockSimple,
   Pause,
   Quotes,
   WarningCircle,
@@ -70,6 +71,7 @@ export function ChatStream() {
   const {
     lang,
     messages,
+    incognitoMode,
     pauseAndSteer,
     setContextPanel,
     selectMessageVariant,
@@ -144,6 +146,12 @@ export function ChatStream() {
         className="mx-auto flex flex-col"
         style={{ maxWidth: "var(--reading-width)", gap: "var(--density-gap)" }}
       >
+        {incognitoMode && (
+          <div className="flex items-center justify-center gap-1.5 text-[12px] text-[var(--text-muted)] pb-1">
+            <LockSimple size={13} />
+            <span>{t(lang, "incognitoHint")}</span>
+          </div>
+        )}
         {messages.map((msg: ChatMessage) => {
           if (msg.role === "user") {
             return (

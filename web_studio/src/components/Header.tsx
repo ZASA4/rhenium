@@ -1,4 +1,4 @@
-import { Detective, SidebarSimple } from "@phosphor-icons/react";
+import { LockSimple, SidebarSimple } from "@phosphor-icons/react";
 import { t } from "../i18n";
 import { useStore } from "../store";
 
@@ -23,12 +23,17 @@ export function Header() {
         : activeConv?.title ?? ""
       : "";
 
+  // Sidebar covers physical left in LTR and physical right in RTL.
+  // Any exposed window edge in Header receives the physical macOS traffic-light safe inset.
+  const touchesPhysicalLeft = !sidebarOpen || lang === "ar";
+  const touchesPhysicalRight = !sidebarOpen || lang !== "ar";
+
   return (
     <header
-      className="h-12 shrink-0 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg)] select-none"
+      className="h-14 pt-2.5 pb-1.5 shrink-0 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg)] select-none"
       style={{
-        paddingLeft: sidebarOpen ? "1rem" : "calc(1rem + var(--macos-tl-left))",
-        paddingRight: sidebarOpen ? "1rem" : "calc(1rem + var(--macos-tl-right))",
+        paddingLeft: touchesPhysicalLeft ? "calc(1rem + var(--macos-tl-left))" : "1rem",
+        paddingRight: touchesPhysicalRight ? "calc(1rem + var(--macos-tl-right))" : "1rem",
       }}
     >
       <div className="flex items-center gap-2.5 min-w-0">
@@ -48,19 +53,19 @@ export function Header() {
         )}
       </div>
 
-      {/* Subtle Incognito (RAM-Only) toggle ONLY */}
+      {/* Private Chat toggle */}
       {activeNav === "chats" && (
         <button
           type="button"
           onClick={toggleIncognito}
           title={t(lang, "incognitoHint")}
-          className={`flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
+          className={`flex items-center gap-1.5 h-7 px-3 rounded-full text-[12px] font-medium transition-colors cursor-pointer ${
             incognitoMode
-              ? "bg-[var(--primary)] text-[var(--primary-fg)]"
+              ? "bg-[var(--secondary)] text-[var(--text)] border border-[var(--border-strong)]"
               : "text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)]"
           }`}
         >
-          <Detective size={14} weight={incognitoMode ? "fill" : "regular"} />
+          <LockSimple size={13.5} weight={incognitoMode ? "fill" : "regular"} />
           <span>{incognitoMode ? t(lang, "incognitoShort") : t(lang, "incognito")}</span>
         </button>
       )}
