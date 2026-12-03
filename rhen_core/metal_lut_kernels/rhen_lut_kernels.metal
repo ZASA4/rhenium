@@ -8,6 +8,8 @@ struct GemvParams {
     uint groups_per_row;
     float sparsity_tau;
     uint outlier_count;
+    uint fuse_outliers;
+    uint pad0;
 };
 
 struct OutlierGpu {
@@ -16,6 +18,18 @@ struct OutlierGpu {
     half value;
     ushort pad;
 };
+
+struct OutlierColVal {
+    uint col;
+    half value;
+    ushort pad;
+};
+
+inline uint extract_even4(uint x) {
+    uint t = x & 0x55u;
+    t = (t | (t >> 1u)) & 0x33u;
+    return (t | (t >> 2u)) & 0x0Fu;
+}
 
 // Map 2-bit MSB plane value hi2 in {0,1,2,3} to centered normalized level:
 // ((hi2 * 4 + 1.5) / 7.5) - 1.0  => {-0.8, -0.26666668, +0.26666668, +0.8}
@@ -315,5 +329,237 @@ kernel void naive_dequant_gemv(
         float total = 0.0f;
         for (uint s = 0; s < (tg_size >> 5); ++s) total += tg_partial[s];
         y[row] = total;
+    }
+}
+
+// =========================================================================
+// 7. LUT-GEMM v2: Multi-Row Tiled (8 Rows/TG), 4-Activation 16-Entry Shared LUT,
+//    Coalesced 128-bit uint4 Bit-Plane Loads, Bank-Conflict-Free [128][17] Stride,
+//    Dynamic Activation Sparsity Skipping, Fused CSR Top-1% FP16 Outliers,
+//    and Fixed-Order Sub-Warp Tree Reduction (100-Run Bit-Exact memcmp == 0).
+// =========================================================================
+kernel void fused_lut_bitplane_gemv_v2(
+    device const uint4* base_vec4              [[buffer(0)]],
+    device const float* scales                 [[buffer(1)]],
+    device const float* x                      [[buffer(2)]],
+    device float* y                            [[buffer(3)]],
+    constant GemvParams& p                     [[buffer(4)]],
+    device const uint* outlier_row_ptr         [[buffer(5)]],
+    device const OutlierColVal* outlier_csr    [[buffer(6)]],
+    uint tg_row_tile                           [[threadgroup_position_in_grid]],
+    uint tid                                   [[thread_position_in_threadgroup]]
+) {
+    // 64 threads per threadgroup = 8 tiled output rows x 8 threads per row
+    // K_TILE = 512 columns = 8 quantization groups (64 cols each) = 128 4-activation quads
+    constexpr uint kTileRows = 8u;
+    constexpr uint kThreadsPerRow = 8u;
+    constexpr uint kGroupsPerTile = 8u;
+    constexpr uint kQuadsPerTile = 128u; // 512 / 4
+
+    // Padded [128][17] stride: gcd(17, 32) == 1 -> zero 32-way Metal bank conflicts
+    threadgroup float lut4[kQuadsPerTile][17];
+    threadgroup uchar tg_group_active[kGroupsPerTile];
+
+    const uint local_row = tid >> 3u;       // 0..7
+    const uint lane_in_row = tid & 7u;      // 0..7
+    const uint out_row = tg_row_tile * kTileRows + local_row;
+    const uint row_vec4_stride = p.cols >> 6u; // 64 weights = 16 bytes = 1 uint4 per group
+
+    device const float4* x_vec4 = reinterpret_cast<device const float4*>(x);
+    const uint total_quads = p.cols >> 2u;
+
+    float acc = 0.0f;
+
+    for (uint g_tile = 0u; g_tile < p.groups_per_row; g_tile += kGroupsPerTile) {
+        // Each thread tid (0..63) owns 2 consecutive 4-activation quads (8 floats)
+        // Threads (g_local * 8 .. g_local * 8 + 7) cover the 64 activations of group (g_tile + g_local)
+        const uint q0 = (g_tile << 4u) + (tid << 1u);
+        float4 x0 = (q0 < total_quads) ? x_vec4[q0] : float4(0.0f);
+        float4 x1 = (q0 + 1u < total_quads) ? x_vec4[q0 + 1u] : float4(0.0f);
+
+        float local_max = max(
+            max(max(fabs(x0.x), fabs(x0.y)), max(fabs(x0.z), fabs(x0.w))),
+            max(max(fabs(x1.x), fabs(x1.y)), max(fabs(x1.z), fabs(x1.w)))
+        );
+        // Sub-warp width-8 max reduction across the 8 threads of this 64-activation group
+        local_max = max(local_max, simd_shuffle_xor(local_max, 4u));
+        local_max = max(local_max, simd_shuffle_xor(local_max, 2u));
+        local_max = max(local_max, simd_shuffle_xor(local_max, 1u));
+
+        const uint build_group = tid >> 3u; // 0..7 within tile
+        const bool active = ((g_tile + build_group) < p.groups_per_row) && (local_max >= p.sparsity_tau);
+        if ((tid & 7u) == 0u) {
+            tg_group_active[build_group] = active ? 1u : 0u;
+        }
+
+        // Precompute 4-activation 16-entry LUT ONCE in shared memory for all 8 output rows
+        if (active) {
+            const float kScale = 4.0f / 15.0f;
+            const uint lq0 = tid << 1u;
+            {
+                float4 s = x0 * kScale;
+                float p00 = -s.x - s.y, p01 = s.x - s.y, p10 = -s.x + s.y, p11 = s.x + s.y;
+                float q00 = -s.z - s.w, q01 = s.z - s.w, q10 = -s.z + s.w, q11 = s.z + s.w;
+                lut4[lq0][0]  = p00 + q00; lut4[lq0][1]  = p01 + q00; lut4[lq0][2]  = p10 + q00; lut4[lq0][3]  = p11 + q00;
+                lut4[lq0][4]  = p00 + q01; lut4[lq0][5]  = p01 + q01; lut4[lq0][6]  = p10 + q01; lut4[lq0][7]  = p11 + q01;
+                lut4[lq0][8]  = p00 + q10; lut4[lq0][9]  = p01 + q10; lut4[lq0][10] = p10 + q10; lut4[lq0][11] = p11 + q10;
+                lut4[lq0][12] = p00 + q11; lut4[lq0][13] = p01 + q11; lut4[lq0][14] = p10 + q11; lut4[lq0][15] = p11 + q11;
+            }
+            {
+                float4 s = x1 * kScale;
+                uint lq1 = lq0 + 1u;
+                float p00 = -s.x - s.y, p01 = s.x - s.y, p10 = -s.x + s.y, p11 = s.x + s.y;
+                float q00 = -s.z - s.w, q01 = s.z - s.w, q10 = -s.z + s.w, q11 = s.z + s.w;
+                lut4[lq1][0]  = p00 + q00; lut4[lq1][1]  = p01 + q00; lut4[lq1][2]  = p10 + q00; lut4[lq1][3]  = p11 + q00;
+                lut4[lq1][4]  = p00 + q01; lut4[lq1][5]  = p01 + q01; lut4[lq1][6]  = p10 + q01; lut4[lq1][7]  = p11 + q01;
+                lut4[lq1][8]  = p00 + q10; lut4[lq1][9]  = p01 + q10; lut4[lq1][10] = p10 + q10; lut4[lq1][11] = p11 + q10;
+                lut4[lq1][12] = p00 + q11; lut4[lq1][13] = p01 + q11; lut4[lq1][14] = p10 + q11; lut4[lq1][15] = p11 + q11;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // Coalesced 128-bit uint4 bit-plane load (1 uint4 = 16 bytes = 64 2-bit weights = 1 group)
+        const uint g = g_tile + lane_in_row;
+        if (out_row < p.rows && g < p.groups_per_row && tg_group_active[lane_in_row] != 0u) {
+            const uint4 packed16 = base_vec4[out_row * row_vec4_stride + g];
+            const uint qb = lane_in_row << 4u; // 16 quads for this group
+
+            auto eval_word = [&](uint word, uint q_off) -> float {
+                uint lo0 = extract_even4(word);
+                uint hi0 = extract_even4(word >> 1u);
+                uint lo1 = extract_even4(word >> 8u);
+                uint hi1 = extract_even4(word >> 9u);
+                uint lo2 = extract_even4(word >> 16u);
+                uint hi2 = extract_even4(word >> 17u);
+                uint lo3 = extract_even4(word >> 24u);
+                uint hi3 = extract_even4(word >> 25u);
+                float s0 = fma(2.0f, lut4[q_off + 0u][hi0], lut4[q_off + 0u][lo0]);
+                float s1 = fma(2.0f, lut4[q_off + 1u][hi1], lut4[q_off + 1u][lo1]);
+                float s2 = fma(2.0f, lut4[q_off + 2u][hi2], lut4[q_off + 2u][lo2]);
+                float s3 = fma(2.0f, lut4[q_off + 3u][hi3], lut4[q_off + 3u][lo3]);
+                return (s0 + s1) + (s2 + s3);
+            };
+
+            float gsum0 = eval_word(packed16.x, qb + 0u) + eval_word(packed16.y, qb + 4u);
+            float gsum1 = eval_word(packed16.z, qb + 8u) + eval_word(packed16.w, qb + 12u);
+            acc = fma(gsum0 + gsum1, scales[out_row * p.groups_per_row + g], acc);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (out_row < p.rows) {
+        // Optional fused CSR Top-1% FP16 outlier accumulation (zero atomics, deterministic order)
+        if (p.fuse_outliers != 0u) {
+            const uint start_idx = outlier_row_ptr[out_row];
+            const uint end_idx = outlier_row_ptr[out_row + 1u];
+            float out_acc = 0.0f;
+            for (uint idx = start_idx + lane_in_row; idx < end_idx; idx += kThreadsPerRow) {
+                OutlierColVal oe = outlier_csr[idx];
+                out_acc = fma(float(oe.value), x[oe.col], out_acc);
+            }
+            acc += out_acc;
+        }
+
+        // Fixed-order binary tree reduction across the 8 lanes of local_row inside one 32-lane SIMDgroup
+        acc += simd_shuffle_down(acc, 4u);
+        acc += simd_shuffle_down(acc, 2u);
+        acc += simd_shuffle_down(acc, 1u);
+        if (lane_in_row == 0u) {
+            y[out_row] = acc;
+        }
+    }
+}
+
+// =========================================================================
+// 8. Incremental P2, P3 Refinement v2 (Coalesced uint4 + Shared 4-Act LUT)
+// =========================================================================
+kernel void bitplane_refine_accum_v2(
+    device const uint4* refine_vec4            [[buffer(0)]],
+    device const float* scales                 [[buffer(1)]],
+    device const float* x                      [[buffer(2)]],
+    device float* y                            [[buffer(3)]],
+    constant GemvParams& p                     [[buffer(4)]],
+    uint tg_row_tile                           [[threadgroup_position_in_grid]],
+    uint tid                                   [[thread_position_in_threadgroup]]
+) {
+    constexpr uint kTileRows = 8u;
+    constexpr uint kGroupsPerTile = 8u;
+    constexpr uint kQuadsPerTile = 128u;
+
+    threadgroup float lut4[kQuadsPerTile][17];
+
+    const uint local_row = tid >> 3u;
+    const uint lane_in_row = tid & 7u;
+    const uint out_row = tg_row_tile * kTileRows + local_row;
+    const uint row_vec4_stride = p.cols >> 6u;
+    device const float4* x_vec4 = reinterpret_cast<device const float4*>(x);
+    const uint total_quads = p.cols >> 2u;
+
+    float delta = 0.0f;
+
+    for (uint g_tile = 0u; g_tile < p.groups_per_row; g_tile += kGroupsPerTile) {
+        const uint q0 = (g_tile << 4u) + (tid << 1u);
+        float4 x0 = (q0 < total_quads) ? x_vec4[q0] : float4(0.0f);
+        float4 x1 = (q0 + 1u < total_quads) ? x_vec4[q0 + 1u] : float4(0.0f);
+
+        // kRefineDeltas == 0.25 * kBaseLevels -> kScale = 1.0 / 15.0
+        const float kScale = 1.0f / 15.0f;
+        const uint lq0 = tid << 1u;
+        {
+            float4 s = x0 * kScale;
+            float p00 = -s.x - s.y, p01 = s.x - s.y, p10 = -s.x + s.y, p11 = s.x + s.y;
+            float q00 = -s.z - s.w, q01 = s.z - s.w, q10 = -s.z + s.w, q11 = s.z + s.w;
+            lut4[lq0][0]  = p00 + q00; lut4[lq0][1]  = p01 + q00; lut4[lq0][2]  = p10 + q00; lut4[lq0][3]  = p11 + q00;
+            lut4[lq0][4]  = p00 + q01; lut4[lq0][5]  = p01 + q01; lut4[lq0][6]  = p10 + q01; lut4[lq0][7]  = p11 + q01;
+            lut4[lq0][8]  = p00 + q10; lut4[lq0][9]  = p01 + q10; lut4[lq0][10] = p10 + q10; lut4[lq0][11] = p11 + q10;
+            lut4[lq0][12] = p00 + q11; lut4[lq0][13] = p01 + q11; lut4[lq0][14] = p10 + q11; lut4[lq0][15] = p11 + q11;
+        }
+        {
+            float4 s = x1 * kScale;
+            uint lq1 = lq0 + 1u;
+            float p00 = -s.x - s.y, p01 = s.x - s.y, p10 = -s.x + s.y, p11 = s.x + s.y;
+            float q00 = -s.z - s.w, q01 = s.z - s.w, q10 = -s.z + s.w, q11 = s.z + s.w;
+            lut4[lq1][0]  = p00 + q00; lut4[lq1][1]  = p01 + q00; lut4[lq1][2]  = p10 + q00; lut4[lq1][3]  = p11 + q00;
+            lut4[lq1][4]  = p00 + q01; lut4[lq1][5]  = p01 + q01; lut4[lq1][6]  = p10 + q01; lut4[lq1][7]  = p11 + q01;
+            lut4[lq1][8]  = p00 + q10; lut4[lq1][9]  = p01 + q10; lut4[lq1][10] = p10 + q10; lut4[lq1][11] = p11 + q10;
+            lut4[lq1][12] = p00 + q11; lut4[lq1][13] = p01 + q11; lut4[lq1][14] = p10 + q11; lut4[lq1][15] = p11 + q11;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        const uint g = g_tile + lane_in_row;
+        if (out_row < p.rows && g < p.groups_per_row) {
+            const uint4 packed16 = refine_vec4[out_row * row_vec4_stride + g];
+            const uint qb = lane_in_row << 4u;
+
+            auto eval_word = [&](uint word, uint q_off) -> float {
+                uint lo0 = extract_even4(word);
+                uint hi0 = extract_even4(word >> 1u);
+                uint lo1 = extract_even4(word >> 8u);
+                uint hi1 = extract_even4(word >> 9u);
+                uint lo2 = extract_even4(word >> 16u);
+                uint hi2 = extract_even4(word >> 17u);
+                uint lo3 = extract_even4(word >> 24u);
+                uint hi3 = extract_even4(word >> 25u);
+                float s0 = fma(2.0f, lut4[q_off + 0u][hi0], lut4[q_off + 0u][lo0]);
+                float s1 = fma(2.0f, lut4[q_off + 1u][hi1], lut4[q_off + 1u][lo1]);
+                float s2 = fma(2.0f, lut4[q_off + 2u][hi2], lut4[q_off + 2u][lo2]);
+                float s3 = fma(2.0f, lut4[q_off + 3u][hi3], lut4[q_off + 3u][lo3]);
+                return (s0 + s1) + (s2 + s3);
+            };
+
+            float gsum0 = eval_word(packed16.x, qb + 0u) + eval_word(packed16.y, qb + 4u);
+            float gsum1 = eval_word(packed16.z, qb + 8u) + eval_word(packed16.w, qb + 12u);
+            delta = fma(gsum0 + gsum1, scales[out_row * p.groups_per_row + g], delta);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (out_row < p.rows) {
+        delta += simd_shuffle_down(delta, 4u);
+        delta += simd_shuffle_down(delta, 2u);
+        delta += simd_shuffle_down(delta, 1u);
+        if (lane_in_row == 0u) {
+            y[out_row] += delta;
+        }
     }
 }
