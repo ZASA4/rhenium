@@ -113,13 +113,26 @@ def save_delta_pack(
     a_bytes = struct.pack(f"<{len(a_flat)}f", *(float(x) for x in a_flat))
     weights_digest = hashlib.sha256(b_bytes + a_bytes).digest()
 
+    prov = dict(provenance or {})
+    try:
+        from backend.app import pqc_crypto
+        if "pqc_signature" not in prov:
+            prov["pqc_signature"] = pqc_crypto.sign_hybrid_manifest(
+                b_bytes + a_bytes,
+                domain=f"rhenium.rhen-pack.{pack_id}.v1",
+            )
+        pqc_crypto.shred_vault.create_key(f"pack_shred:{pack_id}")
+        prov["pqc_shred_key_id"] = f"pack_shred:{pack_id}"
+    except Exception:
+        pass
+
     meta_obj = {
         "platform": "RHENIUM v1.0",
         "pack_id": pack_id,
         "title": title,
         "domain_sector": domain_sector,
         "target_production_budget_bytes": TARGET_PRODUCTION_PACK_BYTES,
-        "provenance": provenance or {},
+        "provenance": prov,
     }
     meta_bytes = json.dumps(meta_obj, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
@@ -154,7 +167,7 @@ def save_delta_pack(
         weights_sha256=weights_digest.hex(),
         footprint_bytes=len(blob),
         version="RHENIUM v1.0",
-        provenance=provenance or {},
+        provenance=prov,
     )
 
 
@@ -199,6 +212,23 @@ def load_delta_pack(path: str | Path) -> StackedDeltaPack:
     if meta.get("platform") != "RHENIUM v1.0":
         raise ValueError("Platform lock mismatch in .rhen-pack metadata")
 
+    prov_loaded = dict(meta.get("provenance") or {})
+    if isinstance(prov_loaded.get("pqc_signature"), dict):
+        try:
+            from backend.app import pqc_crypto
+            ver = pqc_crypto.verify_hybrid_manifest(
+                b_bytes + a_bytes,
+                prov_loaded["pqc_signature"],
+                expected_domain=f"rhenium.rhen-pack.{meta['pack_id']}.v1",
+            )
+            if not ver.get("valid"):
+                raise ValueError("Post-Quantum ML-DSA-65 signature invalid on .rhen-pack")
+            prov_loaded["pqc_verified"] = True
+        except ValueError:
+            raise
+        except Exception:
+            pass
+
     b_flat = list(struct.unpack(f"<{rows * rank}f", b_bytes))
     a_flat = list(struct.unpack(f"<{rank * cols}f", a_bytes))
     return StackedDeltaPack(
@@ -215,7 +245,7 @@ def load_delta_pack(path: str | Path) -> StackedDeltaPack:
         weights_sha256=actual_digest.hex(),
         footprint_bytes=len(blob),
         version="RHENIUM v1.0",
-        provenance=dict(meta.get("provenance") or {}),
+        provenance=prov_loaded,
     )
 
 

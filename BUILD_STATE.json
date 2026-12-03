@@ -71,6 +71,7 @@
   },
   "checkpoints": {
     "p0": "verified",
+    "p0_5": "verified",
     "c1": "verified",
     "c2": "verified",
     "c3": "verified",
@@ -107,6 +108,17 @@
     "video_runtime_compatibility": "mlx-video 0.1.0 & diffusers 0.43.0 dry-run verified compatible with Python 3.12 arm64",
     "ffmpeg": "/opt/homebrew/bin/ffmpeg (9.0.1)",
     "ollama": "/opt/homebrew/bin/ollama (0.40.18)"
+  },
+  "p0_5_verification": {
+    "backend": "rhen_pqc C++20/C-ABI (liboqs 0.16.0) + Apple Secure Enclave / CryptoKit helper + pyca cryptography",
+    "hybrid_kem": "X25519 + FIPS 203 ML-KEM-768/1024 + HKDF-SHA3-256 -> AES-256-GCM",
+    "hybrid_signatures": "Ed25519 + FIPS 204 ML-DSA-65 + FIPS 205 SLH-DSA-SHA2-128f",
+    "content_credentials": "C2PA-style ML-DSA-65 + SHA-256 + SHA3-256 local provenance receipts",
+    "crypto_shredding": "Per-session & per-pack PQ-wrapped sub-keys destroyed via memset_s + OQS_MEM_cleanse",
+    "rhen_verify_tcb": "803 LOC (< 1,500 LOC ceiling), links ONLY libc++.1.dylib & libSystem.B.dylib",
+    "ctest": "3/3 test suites passed",
+    "pytest": "100 passed, 0 failed",
+    "benchmark_file": "benchmarks/results/pqc_m3_pro.json"
   },
   "g3_verification": {
     "architecture": "RHENIUM-1 3D Vertical Stacked Evolutionary Architecture (.rhen Die-0 Trunk + .rhen-pack/.rhen-cart Stacked Low-Rank Dies)",

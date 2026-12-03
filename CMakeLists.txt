@@ -32,6 +32,42 @@ endif()
 find_path(Z3_INCLUDE_DIR NAMES z3.h PATHS /opt/homebrew/include /usr/local/include)
 find_library(Z3_LIBRARY NAMES z3 PATHS /opt/homebrew/lib /usr/local/lib)
 
+# Audited NIST Post-Quantum Cryptography (liboqs: FIPS 203 ML-KEM, FIPS 204 ML-DSA, FIPS 205 SLH-DSA)
+find_path(OQS_INCLUDE_DIR NAMES oqs/oqs.h
+    PATHS
+        "${CMAKE_CURRENT_SOURCE_DIR}/build/third_party/liboqs/include"
+        /opt/homebrew/opt/liboqs/include
+        /opt/homebrew/include
+        /usr/local/opt/liboqs/include
+        /usr/local/include
+)
+find_library(OQS_LIBRARY NAMES oqs
+    PATHS
+        "${CMAKE_CURRENT_SOURCE_DIR}/build/third_party/liboqs/lib"
+        /opt/homebrew/opt/liboqs/lib
+        /opt/homebrew/lib
+        /usr/local/opt/liboqs/lib
+        /usr/local/lib
+)
+if(NOT OQS_INCLUDE_DIR OR NOT OQS_LIBRARY)
+    message(FATAL_ERROR "liboqs not found! Required for RHENIUM v1.0 NIST PQC (ML-KEM-768, ML-DSA-65, SLH-DSA).")
+endif()
+get_filename_component(OQS_LIBRARY_DIR "${OQS_LIBRARY}" DIRECTORY)
+
+add_library(rhen_pqc SHARED
+    rhen_pqc/rhen_pqc.cpp
+)
+target_include_directories(rhen_pqc PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/rhen_pqc"
+    "${OQS_INCLUDE_DIR}"
+)
+target_compile_options(rhen_pqc PRIVATE -O3)
+target_link_libraries(rhen_pqc PUBLIC "${OQS_LIBRARY}")
+set_target_properties(rhen_pqc PROPERTIES
+    BUILD_RPATH "${OQS_LIBRARY_DIR}"
+    INSTALL_RPATH "${OQS_LIBRARY_DIR}"
+)
+
 # Authoritative C-ABI boundary header
 add_library(rhen_c_abi INTERFACE)
 target_include_directories(rhen_c_abi INTERFACE
@@ -133,6 +169,16 @@ target_compile_definitions(test_block3_and_verify PRIVATE
 )
 target_link_libraries(test_block3_and_verify PRIVATE rhen_core rhen_verifier_lib)
 add_test(NAME block3_vm_symbolic_and_verify_tests COMMAND test_block3_and_verify)
+
+# P0.5 NIST Post-Quantum Cryptography Test Suite (CTest) & Live M3 Pro Benchmark Runner
+add_executable(test_rhen_pqc rhen_pqc/tests/test_rhen_pqc.cpp)
+target_link_libraries(test_rhen_pqc PRIVATE rhen_pqc)
+set_target_properties(test_rhen_pqc PROPERTIES BUILD_RPATH "${OQS_LIBRARY_DIR}")
+add_test(NAME p0_5_rhen_pqc_nist_tests COMMAND test_rhen_pqc)
+
+add_executable(pqc_m3_pro_bench benchmarks/pqc_m3_pro_bench.cpp)
+target_link_libraries(pqc_m3_pro_bench PRIVATE rhen_pqc)
+set_target_properties(pqc_m3_pro_bench PROPERTIES BUILD_RPATH "${OQS_LIBRARY_DIR}")
 
 # Block 2 Live Apple Silicon M3 Pro Benchmark Runner
 add_executable(block2_rhen_core_bench benchmarks/block2_rhen_core_bench.cpp)

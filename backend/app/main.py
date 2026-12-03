@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import chat, crypto_store, db, incognito, models, paths, personalizer, projects, security, stack_service, system, video
+from . import chat, crypto_store, db, incognito, models, paths, personalizer, pqc_crypto, projects, security, stack_service, system, video
 
 
 @asynccontextmanager
@@ -181,7 +181,7 @@ def api_telemetry() -> dict[str, Any]:
     return system.telemetry()
 
 
-_PATHISH = re.compile(r"(/Users/|/private/|/var/|/opt/|backend/|web_studio|rhen_core/|rhenium\.db|_quarantine|\.\./)")
+_PATHISH = re.compile(r"(/Users/|/private/|/var/|/opt/|backend/|web_studio|rhen_core/|rhen_pqc/|rhen_code/|rhenium\.db|_quarantine|\.\./)")
 
 
 def _scrub(value: Any) -> Any:
@@ -207,9 +207,13 @@ def _load_results(name: str) -> dict[str, Any] | None:
 
 @app.get("/api/system/engine-metrics")
 def api_engine_metrics() -> dict[str, Any]:
-    b2, b3 = _load_results("block2_m3_pro.json"), _load_results("block3_m3_pro.json")
-    return {"block2": {"available": b2 is not None, "data": b2}, "block3": {"available": b3 is not None, "data": b3},
-            "note": "Raw, unfiltered results measured on this machine."}
+    b2, b3, pqc = _load_results("block2_m3_pro.json"), _load_results("block3_m3_pro.json"), _load_results("pqc_m3_pro.json")
+    return {
+        "block2": {"available": b2 is not None, "data": b2},
+        "block3": {"available": b3 is not None, "data": b3},
+        "pqc": {"available": pqc is not None, "data": pqc},
+        "note": "Raw, unfiltered results measured on this machine.",
+    }
 
 
 @app.get("/api/models")
@@ -276,12 +280,29 @@ def api_stack_evolve_dry_run(req: StackEvolveDryRunRequest) -> dict[str, Any]:
 
 @app.get("/api/privacy/status")
 def api_privacy_status() -> dict[str, Any]:
-    return {
+    return _scrub({
         "encryption": crypto_store.status(),
+        "pqc_shield": pqc_crypto.pqc_shield_summary(),
         "air_gap": {"bind": "127.0.0.1", "token_required": True, "external_requests": "only when you click a model download"},
         "incognito_active_sessions": incognito.count(),
         "csp": "default-src 'self'",
-    }
+    })
+
+
+@app.post("/api/privacy/pqc-selftest")
+def api_privacy_pqc_selftest() -> dict[str, Any]:
+    return _scrub(pqc_crypto.run_live_pqc_selftest())
+
+
+@app.post("/api/vault/lock")
+def api_vault_lock() -> dict[str, Any]:
+    incognito.wipe_all()
+    return crypto_store.lock_vault_memory()
+
+
+@app.post("/api/vault/unlock")
+def api_vault_unlock() -> dict[str, Any]:
+    return crypto_store.unlock_vault()
 
 
 _ERASERS = {
@@ -359,7 +380,7 @@ def api_privacy_verify(req: EraseRequest) -> dict[str, Any]:
     return {"status": "VERIFIED_DELETED" if db.has_erasure(kind, item_id) else "NOT_FOUND", "kind": kind}
 
 
-# ---- conversations (SQLite is encrypted; incognito lives in RAM only) -----
+# ---- conversations (SQLite is encrypted; Private Chat lives in ephemeral memory) -----
 
 @app.get("/api/conversations")
 def api_list_conversations() -> dict[str, Any]:
@@ -412,7 +433,14 @@ def api_list_skills() -> dict[str, Any]:
 
 @app.post("/api/skills")
 def api_upsert_skill(req: SkillUpsert) -> dict[str, Any]:
-    return db.upsert_skill(req.id, req.name, req.instruction, req.enabled)
+    row = db.upsert_skill(req.id, req.name, req.instruction, req.enabled)
+    canonical = json.dumps(
+        {"id": row["id"], "name": row["name"], "instruction": row["instruction"]},
+        sort_keys=True,
+        ensure_ascii=False,
+    ).encode("utf-8")
+    row["pqc_signature"] = pqc_crypto.sign_hybrid_manifest(canonical, domain="rhenium.skill-vault.chiplet.v1")
+    return row
 
 
 @app.delete("/api/skills/{sid}")
@@ -511,6 +539,25 @@ def api_personalize_undo() -> dict[str, Any]:
 @app.post("/api/personalize/reset")
 def api_personalize_reset() -> dict[str, Any]:
     return {**personalizer.factory_reset(), "view": personalizer.public_view()}
+
+
+@app.get("/api/personalize/export")
+def api_personalize_export(profile_name: str | None = None) -> dict[str, Any]:
+    try:
+        return personalizer.export_signed_profile(profile_name)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Profile not found.") from exc
+
+
+@app.post("/api/personalize/import")
+def api_personalize_import(bundle: dict[str, Any]) -> dict[str, Any]:
+    try:
+        res = personalizer.import_signed_profile(bundle)
+    except personalizer.SecurityRefusal as exc:
+        raise HTTPException(status_code=400, detail={"code": "security_refusal", "category": exc.category}) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**res, "view": personalizer.public_view()}
 
 
 # ---- Projects ------------------------------------------------------------

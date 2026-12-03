@@ -269,6 +269,36 @@ export function SettingsModal() {
   const [stackStatus, setStackStatus] = useState<StackStatusPayload | null>(null);
   const [stackBusy, setStackBusy] = useState(false);
   const [stackBanner, setStackBanner] = useState<string | null>(null);
+  const [pqcTestBusy, setPqcTestBusy] = useState(false);
+  const [pqcTestResult, setPqcTestResult] = useState<{
+    ok: boolean;
+    liboqs_version: string;
+    hybrid_kem_roundtrip_us: number;
+    hybrid_sig_and_slh_total_us: number;
+    tamper_1bit_rejected: boolean;
+    crypto_shredding_irreversible: boolean;
+    memset_s_verified: boolean;
+    total_selftest_ms: number;
+  } | null>(null);
+
+  const runLivePqcSelfTest = async () => {
+    setPqcTestBusy(true);
+    try {
+      const res = await apiJson<{
+        ok: boolean;
+        liboqs_version: string;
+        hybrid_kem_roundtrip_us: number;
+        hybrid_sig_and_slh_total_us: number;
+        tamper_1bit_rejected: boolean;
+        crypto_shredding_irreversible: boolean;
+        memset_s_verified: boolean;
+        total_selftest_ms: number;
+      }>("/api/privacy/pqc-selftest", { method: "POST" });
+      setPqcTestResult(res);
+    } finally {
+      setPqcTestBusy(false);
+    }
+  };
 
   const refreshStack = async () => {
     try {
@@ -787,6 +817,89 @@ export function SettingsModal() {
 
               {/* 4. Privacy & Security */}
               <Tabs.Content value="privacy" className="space-y-5 focus:outline-none">
+                {/* Post-Quantum Security Shield */}
+                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-4 space-y-3.5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold">
+                        <ShieldCheck size={16} weight="fill" />
+                        <span>{lang === "ar" ? "درع الأمن ما بعد الكمي (NIST PQC)" : "Post-Quantum Security Shield"}</span>
+                      </div>
+                      <div className="text-[11.5px] font-mono text-[var(--text-muted)]">
+                        FIPS 203 ML-KEM-768 · FIPS 204 ML-DSA-65 · FIPS 205 SLH-DSA · AES-256-GCM · Secure Enclave · Air-Gapped
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={pqcTestBusy}
+                      onClick={() => void runLivePqcSelfTest()}
+                      className="h-8 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] text-[12px] font-medium cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5 shrink-0"
+                    >
+                      <ShieldCheck size={13.5} />
+                      <span>
+                        {pqcTestBusy
+                          ? lang === "ar"
+                            ? "جارٍ الاختبار..."
+                            : "Running Self-Test…"
+                          : lang === "ar"
+                          ? "اختبار ذاتي حي (PQC)"
+                          : "Live PQC Self-Test"}
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11.5px] font-mono tabular-nums">
+                    <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] p-2.5 space-y-0.5">
+                      <div className="text-[10.5px] text-[var(--text-muted)]">Hybrid KEM (HNDL Vault)</div>
+                      <div className="font-semibold">X25519 + ML-KEM-768</div>
+                      <div className="text-[10.5px] text-[var(--text-muted)]">
+                        {(() => {
+                          const kem = ((privacyStatus?.pqc_shield?.m3_pro_benchmarks?.kem as Record<string, unknown> | undefined)?.["ML-KEM-768"] ?? null) as Record<string, unknown> | null;
+                          return kem
+                            ? `encaps ${Number(kem.encaps_us ?? 0).toFixed(1)} µs · decaps ${Number(kem.decaps_us ?? 0).toFixed(1)} µs`
+                            : "HKDF-SHA3-256 -> AES-256-GCM";
+                        })()}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] p-2.5 space-y-0.5">
+                      <div className="text-[10.5px] text-[var(--text-muted)]">Supply Chain &amp; C2PA Receipts</div>
+                      <div className="font-semibold">Ed25519 + ML-DSA-65</div>
+                      <div className="text-[10.5px] text-[var(--text-muted)]">
+                        {(() => {
+                          const sig = ((privacyStatus?.pqc_shield?.m3_pro_benchmarks?.signatures as Record<string, unknown> | undefined)?.["ML-DSA-65"] ?? null) as Record<string, unknown> | null;
+                          return sig
+                            ? `sign ${Number(sig.sign_us ?? 0).toFixed(1)} µs · verify ${Number(sig.verify_us ?? 0).toFixed(1)} µs`
+                            : "+ SLH-DSA-SHA2-128f Backup";
+                        })()}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] p-2.5 space-y-0.5">
+                      <div className="text-[10.5px] text-[var(--text-muted)]">Hardware Root &amp; Shredding</div>
+                      <div className="font-semibold">
+                        {privacyStatus?.pqc_shield?.secure_enclave?.secure_enclave_available
+                          ? "Secure Enclave + Touch ID"
+                          : "Keychain + memset_s"}
+                      </div>
+                      <div className="text-[10.5px] text-[var(--text-muted)]">
+                        liboqs {privacyStatus?.pqc_shield?.liboqs_version ?? "0.16.0"} · memset_s
+                      </div>
+                    </div>
+                  </div>
+
+                  {pqcTestResult && (
+                    <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--secondary)] px-3 py-2 text-[11.5px] font-mono tabular-nums flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold">
+                        {pqcTestResult.ok ? "PASS · NIST PQC + Crypto-Shredding Verified" : "FAIL · Check PQC Engine"}
+                      </span>
+                      <span className="text-[var(--text-muted)]">
+                        KEM {pqcTestResult.hybrid_kem_roundtrip_us.toFixed(1)} µs · 1-bit tamper rejected:{" "}
+                        {String(pqcTestResult.tamper_1bit_rejected)} · memset_s:{" "}
+                        {String(pqcTestResult.memset_s_verified)} · {pqcTestResult.total_selftest_ms.toFixed(1)} ms
+                      </span>
+                    </div>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3.5 space-y-1">
                     <div className="text-[11.5px] text-[var(--text-muted)]">{t(lang, "encryptionAtRest")}</div>
@@ -794,7 +907,7 @@ export function SettingsModal() {
                       {privacyStatus?.encryption.cipher ?? "AES-256-GCM"}
                     </div>
                     <div className="text-[12px] text-[var(--text-muted)]">
-                      {privacyStatus?.encryption.key_bits ?? 256}-bit · {privacyStatus?.encryption.key_store ?? "Keychain"}
+                      {privacyStatus?.encryption.key_bits ?? 256}-bit · {privacyStatus?.encryption.key_store ?? "Keychain"} · ML-KEM-768
                     </div>
                   </div>
                   <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3.5 space-y-1">

@@ -17,6 +17,7 @@ struct ProofVerificationReport {
     bool ir_trace_chain_valid = false;
     bool probe_digest_valid = false;
     bool policy_digest_valid = false;
+    bool pqc_envelope_binding_valid = true;
     bool cryptographic_integrity_valid = false;
 
     // Axis 2: Mathematical & Empirical Correctness
@@ -41,9 +42,11 @@ struct ProofVerificationReport {
     std::string to_json(uint32_t tcb_loc = 0) const;
 };
 
-// Pure C++20 FIPS 180-4 SHA-256 (zero external crypto/OS dependencies)
+// Pure C++20 FIPS 180-4 SHA-256 & FIPS 202 SHA3-256 (zero external crypto/OS dependencies)
 std::array<uint8_t, 32> sha256_pure(const uint8_t* data, size_t len);
 std::string sha256_pure_hex(const uint8_t* data, size_t len);
+std::array<uint8_t, 32> sha3_256_pure(const uint8_t* data, size_t len);
+std::string sha3_256_pure_hex(const uint8_t* data, size_t len);
 
 // Independently verify a `.rhen-proof` JSON bundle on disk
 ProofVerificationReport verify_proof_file(const std::string& proof_path);

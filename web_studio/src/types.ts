@@ -254,8 +254,20 @@ export interface MemoryItem {
 export interface PrivacyStatus {
   encryption: {
     cipher: string;
+    pqc_key_wrap?: string;
     key_bits: number;
     key_store: string;
+    vault_locked?: boolean;
+  };
+  pqc_shield?: {
+    enabled: boolean;
+    standards: string[];
+    hybrid_kem_suite: string;
+    hybrid_sig_suite: string;
+    liboqs_version: string;
+    zeroization: string;
+    secure_enclave?: Record<string, unknown>;
+    m3_pro_benchmarks?: Record<string, unknown> | null;
   };
   air_gap: {
     bind: string;

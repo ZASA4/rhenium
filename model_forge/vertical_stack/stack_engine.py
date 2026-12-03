@@ -273,6 +273,17 @@ class VerticalModelStack:
         file_gone = not fp.exists()
         del self._packs[pack_id]
 
+        pqc_shredded = False
+        try:
+            from backend.app import pqc_crypto
+            shred_key_id = str((pack.provenance or {}).get("pqc_shred_key_id") or f"pack_shred:{pack_id}")
+            if not pqc_crypto.shred_vault.has_live_key(shred_key_id) and not pqc_crypto.shred_vault.is_shredded(shred_key_id):
+                pqc_crypto.shred_vault.create_key(shred_key_id)
+            shred_res = pqc_crypto.shred_vault.shred_key(shred_key_id)
+            pqc_shredded = bool(shred_res.get("shredded"))
+        except Exception:
+            pqc_shredded = False
+
         # Re-verify Die-0 immutable .rhen trunk + standalone rhen-verify proof bundle
         trunk_ver = verify_rhen_trunk(self.trunk_path)
         proof_file = self.packs_dir / f"_unlearn_{pack_id}.rhen-proof"
@@ -324,6 +335,7 @@ class VerticalModelStack:
             "trunk_memcmp_zero": trunk_memcmp_zero,
             "weights_memcmp_zero": weights_memcmp_zero,
             "max_abs_drift": max_abs_drift,
+            "pqc_crypto_shredded": pqc_shredded,
             "rhen_verify_exit_code": proof_ver.get("exit_code", -1),
             "rhen_verify_mode": proof_ver.get("verifier_mode", ""),
         }

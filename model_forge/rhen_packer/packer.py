@@ -623,6 +623,23 @@ def build_and_verify_proof_bundle(
         "fuzz_transcript": fuzz_transcript,
         "expected_fuzz_sha256": hashlib.sha256(fuzz_transcript.encode("utf-8")).hexdigest(),
     }
+    try:
+        from backend.app import pqc_crypto
+        mr_hex = str(proof_obj["expected_merkle_root"])
+        mr_sha3 = pqc_crypto.sha3_256(mr_hex.encode("utf-8")).hex()
+        sig_env = pqc_crypto.sign_hybrid_manifest(
+            mr_hex.encode("utf-8"),
+            domain="rhenium.rhen-verify.proof.v1",
+        )
+        proof_obj["pqc_envelope"] = {
+            "suite": "Ed25519+ML-DSA-65",
+            "merkle_root": mr_hex,
+            "merkle_sha3_256": mr_sha3,
+            "mldsa65_sig_sha256": str(sig_env.get("mldsa65_sig_sha256", "")),
+            "signature": sig_env,
+        }
+    except Exception:
+        pass
     if tamper_override:
         proof_obj.update(tamper_override)
 

@@ -205,8 +205,13 @@ private:
             if (s_[pos_] == '-') ++pos_;
             if (pos_ >= s_.size() || !std::isdigit(static_cast<unsigned char>(s_[pos_]))) return false;
             while (pos_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[pos_]))) ++pos_;
+            size_t int_end = pos_;
+            if (pos_ < s_.size() && s_[pos_] == '.') {
+                ++pos_;
+                while (pos_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[pos_]))) ++pos_;
+            }
             v.kind = JVal::INT;
-            v.i = std::strtoll(s_.substr(start, pos_ - start).c_str(), nullptr, 10);
+            v.i = std::strtoll(s_.substr(start, int_end - start).c_str(), nullptr, 10);
             return true;
         }
         return false;
@@ -468,6 +473,73 @@ std::string sha256_pure_hex(const uint8_t* data, size_t len) {
     return to_hex32(sha256_pure(data, len));
 }
 
+std::array<uint8_t, 32> sha3_256_pure(const uint8_t* data, size_t len) {
+    static constexpr uint64_t rc[24] = {
+        0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808aULL, 0x8000000080008000ULL,
+        0x000000000000808bULL, 0x0000000080000001ULL, 0x8000000080008081ULL, 0x8000000000008009ULL,
+        0x000000000000008aULL, 0x0000000000000088ULL, 0x0000000080008009ULL, 0x000000008000000aULL,
+        0x000000008000808bULL, 0x800000000000008bULL, 0x8000000000008089ULL, 0x8000000000008003ULL,
+        0x8000000000008002ULL, 0x8000000000000080ULL, 0x000000000000800aULL, 0x800000008000000aULL,
+        0x8000000080008081ULL, 0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL
+    };
+    static constexpr int rot[24] = {1,3,6,10,15,21,28,36,45,55,2,14,27,41,56,8,25,43,62,18,39,61,20,44};
+    static constexpr int pil[24] = {10,7,11,17,18,3,5,16,8,21,24,4,15,23,19,13,12,2,20,14,22,9,6,1};
+    auto rol64 = [](uint64_t x, int s) { return (x << s) | (x >> (64 - s)); };
+    auto keccak_f = [&](uint64_t st[25]) {
+        uint64_t bc[5];
+        for (int r = 0; r < 24; ++r) {
+            for (int i = 0; i < 5; ++i) bc[i] = st[i] ^ st[i + 5] ^ st[i + 10] ^ st[i + 15] ^ st[i + 20];
+            for (int i = 0; i < 5; ++i) {
+                uint64_t t = bc[(i + 4) % 5] ^ rol64(bc[(i + 1) % 5], 1);
+                for (int j = 0; j < 25; j += 5) st[j + i] ^= t;
+            }
+            uint64_t t = st[1];
+            for (int i = 0; i < 24; ++i) {
+                int j = pil[i];
+                bc[0] = st[j];
+                st[j] = rol64(t, rot[i]);
+                t = bc[0];
+            }
+            for (int j = 0; j < 25; j += 5) {
+                for (int i = 0; i < 5; ++i) bc[i] = st[j + i];
+                for (int i = 0; i < 5; ++i) st[j + i] ^= (~bc[(i + 1) % 5]) & bc[(i + 2) % 5];
+            }
+            st[0] ^= rc[r];
+        }
+    };
+    uint64_t st[25]{};
+    uint8_t blk[136]{};
+    size_t off = 0;
+    while (len - off >= 136) {
+        for (int i = 0; i < 17; ++i) {
+            uint64_t lane = 0;
+            for (int b = 0; b < 8; ++b) lane |= uint64_t(data[off + i * 8 + b]) << (b * 8);
+            st[i] ^= lane;
+        }
+        keccak_f(st);
+        off += 136;
+    }
+    const size_t rem = len - off;
+    if (rem > 0 && data) std::memcpy(blk, data + off, rem);
+    blk[rem] ^= 0x06u;
+    blk[135] ^= 0x80u;
+    for (int i = 0; i < 17; ++i) {
+        uint64_t lane = 0;
+        for (int b = 0; b < 8; ++b) lane |= uint64_t(blk[i * 8 + b]) << (b * 8);
+        st[i] ^= lane;
+    }
+    keccak_f(st);
+    std::array<uint8_t, 32> out{};
+    for (int i = 0; i < 4; ++i) {
+        for (int b = 0; b < 8; ++b) out[i * 8 + b] = static_cast<uint8_t>((st[i] >> (b * 8)) & 0xFFu);
+    }
+    return out;
+}
+
+std::string sha3_256_pure_hex(const uint8_t* data, size_t len) {
+    return to_hex32(sha3_256_pure(data, len));
+}
+
 ProofVerificationReport verify_proof_json(const std::string& json_text) {
     ProofVerificationReport rep{};
     auto t0 = std::chrono::steady_clock::now();
@@ -511,8 +583,24 @@ ProofVerificationReport verify_proof_json(const std::string& json_text) {
     rep.policy_digest_valid = !pol_p.empty() &&
         (sha256_pure_hex(reinterpret_cast<const uint8_t*>(pol_p.data()), pol_p.size()) == root.str_or("expected_policy_sha256"));
 
+    // Optional NIST PQC envelope SHA3-256 binding check (interoperating cleanly with rhen_pqc ML-DSA-65 envelopes)
+    const JVal* pqc_env = root.get("pqc_envelope");
+    if (pqc_env && pqc_env->kind == JVal::OBJ) {
+        const std::string bound_merkle = pqc_env->str_or("merkle_root");
+        const std::string bound_sha3 = pqc_env->str_or("merkle_sha3_256");
+        const std::string computed_sha3 = sha3_256_pure_hex(
+            reinterpret_cast<const uint8_t*>(rep.computed_merkle_root_hex.data()),
+            rep.computed_merkle_root_hex.size()
+        );
+        rep.pqc_envelope_binding_valid =
+            (bound_merkle == rep.computed_merkle_root_hex) &&
+            (bound_sha3 == computed_sha3) &&
+            !pqc_env->str_or("mldsa65_sig_sha256").empty();
+    }
+
     rep.cryptographic_integrity_valid =
-        rep.merkle_root_valid && rep.ir_trace_chain_valid && rep.probe_digest_valid && rep.policy_digest_valid;
+        rep.merkle_root_valid && rep.ir_trace_chain_valid && rep.probe_digest_valid &&
+        rep.policy_digest_valid && rep.pqc_envelope_binding_valid;
 
     // --- Axis 2: Mathematical & Empirical Correctness ---
     const std::string eg_start = root.str_or("egraph_start");
@@ -566,7 +654,8 @@ ProofVerificationReport verify_proof_json(const std::string& json_text) {
         if (!rep.merkle_root_valid) rep.failure_reason = "merkle_root_tamper_detected";
         else if (!rep.ir_trace_chain_valid) rep.failure_reason = "ir_trace_hash_chain_mismatch";
         else if (!rep.probe_digest_valid) rep.failure_reason = "probe_digest_mismatch";
-        else rep.failure_reason = "policy_log_digest_mismatch";
+        else if (!rep.policy_digest_valid) rep.failure_reason = "policy_log_digest_mismatch";
+        else rep.failure_reason = "pqc_envelope_binding_mismatch";
     } else if (!rep.mathematical_correctness_valid) {
         if (!rep.egraph_proof_valid) rep.failure_reason = "egraph_rewrite_step_forged_or_invalid";
         else if (!rep.unsat_certificate_valid) rep.failure_reason = "unsat_resolution_certificate_invalid";

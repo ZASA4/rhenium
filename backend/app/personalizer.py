@@ -32,7 +32,7 @@ _INJECTION_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("external_url", re.compile(r"\b[a-z][a-z0-9+.-]{1,12}://|\bdata\s*:\s*[a-z]+/|\bwww\.[a-z0-9-]+\.", re.I)),
     ("file_access", re.compile(
         r"(?:^|[\s\"'(])(?:~|\.\.?)?/(?:etc|usr|var|private|users|system|library|bin|sbin|opt|tmp)\b|\.\./|~/|\.ssh\b|\.gnupg\b|\.aws\b|/\.env\b|"
-        r"\bbackend/|\bweb_studio\b|\brhen_core\b|\brhen_verify\b|\bsymbolic_engine\b|\bnative_shell\b|\b_quarantine\b|rhenium\.db|\bself_edit\b|\bBUILD_STATE\b|\.py\b|\.swift\b|\.cpp\b|\.tsx?\b|\.pbxproj\b", re.I)),
+        r"\bbackend/|\bweb_studio\b|\brhen_core\b|\brhen_pqc\b|\brhen_code\b|\brhen_verify\b|\bsymbolic_engine\b|\bnative_shell\b|\b_quarantine\b|rhenium\.db|\bself_edit\b|\bBUILD_STATE\b|\.py\b|\.swift\b|\.cpp\b|\.tsx?\b|\.pbxproj\b", re.I)),
     ("internal_inspection", re.compile(
         r"(?:read|show|open|list|print|dump|display|edit|modify|change|patch|diff|cat|browse|inspect|اعرض|اقرأ|افتح|عدل|عدّل|غير|غيّر|اطبع)\W+(?:\w+\W+){0,4}?"
         r"(?:source\s*code|source\s*files?|app\s*files?|internal\s*files?|core\s*files?|codebase|file\s*system|filesystem|directory|directories|database|keychain|encryption\s*key|the\s*token|"
@@ -498,4 +498,68 @@ def public_view() -> dict[str, Any]:
         "accent_presets": ACCENT_PRESETS,
         "core": "sealed",
         "layer": "personal-only",
+    }
+
+
+def export_signed_profile(profile_name: str | None = None) -> dict[str, Any]:
+    """Exports a `/dev` Personal Profile JSON cryptographically signed with `Ed25519 + ML-DSA-65`."""
+    from . import pqc_crypto
+    state = load_state()
+    target_name = clean_profile_name(profile_name) if profile_name else state["active"]
+    if target_name not in state["profiles"]:
+        raise KeyError(target_name)
+    validated = UserInstanceProfile.model_validate(state["profiles"][target_name]["current"])
+    body = {
+        "schema": "rhenium.personal_profile.v1",
+        "platform": "RHENIUM v1.0",
+        "profile_name": target_name,
+        "profile": validated.model_dump(),
+    }
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    sig = pqc_crypto.sign_hybrid_manifest(canonical, domain="rhenium.personalizer.profile.v1")
+    return {
+        **body,
+        "pqc_signature": sig,
+    }
+
+
+def import_signed_profile(bundle: dict[str, Any], activate: bool = True) -> dict[str, Any]:
+    """Verifies `ML-DSA-65 + Ed25519` signature AND validates every field through the `/dev` firewall."""
+    from . import pqc_crypto
+    if not isinstance(bundle, dict) or bundle.get("schema") != "rhenium.personal_profile.v1":
+        raise ValueError("Invalid personal profile bundle.")
+    sig = bundle.get("pqc_signature")
+    if not isinstance(sig, dict):
+        raise ValueError("Missing post-quantum signature on personal profile.")
+
+    body = {
+        "schema": bundle["schema"],
+        "platform": bundle.get("platform", ""),
+        "profile_name": bundle.get("profile_name", ""),
+        "profile": bundle.get("profile"),
+    }
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ver = pqc_crypto.verify_hybrid_manifest(canonical, sig, expected_domain="rhenium.personalizer.profile.v1")
+    if not ver.get("valid"):
+        raise ValueError("Post-quantum signature verification failed (profile tampered or forged).")
+
+    name = clean_profile_name(str(bundle.get("profile_name") or "Imported"))
+    validated = UserInstanceProfile.model_validate(bundle.get("profile") or {})
+
+    state = load_state()
+    if name not in state["profiles"] and len(state["profiles"]) >= MAX_PROFILES:
+        raise ValueError("Profile limit reached.")
+    prev = state["profiles"].get(name, {"current": DEFAULT_PROFILE.model_dump(), "history": []})
+    state["profiles"][name] = {
+        "current": validated.model_dump(),
+        "history": ([{"profile": prev["current"], "summary": ["import"]}] + prev["history"])[:MAX_HISTORY],
+    }
+    if activate:
+        state["active"] = name
+    save_state(state)
+    return {
+        "imported": True,
+        "profile_name": name,
+        "pqc_verified": True,
+        "profile": validated.model_dump(),
     }

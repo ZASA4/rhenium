@@ -14,8 +14,22 @@ mkdir -p "${MACOS_DIR}"
 swiftc -O \
   -framework AppKit \
   -framework WebKit \
+  -framework LocalAuthentication \
+  -framework Security \
+  -framework CryptoKit \
   "${SCRIPT_DIR}/RheniumStudioShell.swift" \
   -o "${BIN_PATH}"
+
+if [[ -f "${SCRIPT_DIR}/RheniumSecureEnclave.swift" ]]; then
+  swiftc -O \
+    -framework Foundation \
+    -framework LocalAuthentication \
+    -framework Security \
+    -framework CryptoKit \
+    "${SCRIPT_DIR}/RheniumSecureEnclave.swift" \
+    -o "${WORKSPACE_ROOT}/build/rhen-enclave-helper"
+  cp -f "${WORKSPACE_ROOT}/build/rhen-enclave-helper" "${MACOS_DIR}/rhen-enclave-helper"
+fi
 
 cat > "${PLIST_PATH}" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
