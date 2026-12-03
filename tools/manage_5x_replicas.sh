@@ -23,6 +23,7 @@ EXCLUDED_NAMES=(
   "build"
   "DerivedData"
   ".swiftpm"
+  ".pytest_cache"
   "_LOCAL_5X_REPLICAS"
   "_quarantine"
   "models_weights"
@@ -73,6 +74,9 @@ clone_workspace_apfs_cow() {
     fi
   done
   unsetopt DOT_GLOB
+  # Strip runtime mutable state & heavy local caches so replicas stay pure source/assets (0 drift vs Golden Master)
+  rm -rf "${dest}/backend/data" "${dest}/backend/.venv" "${dest}/web_studio/node_modules"
+  find "${dest}" -name "__pycache__" -o -name ".DS_Store" -exec rm -rf {} + 2>/dev/null || true
   compute_manifest_for_dir "${dest}"
 }
 

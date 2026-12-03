@@ -76,8 +76,38 @@
     "f1": "verified",
     "f2": "verified",
     "f3": "verified",
-    "f4": "pending",
-    "f5": "pending"
+    "f3_5": "verified",
+    "f4": "verified",
+    "f5": "verified"
+  },
+  "f3_5_verification": {
+    "build": "web_studio (npx tsc --noEmit && npm run build -> 0 errors)",
+    "backend_tests": "backend/tests (91 passed, 0 failed)",
+    "video_chained_durations": "Presets 4s, 8s, 15s, 30s, 59s (8 chained segments), 1:15 / 75s (10 chained segments) + custom 2s-75s slider + ffmpeg concat/xfade stitch",
+    "scene_beats_director": "Collapsible timed sequential Scene Beats (>=15s) with per-beat notes & Radix camera menus",
+    "smart_export_presets": "Shorts/Reels (9:16 59s 1080x1920), YouTube (16:9 1080p), Square (1:1 1080x1080) + FPS + exact file size",
+    "composer_polish": "Video Model Picker (LTX-Video 2B / Wan2.1-T2V-1.3B), Radix DropdownMenu/Popover controls, #BBF246 Laser Green active Video submit, zero Start/End Frame controls",
+    "micro_ui_polish": "Settings 210px non-truncating sidebar, single empty states in Projects & Library, crisp /dev EN/AR placeholder, 1-click POST /api/models/start",
+    "command_palette": "Raycast-grade Cmd+K supporting chats, /dev profiles, /slash commands, all views & Settings tabs, and quick toggles"
+  },
+  "f4_verification": {
+    "ctest": "2/2 test suites passed (block2_rhen_core_tests + block3_vm_symbolic_and_verify_tests)",
+    "lut_gemm_v2_4096x1536": "v1 1.67250 ms -> v2 0.03160 ms (52.93x vs v1, 4.52x vs FP16 Dense 0.14272 ms, 100-run memcmp==0)",
+    "lut_gemm_v2_4096x4096": "v1 4.35635 ms -> v2 0.07530 ms (57.85x vs v1, 4.32x vs FP16 Dense 0.32539 ms, 4-bit cosine 0.99737, 100-run memcmp==0)",
+    "hybrid_adaptive_nvme": "<2 MB or scattered -> mmap_zero_syscall (up to 27.59 GB/s); >=2 MB contiguous -> mtlio_double_buffer (up to 25.32 GB/s)",
+    "rhen_ir_and_pda": "8.4290 us in-process 8-op IR+PDA vs 618.2900 us subprocess JSON (73.35x speedup); 4K vocab PDA mask 26.2572 us",
+    "cow_kv_tree": "8 parallel branches: 5.00 MB physical vs 33.00 MB naive (84.85% RAM saved, 1.4049 us O(1) fork, 0 leaked pages)",
+    "skill_vault_bypass": "0.0394 us Zero-Expert Bypass (0 SSD bytes read, 0 neural tokens), fuzz gate + counterexample auto-invalidation",
+    "rhen_verify_tcb": "711 LOC (< 1,500 LOC ceiling), links ONLY libc++.1.dylib & libSystem.B.dylib, 0.6000 ms verify latency, rejects 1-bit weight flip, forged E-Graph step, and forged UNSAT certificate"
+  },
+  "f5_verification": {
+    "pytest": "91 passed, 0 failed",
+    "web_studio_build": "npx tsc --noEmit && npm run build -> 0 errors",
+    "native_shell": "build/RHENIUM Studio.app built cleanly (0 errors)",
+    "launch_smoke_check": "./tools/launch_rhenium.sh --check PASSED (unauth=401, core=200, sealed=404)",
+    "purge_grep_matches": 0,
+    "canvas_and_start_end_frame_controls": 0,
+    "apfs_5x_replicas": "Synchronized & SHA-256 verified (0 files differ vs replica_01_GOLDEN_MASTER)"
   },
   "f2_verification": {
     "build": "web_studio (npx tsc --noEmit && npm run build -> 0 errors)",
@@ -124,7 +154,9 @@
     },
     "block_3": {
       "title": "rhen-cc / RHEN-IR SSA Super-Compiler, CoW Paged KV-Tree, Symbolic PDA/CEGIS/6-Team Governance Engine & rhen-verify (<1,500 LOC Zero-AI TCB)",
-      "status": "pending"
+      "status": "verified",
+      "hardware_json": "benchmarks/results/block3_m3_pro.json",
+      "verifier_tcb_loc": 711
     },
     "block_4": {
       "title": "Native C++20/Python Implementations of All 5 Forensic Labs & rhen-doctor C-ABI Self-Heal Daemon",

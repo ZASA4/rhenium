@@ -1,78 +1,98 @@
 # RHENIUM v1.0
 
-**Sovereign 3D-Stacked Spatial OS, Pixel-Bound AppKit + Metal 3 Liquid-Glass Compositor, Neural-Symbolic Verification Architecture, Five Forensic Labs & 5x APFS Copy-on-Write Replica Vault**
+**Local-First AI Studio, Metal 3 Bit-Serial LUT-GEMM v2 Compute Core, `RHEN-IR` Neural-Symbolic VM & `<1,500 LOC` Zero-AI Formal Verifier**
 
-`RHENIUM v1.0` is a 100% standalone, zero-cloud, zero-paid-API Apple Silicon engineering & neural-symbolic platform crafted natively in **Swift 6**, **AppKit**, **Metal 3**, **WidgetKit / AppIntents**, and **C++20 (`rhen_c_api.h`)**.
-
----
-
-## 1. Hardware Envelope & Standalone Targets (Zero Cables, Zero Cloud)
-
-| Deployment Tier | Target Hardware | Execution Envelope |
-| :--- | :--- | :--- |
-| **Primary Studio & Forge** | `MacBook Pro · Apple M3 Pro` (`18GB Unified Memory`, `1TB NVMe SSD`, `macOS`) | Full `RHENIUM Studio.app` (12 Workspaces, 6 Metal 3 Shaders, Live Repo X-Ray, Self-Edit & 5x APFS Vault, Floating Desktop Widgets) |
-| **Standalone Edge-Pro** | `iPad Pro M5 13-inch (256GB)` (`RHENIUM v1.0 Edge-Pro`) | 100% standalone spatial split canvas with proactive `os_proc_available_memory()` Jetsam working-set guard |
-| **Standalone Pocket** | `iPhone 15 Pro Max (256GB)` (`RHENIUM v1.0 Pocket`) | 100% standalone Dynamic-Island capsule, thermal governor, Crystallized WASM Skill Vault & field `.rhen-proof` verifier |
+`RHENIUM v1.0` is a 100% standalone, zero-cloud, zero-paid-API Apple Silicon AI workspace and neural-symbolic compute engine engineered in **C++20**, **Metal 3**, **Swift 6 (`AppKit` + `WKWebView` + Menu Bar Companion)**, **FastAPI (`AES-256-GCM`)**, and **React 19 + Radix UI**.
 
 ---
 
-## 2. Five-Block Sovereign Execution Roadmap
+## 1. Hardware Baseline & Security Posture
+
+- **Primary Studio Target:** `MacBook Pro · Apple M3 Pro` (`18GB Unified Memory`, `1TB NVMe SSD`, `macOS`)
+- **Standalone Edge Targets:** `iPad Pro M5 13-inch (256GB)` (`RHENIUM v1.0 Edge-Pro`) · `iPhone 15 Pro Max (256GB)` (`RHENIUM v1.0 Pocket`)
+- **Budget & Connectivity:** `$0` paid APIs · `127.0.0.1` loopback bind · per-launch 256-bit `X-Rhenium-Token` · `AES-256-GCM` encryption at rest (`macOS Keychain`) · RAM-only Incognito sessions · strict CSP (`default-src 'self'`).
+
+---
+
+## 2. Five-Block Execution Status
 
 | Block | Scope | Status |
 | :--- | :--- | :--- |
-| **Block 1** | Workspace Bootstrap, 8 Authoritative Specs, `rhen_c_api.h`, Pixel-Bound 6-Shader `RhenOpticalCompositor`, Live M3 Pro Telemetry, Live `Repo X-Ray`, Manual+Automatic `LiveSelfEditEngine` & `AutoHealDoctor`, 12-Workspace `RHENIUM Studio.app`, Floating Desktop + `WidgetKit` Widgets, `Edge-Pro` & `Pocket` Shells, and 5x APFS Local Replicas | **Complete & Verified** |
-| **Block 2** | `rhen_core/` — `.rhen` 16KB-aligned Bit-Plane format (`Co-Activation Super-Blocks`, `P0..P3`, Top-1% FP16 Outliers, Merkle), fused Metal 3 `Bit-Serial LUT-GEMM` (fixed-tree GPU determinism), double-buffered `MTLIOCommandQueue`, and `whitebox_probes` | **Scheduled** |
-| **Block 3** | `rhen-cc` / `RHEN-IR` SSA Super-Compiler, `CoW Paged KV-Tree`, `symbolic_engine/` (`Compiled PDA` Logit Masker, `slice_graph`, `cegis_egraph`, `skill_vault` WASM `Zero-Expert Bypass`, 8-Standard Governance Engine), and `<1,500 LOC` Zero-AI `rhen-verify` | **Scheduled** |
-| **Block 4** | Native C++20/Python implementations of all 5 Forensic Labs (`autopsy_lab`, `diff_lab`, `prompt_compiler`, `data_shadow`, `repo_xray`) wired through `rhen_c_api.h` + `rhen-doctor` daemon | **Scheduled** |
-| **Block 5** | Sovereign Local Model Forge (`model_forge/` via MLX: `RHENIUM-1` `Core/Reason/Code/Edge/Router`, `.rhen-cart` ~25MB isolated cartridges with provable mathematical unlearning, `edge_slicer`, and real `M3_PRO_18GB_REPORT.md` benchmarks) | **Scheduled** |
+| **Block 1** | Workspace Bootstrap, 8 Specifications, `rhen_c_api.h`, Frameless Bilingual (`EN`/`AR`) `RHENIUM Studio.app` + Menu Bar Quick-Ask (`⌥Space`), Minimalist Web Studio, `/dev` Typed-AST Personalizer, Auto-Chained Video Studio (`4s`–`1:15`), Raycast-Grade `⌘K` Palette, and 5x APFS CoW Replica Vault | **Complete & Verified** |
+| **Block 2** | `rhen_core/` — `.rhen` 16KB-aligned Bit-Plane format (`P0..P3`, Top-1% FP16 Outliers, SHA-256 Merkle), Metal 3 `LUT-GEMM v2` (`8`-row tile, shared 4-activation `16-entry LUT`, `uint4` loads, CSR outlier fusion, 100-run bit-exact determinism), Hybrid Adaptive NVMe Reader, and White-Box Residual Probes | **Complete & Verified** |
+| **Block 3** | `rhen_core/ir_vm/` (`RHEN-IR` SSA VM + `16KB` Copy-on-Write Paged KV-Tree), `symbolic_engine/` (Compiled `PDA` + Live Symbol Table Logit Masker, `E-Graph` Equality Saturation + CDCL/UNSAT Resolution + `CEGIS` Branch Pruner, Sandboxed `Skill Vault` `Zero-Expert Bypass`), and `<1,500 LOC` Zero-AI `rhen-verify` | **Complete & Verified** |
+| **Block 4** | Extended Forensic Diagnostics & `rhen-doctor` C-ABI Autonomous Self-Heal Daemon | **Scheduled** |
+| **Block 5** | Sovereign Local Model Forge (`RHENIUM-1` `Core/Reason/Code/Edge/Router` via Apple MLX, `.rhen-cart` ~25MB isolated domain cartridges with mathematical unlearning, and `edge_slicer`) | **Scheduled** |
 
 ---
 
-## 3. Pixel-Bound `RhenOpticalCompositor` (`AppKit` + `Metal 3`)
+## 3. Unfiltered Apple M3 Pro Benchmarks (Measured Live)
 
-Every optical and telemetry shader in `apps/RhenOpticalCompositor/Shaders/` is compiled directly on the hardware `Apple M3 Pro` `MTLDevice` and bound to live interactive views:
+All numbers below are raw, unfiltered hardware measurements generated on this `MacBook Pro (Apple M3 Pro, 18GB Unified Memory)` by `build/block2_rhen_core_bench` ([block2_m3_pro.json](benchmarks/results/block2_m3_pro.json)) and `build/block3_vm_and_verify_bench` ([block3_m3_pro.json](benchmarks/results/block3_m3_pro.json)).
 
-1. **`LiquidGlassPixelEffect.metal` -> `LiquidGlassSlab` & `DesktopFloatingWidgetPanel`:** Real 3D Snell's Law refraction ($\text{IOR} = 1.48$), Cauchy RGB bevel chromatic dispersion, cursor-velocity Schlick-Fresnel specular rim lighting, `0.5pt` top-edge catchlight, and micro-anisotropic optical grain over `#000000` OLED Obsidian.
-2. **`DualKawaseBlur.metal` -> `MetalContextSingleton` Backdrop Pyramid:** Multi-pass GPU variable-depth Z-elevation Dual-Kawase downsample + tent upsample kernels.
-3. **`LiquidSquircleSDF.metal` -> `DynamicOpticalCapsule` & `MorphingSpatialDock`:** G3 continuous-curvature superellipse SDF with cubic polynomial smooth-minimum (`smin`) liquid coalescence.
-4. **`ChipletStack3D.metal` -> `MetalChipletStack3DView`:** Interactive 120Hz 3D Vertical Silicon Stack rendering all 7 chiplets (`Die 0 .. Die 6`) with glowing Through-Silicon Via (`TSV`) pulses driven by live M3 Pro RAM/GPU telemetry and trackpad 3D orbit.
-5. **`ComputeGraph120Hz.metal` -> `MetalComputeGraphView`:** 120Hz GPU Verlet force-directed graph integrator + instanced anti-aliased cubic Bezier splines with animated signal packets and blast-radius isolation.
-6. **`TelemetryScope120Hz.metal` -> `MetalOscilloscopeView`:** 120Hz Nsight-grade multi-channel phosphor waveforms, activation-drift dual-distribution spectrograms, and Unified Memory residency heatmaps.
+### 3.1 Block 2 — Metal 3 `LUT-GEMM v1` vs `LUT-GEMM v2` vs `FP16 Dense`
 
-Additional UI systems:
-- **Mathematical Concentric Squircle Law (`ConcentricGeometry.swift`):** $R_{\text{outer}} = R_{\text{inner}} + \text{padding}$ across nested bezels.
-- **4th-Order Runge-Kutta (`RK4MotionEngine.swift`):** Spring-damper integration, Gaussian magnetic dock magnification, and `NSHapticFeedbackManager` alignment detents.
-- **First-Class Bilingual Mirroring:** Instant runtime **`EN · LTR <-> عربي · RTL`** layout & typography switching.
+`fused_lut_bitplane_gemv_v2` precomputes the 4-activation `16-entry LUT` once per `K`-tile in `[128][17]` bank-conflict-free threadgroup shared memory across `8` tiled output rows, using coalesced `128-bit` `uint4` bit-plane loads, fused CSR Top-1% FP16 outliers, and fixed-order sub-warp binary tree reduction:
+
+| Matrix Shape | `FP16 Dense` (ms) | `LUT v1` 0% (ms) | `LUT v2` 0% (ms) | `LUT v2 + Outliers` (ms) | `LUT v2` 50% Sparse (ms) | `v2 vs v1` Speedup | `v2 vs FP16` Speedup | Refined 4-bit Cosine vs FP32 | RAM (`FP16` -> `.rhen` Base) | 100-Run Bit-Exact |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| `4096×1536` | `0.14272` | `1.67250` | **`0.03160`** | `0.03401` | `0.01941` | **`52.93×`** | **`4.52×`** | `0.99731` | `12.00 MB -> 2.59 MB` | `PASS (memcmp==0)` |
+| `4096×4096` | `0.32539` | `4.35635` | **`0.07530`** | `0.08833` | `0.05823` | **`57.85×`** | **`4.32×`** | `0.99737` | `32.00 MB -> 6.92 MB` | `PASS (memcmp==0)` |
+
+- **Tradeoff Note:** Base 2-bit + Top-1% FP16 outliers achieves `0.957–0.958` cosine similarity vs FP32 at `4.6×` RAM reduction; streaming `P2/P3` refinement (`0.033–0.056 ms`) restores `0.9973–0.9974` cosine similarity at the cost of an incremental `uint4` pass.
+- **White-Box Residual Probes (`hidden_dim=4096`):** `0.719 µs` epistemic uncertainty probe · `0.617 µs` orthogonal steering (`1.459 -> 0.000` prompt-injection subspace norm).
+
+### 3.2 Block 2 — Hybrid Adaptive NVMe Reader (`< 2 MB` `mmap` · `>= 2 MB` Contiguous `MTLIOCommandQueue`)
+
+`MTLIOCommandQueue` carries `~0.38–0.53 ms` submission overhead on small reads where zero-syscall `mmap` wins by `10×–50×`, whereas double-buffered `MTLIOCommandQueue` + `MTLSharedEvent` wins on `>= 2 MB` contiguous Co-Activation Super-Blocks:
+
+| Chunk Size | Pattern | `mmap` (ms / GB/s) | `MTLIOCommandQueue` (ms / GB/s) | Hybrid Adaptive (ms / GB/s) | Selected Route |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| `16 KB` | `contiguous_superblock` | `0.01158 ms / 22.63` | `0.52571 ms / 0.50` | **`0.00950 ms / 27.59`** | `mmap_zero_syscall` |
+| `256 KB` | `scattered_random` | `0.17592 ms / 23.84` | `0.50050 ms / 8.38` | **`0.16850 ms / 24.89`** | `mmap_zero_syscall` |
+| `1024 KB` | `scattered_random` | `0.32496 ms / 25.81` | `0.48442 ms / 17.32` | **`0.33192 ms / 25.27`** | `mmap_zero_syscall` |
+| `2048 KB` | `contiguous_superblock` | `0.88638 ms / 18.93` | `1.15567 ms / 14.52` | **`0.66254 ms / 25.32`** | `mtlio_double_buffer` |
+| `4096 KB` | `contiguous_superblock` | `2.39162 ms / 14.03` | `2.44896 ms / 13.70` | **`1.55821 ms / 21.53`** | `mtlio_double_buffer` |
+
+### 3.3 Block 3 — `RHEN-IR` SSA VM, `CoW KV-Tree`, Symbolic Engine & `rhen-verify` TCB
+
+| Subsystem | Measured on Apple M3 Pro | Baseline / Contract | Verdict |
+| :--- | ---: | :--- | :--- |
+| **`RHEN-IR` 8-Op Dispatch + `PDA` Step** | **`8.4290 µs`** | `618.2900 µs` subprocess JSON (`73.35×` faster) | `PASS` |
+| **Compiled `PDA` Logit Mask (`4,096` Vocab)** | **`26.2572 µs`** | Nested `{}[]()` + Live Symbol Table + Policy | `PASS` |
+| **`CoW Paged KV-Tree` (`8` Parallel Branches)** | **`5.00 MB` physical RAM** | `33.00 MB` naive copy (**`84.85%` RAM saved**, `1.40 µs` O(1) fork) | `0 LEAKS` |
+| **`E-Graph` Equality Saturation** | **`67.1670 µs`** | Union-Find + Congruence Closure + Proof Trace | `PASS` |
+| **`Skill Vault` Zero-Expert Bypass** | **`0.0394 µs` (`39.4 ns`)** | `0` SSD bytes read · `0` neural tokens | `PASS` |
+| **`rhen-verify` Zero-AI Microkernel** | **`711 LOC` · `0.6000 ms`** | Strictly `< 1,500 LOC` pure C++20 (`libc++`/`libSystem` only) | `VERIFIED` |
 
 ---
 
-## 4. Twelve Spatial Workspaces & Five Forensic Labs
+## 4. Studio Capabilities
 
-1. **Autonomous Project Factory & Multi-Agent Debate (`ProjectFactoryAndDebateView`):** 16 engineering sectors, 11 gated lifecycle stages, 10 mandatory project artifacts, and 120Hz `CoW KV-Tree` debate graph.
-2. **3D Vertical Chiplet Stack & Silicon HUD (`Silicon3DStackHUDView`):** Live 7-die 3D chiplet orbit, real Mach `host_statistics64` Unified Memory banks, Metal 3 working set, NVMe free GiB, and `.rhen` bit-plane matrix.
-3. **`RHENIUM-1` Model Forge, Cartridges & Skill Vault (`ModelForgeAndCartridgesView`):** `Core / Reason / Code / Edge / Router` family blueprint, `.rhen-cart` (~25MB) rack with 1-click **Provable Mathematical Unlearning Delete**, and `Zero-Expert Bypass` WASM skills.
-4. **Agent Autopsy Lab (`AgentAutopsyView`):** 120Hz causal execution DAG, First Point of Divergence pinpointing, and Counterfactual Replay branch switcher.
-5. **Model Differential Lab (`ModelDiffLabView`):** Dual-distribution 120Hz activation drift spectrogram, cosine/JS/metamorphic gauges, and delta-debugged Minimal Counterexample finder.
-6. **Prompt Compiler (`PromptCompilerView`):** Live natural-language policy to `RHEN-IR` compiler catching Direct Contradictions (`ALLOW`+`FORBID`), Unprovable Rules, Lexical Ambiguity, Tool Clashes, and Multi-Step Transitive Bypasses.
-7. **Data Shadow Lab (`DataShadowView`):** Live workspace + 7 auxiliary AI store sensitivity & `TaintWire` reachability scanner with strict `ZeroShadow` 3-state badges (`VERIFIED_DELETED`, `NOT_FOUND`, `UNVERIFIABLE`) and re-emergence probes.
-8. **Repo X-Ray Live (`RepoXRayView`):** 100% live asynchronous scanner over `RHENIUM/` (or any folder via `NSOpenPanel`) computing real LOC, `CryptoKit` SHA-256 digests, `import`/`#include` blast-radius centrality, cycles, drift, and hollow tests.
-9. **Governance, 8 Standards & 6 Security Teams (`GovernanceAnd6TeamsView`):** `ISO 27001`, `NIST CSF 2.0`, `OWASP ASVS`, `NIST AI RMF`, `ISO 25010`, `NIST SSDF`, `WCAG 2.2`, `GDPR` + `Red / Blue / Purple / White / Green / Gold` teams + 6 lineage trust bridges (`EigenVault`, `TaintWire`, `ZeroShadow`, `MemDrift`, `ProofTensor`, `Mishkat`).
-10. **Live Optical UI, Shader & Widget Studio (`LiveUIAndWidgetEditorView`):** Real-time tuning of `IOR`, Fresnel, Chromatic Dispersion, Kawase Blur, TSV Glow, and RK4 physics; dock workspace customization; 1-click **Floating Desktop Liquid-Glass Widgets (`NSPanel`)**; and Small/Medium/Large `WidgetKit` previews.
-11. **Live Self-Edit Forge & 5x APFS Replica Vault (`SelfEditAnd5xReplicaForgeView`):** Transactional source/shader/manifest editor with Ring-0 write protection, `AutoHealDoctor` live Metal 3 compiler gate, non-destructive `_quarantine/` rollback, 4-stage Chaos Drill, and 5x APFS CoW Vault controls.
-12. **Zero-AI Proof Verifier (`ZeroAIVerifierView`):** Live SHA-256 + 16KB binary Merkle verifier strictly bifurcating **Cryptographic Integrity** from **Mathematical & Empirical Correctness** under the `<1,500 LOC` TCB contract.
+- **Minimalist Bilingual Workspace (`EN` / `عربي`):** Centered new-chat canvas, dominant-script BiDi isolation, quiet `Thinking` pill with interactive **Pause & Steer** SVG Thought Map, local Projects with hybrid BM25 `[n]` citations, and `/dev` conversational personalizer (`Core Sealed · Personal Layer Only`).
+- **Auto-Chained Video Studio (`4s` up to `59s` & `1:15`):** Splits long clips into `4s–8s` memory-safe segments (`59s -> 8 chained segments`, `75s -> 10 chained segments`), carries trailing frames + locked seeds across segments via `ffmpeg` concat/crossfade, includes collapsible **Scene Beats** (`>= 15s`), Video Model Picker (`LTX-Video 2B` / `Wan2.1-T2V-1.3B`), and 1-click **Smart Export Presets** (`Shorts / Reels 9:16 1080×1920`, `YouTube 16:9 1080p`, `Square 1:1 1080×1080`).
+- **Raycast-Grade `⌘K` Command Palette:** Instant keyboard filtering & execution across encrypted chats, `/dev` profiles, `/slash` custom commands, all views & Settings tabs, and 1-click local Ollama engine start/refresh.
 
 ---
 
-## 5. Build, Verify, Manage 5x Replicas & Launch
+## 5. Build, Verify & Launch
 
 ```zsh
-# 1. Build and run the full automated Block 1 verification & Chaos Self-Heal test suite
-swift test
+# 1. Build C++20 / Metal 3 cores, Symbolic Engine, and Zero-AI rhen-verify + run CTest
+cmake -B build -S . && cmake --build build -j && ctest --test-dir build --output-on-failure
 
-# 2. Package clickable macOS app bundle and launch RHENIUM Studio.app
-./tools/build_and_launch_app.sh
+# 2. Run FastAPI security, encryption, /dev firewall, and chained-video test suite (91 tests)
+backend/.venv/bin/pytest
 
-# 3. Create / synchronize / SHA-256 verify all 5 local APFS Copy-on-Write replicas
+# 3. Build Web Studio & frameless macOS RHENIUM Studio.app bundle
+(cd web_studio && npx tsc --noEmit && npm run build)
+./native_shell/build_native_shell.sh
+
+# 4. Launch RHENIUM v1.0 (--check runs headless auth/401/200/404 smoke verification)
+./tools/launch_rhenium.sh --check
+./tools/launch_rhenium.sh
+
+# 5. Refresh & verify all 5 APFS Copy-on-Write local replicas
 ./tools/manage_5x_replicas.sh create
 ./tools/manage_5x_replicas.sh verify
 ```
