@@ -1,0 +1,147 @@
+{
+  "platform": "RHENIUM v1.0",
+  "architecture": "3D Vertical Stacked Evolutionary Model Family (.rhen Die-0 Trunk + .rhen-pack / .rhen-cart Stacked Low-Rank Dies)",
+  "hardware_anchor": {
+    "primary_machine": "Apple MacBook Pro M3 Pro (18GB Unified Memory, 1TB NVMe SSD)",
+    "metal_recommended_working_set_gb": 13.32,
+    "safe_inference_ram_ceiling_gb": 12.8,
+    "standalone_edge_pro": "iPad Pro M5 13-inch (256GB) — Jetsam-safe ceiling 5.50 GB",
+    "standalone_pocket": "iPhone 15 Pro Max (256GB, 8GB RAM) — Jetsam/thermal-safe ceiling 2.50 GB",
+    "clustering_policy": "100% Standalone Single-Device (Zero Cables, Zero Cloud GPUs, $0 Paid APIs)"
+  },
+  "calibration_vs_production_honesty": {
+    "local_m3_pro_calibration_tier": "0.5B–1.5B Apache 2.0 dense/backbone + live Apple MLX 0.32.4 GPU LoRA delta calibration (.rhen-pack)",
+    "production_moe_blueprint_tier": "Qwen3-30B-A3B (Apache 2.0, 30.5B total params, 3.3B active per token, 128 experts, top-8 routed) packed into 16KB Co-Activation Super-Blocks"
+  },
+  "vertical_pack_catalog": [
+    {
+      "pack_id": "pack-01-core-reasoning",
+      "die_slot": 1,
+      "title": "Pack-01: Core Reasoning",
+      "domain_sector": "core_reasoning",
+      "rank": 16,
+      "alpha": 0.5,
+      "target_pack_budget_mb": 25.0,
+      "license": "Apache-2.0"
+    },
+    {
+      "pack_id": "pack-02-systems-code",
+      "die_slot": 2,
+      "title": "Pack-02: Systems & Code",
+      "domain_sector": "systems_code",
+      "rank": 16,
+      "alpha": 0.6,
+      "target_pack_budget_mb": 25.0,
+      "license": "Apache-2.0"
+    },
+    {
+      "pack_id": "pack-03-arabic-bilingual",
+      "die_slot": 3,
+      "title": "Pack-03: Arabic/Bilingual Precision",
+      "domain_sector": "arabic_bilingual",
+      "rank": 16,
+      "alpha": 0.55,
+      "target_pack_budget_mb": 25.0,
+      "license": "Apache-2.0"
+    },
+    {
+      "pack_id": "pack-04-formal-math",
+      "die_slot": 4,
+      "title": "Pack-04: Formal Math & Proofs",
+      "domain_sector": "formal_math",
+      "rank": 16,
+      "alpha": 0.65,
+      "target_pack_budget_mb": 25.0,
+      "license": "Apache-2.0"
+    }
+  ],
+  "tiers": {
+    "Core": {
+      "model_id": "RHENIUM-1-Core",
+      "version": "RHENIUM v1.0",
+      "role": "Primary general-purpose bilingual assistant & MoE trunk",
+      "calibration_backbone": "Qwen2.5-1.5B / SmolLM2-1.7B (Apache 2.0, 0.95 GB .rhen P0/P1 resident)",
+      "production_blueprint": "Qwen3-30B-A3B (Apache 2.0, 128 experts, 8 active/token, 152,000 vocab)",
+      "total_experts": 128,
+      "active_experts_per_token": 8,
+      "vocab_size": 152000,
+      "die0_resident_p0_p1_gb": 7.6,
+      "nvme_streamed_p2_p3_gb": 7.4,
+      "kv_cow_budget_gb": 1.6,
+      "max_mounted_packs": 4,
+      "pack_stack_budget_mb": 100.0,
+      "total_m3_pro_ram_budget_gb": 9.3,
+      "fits_m3_pro_18gb": true
+    },
+    "Reason": {
+      "model_id": "RHENIUM-1-Reason",
+      "version": "RHENIUM v1.0",
+      "role": "Multi-branch CoW KV-Tree + E-Graph/CEGIS + rhen-verify formal reasoning",
+      "calibration_backbone": "Qwen2.5-1.5B + Pack-01 + Pack-04 + 8-branch CoW KV-Tree",
+      "production_blueprint": "Qwen3-30B-A3B + Pack-01 (Core Reasoning) + Pack-04 (Formal Math & Proofs)",
+      "total_experts": 128,
+      "active_experts_per_token": 8,
+      "vocab_size": 152000,
+      "die0_resident_p0_p1_gb": 7.6,
+      "nvme_streamed_p2_p3_gb": 7.4,
+      "kv_cow_budget_gb": 2.4,
+      "max_mounted_packs": 4,
+      "pack_stack_budget_mb": 100.0,
+      "total_m3_pro_ram_budget_gb": 10.2,
+      "fits_m3_pro_18gb": true
+    },
+    "Code": {
+      "model_id": "RHENIUM-1-Code",
+      "version": "RHENIUM v1.0",
+      "role": "Compiled 152K PDA-constrained systems & multi-file software engineering",
+      "calibration_backbone": "Qwen2.5-Coder-1.5B (Apache 2.0) + Pack-02 + 152K SIMD PDA Masker",
+      "production_blueprint": "Qwen3-30B-A3B + Pack-02 (Systems & Code) + 152K NEON PDA Masker",
+      "total_experts": 128,
+      "active_experts_per_token": 8,
+      "vocab_size": 152000,
+      "die0_resident_p0_p1_gb": 7.6,
+      "nvme_streamed_p2_p3_gb": 7.4,
+      "kv_cow_budget_gb": 2.0,
+      "max_mounted_packs": 3,
+      "pack_stack_budget_mb": 75.0,
+      "total_m3_pro_ram_budget_gb": 9.7,
+      "fits_m3_pro_18gb": true
+    },
+    "Edge": {
+      "model_id": "RHENIUM-1-Edge",
+      "version": "RHENIUM v1.0",
+      "role": "Standalone iPad Pro M5 13-inch (256GB) on-device vertical stack",
+      "calibration_backbone": "Qwen2.5-1.5B / Qwen3-4B (Apache 2.0) .rhen 2-bit + P2/P3 MTLIO",
+      "production_blueprint": "Qwen3-8B / 4B 16KB .rhen bit-plane trunk + up to 4 stacked .rhen-pack dies",
+      "total_experts": 16,
+      "active_experts_per_token": 4,
+      "vocab_size": 152000,
+      "die0_resident_p0_p1_gb": 2.6,
+      "nvme_streamed_p2_p3_gb": 2.4,
+      "kv_cow_budget_gb": 0.9,
+      "max_mounted_packs": 4,
+      "pack_stack_budget_mb": 100.0,
+      "total_edge_pro_ram_budget_gb": 3.8,
+      "jetsam_ceiling_gb": 5.5,
+      "fits_ipad_pro_m5": true
+    },
+    "Router": {
+      "model_id": "RHENIUM-1-Router",
+      "version": "RHENIUM v1.0",
+      "role": "Sub-millisecond TSV Pack Router + iPhone 15 Pro Max Pocket Engine + Skill Vault",
+      "calibration_backbone": "Qwen2.5-0.5B (Apache 2.0, ~0.32 GB .rhen resident) + White-Box Probes",
+      "production_blueprint": "0.5B–1.5B .rhen trunk + Skill Vault Zero-Expert Bypass + rhen-verify",
+      "total_experts": 4,
+      "active_experts_per_token": 2,
+      "vocab_size": 152000,
+      "die0_resident_p0_p1_gb": 0.45,
+      "nvme_streamed_p2_p3_gb": 0.42,
+      "kv_cow_budget_gb": 0.45,
+      "max_mounted_packs": 2,
+      "pack_stack_budget_mb": 50.0,
+      "total_pocket_ram_budget_gb": 1.05,
+      "jetsam_ceiling_gb": 2.5,
+      "fits_iphone_15_pro_max": true
+    }
+  }
+}

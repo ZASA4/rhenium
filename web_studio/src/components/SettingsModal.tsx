@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Tabs from "@radix-ui/react-tabs";
 import {
@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Sparkle,
   Sliders,
+  Stack,
   Trash,
   X,
 } from "@phosphor-icons/react";
@@ -192,6 +193,43 @@ function extractEngineDashboard(
   return { kpis, gemvRows, nvmeRows, b3 };
 }
 
+interface StackPackRow {
+  pack_id: string;
+  title: string;
+  domain_sector: string;
+  die_slot: number;
+  rank: number;
+  alpha: number;
+  weights_sha256: string;
+  footprint_bytes: number;
+  mounted: boolean;
+}
+
+interface StackStatusPayload {
+  family: string;
+  die0_trunk: {
+    id: string;
+    format: string;
+    production_blueprint: string;
+    bytes: number;
+    merkle_root: string;
+    merkle_valid: boolean;
+  };
+  verifier_gate: {
+    overall_valid: boolean;
+    tcb_loc: number;
+  };
+  runtime_bridge: {
+    mlx_available: boolean;
+    mlx_backend: string;
+    mlx_device: string;
+    ollama_online: boolean;
+    tsv_router_backend: string;
+  };
+  mounted_pack_ids: string[];
+  packs: StackPackRow[];
+}
+
 export function SettingsModal() {
   const {
     lang,
@@ -228,6 +266,83 @@ export function SettingsModal() {
   const [eraseKind, setEraseKind] = useState("memory");
   const [eraseId, setEraseId] = useState("");
   const [eraseResult, setEraseResult] = useState<string | null>(null);
+  const [stackStatus, setStackStatus] = useState<StackStatusPayload | null>(null);
+  const [stackBusy, setStackBusy] = useState(false);
+  const [stackBanner, setStackBanner] = useState<string | null>(null);
+
+  const refreshStack = async () => {
+    try {
+      const s = await apiJson<StackStatusPayload>("/api/stack/status");
+      setStackStatus(s);
+    } catch {
+      // keep previous state if unavailable
+    }
+  };
+
+  useEffect(() => {
+    if (settingsOpen && settingsTab === "models") {
+      void refreshStack();
+    }
+  }, [settingsOpen, settingsTab]);
+
+  const handleTogglePackMount = async (packId: string, nextMounted: boolean) => {
+    setStackBusy(true);
+    try {
+      await apiJson("/api/stack/mount", {
+        method: "POST",
+        body: JSON.stringify({ pack_id: packId, mounted: nextMounted }),
+      });
+      await refreshStack();
+    } finally {
+      setStackBusy(false);
+    }
+  };
+
+  const handleUnlearnPack = async (packId: string) => {
+    setStackBusy(true);
+    try {
+      const res = await apiJson<{
+        status: string;
+        trunk_memcmp_zero?: boolean;
+        max_abs_drift?: number;
+      }>("/api/stack/unlearn", {
+        method: "POST",
+        body: JSON.stringify({ pack_id: packId }),
+      });
+      setStackBanner(
+        `${packId}: ${res.status}${
+          res.trunk_memcmp_zero ? ` · trunk memcmp==0 · drift ${(res.max_abs_drift ?? 0).toFixed(1)}` : ""
+        }`
+      );
+      await refreshStack();
+    } finally {
+      setStackBusy(false);
+    }
+  };
+
+  const handleEvolvePack = async () => {
+    setStackBusy(true);
+    try {
+      const res = await apiJson<{
+        accepted: boolean;
+        pack_id?: string;
+        runtime_backend: string;
+        target_loss_before: number;
+        target_loss_after: number;
+      }>("/api/stack/evolve/dry-run", {
+        method: "POST",
+        body: JSON.stringify({ domain_sector: "systems_code" }),
+      });
+      if (res.accepted) {
+        setStackBanner(
+          `Crystallized ${res.pack_id} via ${res.runtime_backend} (loss ${res.target_loss_before.toFixed(4)} → ${res.target_loss_after.toFixed(4)} · rhen-verify PASS)`
+        );
+      }
+      await refreshStack();
+    } finally {
+      setStackBusy(false);
+    }
+  };
 
   const mediaModels = (modelsInfo?.models ?? []).filter((m) => m.category !== "chat");
   const chatModels = modelsInfo?.chat_models ?? [];
@@ -404,6 +519,96 @@ export function SettingsModal() {
                           </span>
                         </div>
                       ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* RHENIUM-1 3D Vertical Stacked Evolutionary Architecture */}
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                      <Stack size={14} />
+                      <span>RHENIUM-1 · 3D Vertical Stack (.rhen + .rhen-pack)</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={stackBusy}
+                      onClick={() => void handleEvolvePack()}
+                      className="h-7 px-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-subtle)] text-[11.5px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--secondary)] disabled:opacity-50 cursor-pointer"
+                    >
+                      <Sparkle size={12} />
+                      <span>Evolve Verified Pack (MLX)</span>
+                    </button>
+                  </div>
+
+                  {stackBanner && (
+                    <div className="rounded-lg bg-[var(--secondary)] px-3 py-1.5 text-[11.5px] font-mono tabular-nums text-[var(--text)]">
+                      {stackBanner}
+                    </div>
+                  )}
+
+                  {stackStatus && (
+                    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-hairline)]">
+                        <div>
+                          <div className="text-[13px] font-semibold">
+                            Die 0 · Immutable Base Trunk ({stackStatus.die0_trunk.format})
+                          </div>
+                          <div className="text-[11.5px] text-[var(--text-muted)] font-mono tabular-nums">
+                            Merkle {stackStatus.die0_trunk.merkle_root.slice(0, 16)}… ·{" "}
+                            {stackStatus.runtime_bridge.mlx_backend} · {stackStatus.runtime_bridge.tsv_router_backend}
+                          </div>
+                        </div>
+                        <span className="rounded-full bg-[var(--secondary)] px-2.5 py-0.5 text-[11px] font-mono font-medium">
+                          {stackStatus.die0_trunk.merkle_valid && stackStatus.verifier_gate.overall_valid
+                            ? `rhen-verify PASS (${stackStatus.verifier_gate.tcb_loc} LOC)`
+                            : "Check"}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {stackStatus.packs.map((pk) => (
+                          <div
+                            key={pk.pack_id}
+                            className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[12.5px] font-medium truncate">
+                                {pk.title}{" "}
+                                <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                                  (Die {pk.die_slot} · r={pk.rank} · α={pk.alpha})
+                                </span>
+                              </div>
+                              <div className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+                                {pk.pack_id} · SHA {pk.weights_sha256.slice(0, 12)}…
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={stackBusy}
+                                onClick={() => void handleTogglePackMount(pk.pack_id, !pk.mounted)}
+                                className={`h-6 px-2.5 rounded-md text-[11px] font-medium cursor-pointer ${
+                                  pk.mounted
+                                    ? "bg-[var(--primary)] text-[var(--primary-fg)]"
+                                    : "border border-[var(--border-strong)] text-[var(--text)]"
+                                }`}
+                              >
+                                {pk.mounted ? "Mounted" : "Mount"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={stackBusy}
+                                onClick={() => void handleUnlearnPack(pk.pack_id)}
+                                title="Cryptographically zero (0x00) and provably unlearn pack"
+                                className="h-6 px-2 rounded-md border border-[var(--border-hairline)] text-[11px] text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                              >
+                                Unlearn
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>

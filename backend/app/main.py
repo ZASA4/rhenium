@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import chat, crypto_store, db, incognito, models, paths, personalizer, projects, security, system, video
+from . import chat, crypto_store, db, incognito, models, paths, personalizer, projects, security, stack_service, system, video
 
 
 @asynccontextmanager
@@ -220,6 +220,58 @@ def api_models() -> dict[str, Any]:
 @app.post("/api/models/start")
 def api_models_start() -> dict[str, Any]:
     return models.start_or_refresh_local_models()
+
+
+class StackMountRequest(BaseModel):
+    pack_id: str = Field(min_length=2, max_length=64)
+    mounted: bool = True
+    prompt: str = ""
+
+
+class StackUnlearnRequest(BaseModel):
+    pack_id: str = Field(min_length=2, max_length=64)
+
+
+class StackEvolveDryRunRequest(BaseModel):
+    domain_sector: str = "systems_code"
+    pack_id: str | None = None
+
+
+@app.get("/api/stack/status")
+def api_stack_status() -> dict[str, Any]:
+    return _scrub(stack_service.get_status())
+
+
+@app.get("/api/stack/packs")
+def api_stack_packs() -> dict[str, Any]:
+    return _scrub(stack_service.list_packs())
+
+
+@app.post("/api/stack/mount")
+def api_stack_mount(req: StackMountRequest) -> dict[str, Any]:
+    try:
+        res = stack_service.set_mount(req.pack_id, req.mounted, req.prompt)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid pack identifier.")
+    if not res.get("ok", False):
+        raise HTTPException(status_code=404, detail="Pack not found.")
+    return _scrub(res)
+
+
+@app.post("/api/stack/unlearn")
+def api_stack_unlearn(req: StackUnlearnRequest) -> dict[str, Any]:
+    try:
+        return _scrub(stack_service.unlearn(req.pack_id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid pack identifier.")
+
+
+@app.post("/api/stack/evolve/dry-run")
+def api_stack_evolve_dry_run(req: StackEvolveDryRunRequest) -> dict[str, Any]:
+    try:
+        return _scrub(stack_service.evolve_dry_run(req.domain_sector, req.pack_id))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid evolution parameters.")
 
 
 @app.get("/api/privacy/status")

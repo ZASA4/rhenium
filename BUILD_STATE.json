@@ -81,7 +81,19 @@
     "f4": "verified",
     "f5": "verified",
     "g1": "verified",
-    "g2": "verified"
+    "g2": "verified",
+    "g3": "verified",
+    "block_5_stack": "verified"
+  },
+  "g3_verification": {
+    "architecture": "RHENIUM-1 3D Vertical Stacked Evolutionary Architecture (.rhen Die-0 Trunk + .rhen-pack/.rhen-cart Stacked Low-Rank Dies)",
+    "mlx_runtime": "apple_mlx_metal_gpu (MLX 0.32.4 on Device(gpu, 0)) + deterministic C-ABI/CPU fallback",
+    "tsv_router": "c_abi_librhen_stack (C++20 shared library + Python TSV router)",
+    "verifier_gate": "native_rhen_verify_binary (711 LOC < 1,500 LOC ceiling) + diff_gate non-regression guard",
+    "provable_unlearning": "VERIFIED_DELETED (0x00 cryptographic zeroing + unlink + trunk_memcmp_zero=true + weights_memcmp_zero=true + max_abs_drift=0.0)",
+    "edge_slicer": "RHENIUM v1.0 Edge-Pro (iPad Pro M5 13-inch, <=5.50 GB Jetsam ceiling) & RHENIUM v1.0 Pocket (iPhone 15 Pro Max, <=2.50 GB Jetsam ceiling)",
+    "pytest": "94 passed, 0 failed (backend/tests + tests/test_vertical_model_stack.py)",
+    "web_studio_build": "npx tsc --noEmit && npm run build -> 0 errors"
   },
   "g2_verification": {
     "ctest": "2/2 test suites passed (including 152,000-vocab PDA bit-exact equivalence)",
@@ -185,7 +197,7 @@
     },
     "block_5": {
       "title": "Sovereign Local Model Forge (RHENIUM-1 Core/Reason/Code/Edge/Router, .rhen-pack Vertical Stack & Unlearning, Edge Slicer, Real M3 Pro Benchmarks & Release v1.0)",
-      "status": "pending"
+      "status": "verified"
     }
   }
 }

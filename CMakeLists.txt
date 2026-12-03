@@ -90,6 +90,18 @@ target_link_libraries(rhen_core PUBLIC
     "-framework Accelerate"
 )
 
+# Block 5 (G3): 3D Vertical Stacked Evolutionary Model C++20/C-ABI Hook (librhen_stack.dylib)
+add_library(rhen_stack SHARED
+    rhen_stack/rhen_vertical_stack.cpp
+)
+target_include_directories(rhen_stack PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/rhen_stack
+    ${CMAKE_CURRENT_SOURCE_DIR}/rhen_core/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/rhen_core
+)
+target_compile_options(rhen_stack PRIVATE -O3)
+target_link_libraries(rhen_stack PUBLIC rhen_core)
+
 # Block 3 Die 5: Zero-AI Formal Verifier Microkernel (< 1,500 LOC Pure C++20 — ZERO AI/Metal/Network libs)
 add_library(rhen_verifier_lib STATIC
     rhen_verify/rhen_verifier.cpp
