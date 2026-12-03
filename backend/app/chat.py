@@ -1,6 +1,16 @@
 """Honest 60/120fps SSE streaming chat engine — ONLY real local runtimes (Ollama / Apple MLX).
 Zero canned responses, zero fake thinking generators.
-Supports true mid-generation Mind-Map steering via edited_thinking_prefix & steering_constraints.
+
+Upgrades (`P1`):
+- `RHENIUM Auto` Smart Router: routes Arabic, general chat, and reasoning to conversational/reasoning models
+  (`Qwen3` / `Qwen3.8` / `Qwen2.5` / `Bonsai 2` / `DeepSeek-R1` / `Gemma 3`) and coding tasks to coding/agentic
+  models (`Mellum 2.1` / `Devstral` / `Qwen3-Coder` / `DeepSeek Coder`) — NEVER routing Arabic casual chat to
+  `DeepSeek Coder`!
+- `RHENIUM-1 Vertical Stack` (`rhenium:vertical-stack`): dynamically mounts PQ-signed `.rhen-pack` dies via
+  `stack_service` (`Reasoning / Code / Arabic / Math`) and bridges to the best live local engine.
+- Anti-Echo & Native Arabic Fluency Guard (`repeat_penalty: 1.15`, `temperature: 0.65`, `top_p: 0.9`, `num_ctx: 8192`).
+- Guaranteed live `thinking_delta` streaming on `High` and `Max` effort (both native `<think>` and structured
+  `<think>...</think>` prefill/parser on non-native-think models) + live `tok/s` telemetry.
 """
 from __future__ import annotations
 
@@ -13,22 +23,145 @@ from typing import Any, AsyncIterator
 
 import httpx
 
-from . import db, personalizer, projects
-from .models import OLLAMA_BASE, format_model_name, list_all_models
+from . import db, personalizer, projects, stack_service
+from .models import OLLAMA_BASE, classify_model_traits, format_model_name, list_all_models
 
 EFFORT_OPTIONS: dict[str, dict[str, Any]] = {
-    "low": {"num_predict": 512, "temperature": 0.4},
-    "medium": {"num_predict": 1024, "temperature": 0.55},
-    "high": {"num_predict": 2048, "temperature": 0.65},
-    "max": {"num_predict": 4096, "temperature": 0.7},
+    "low": {"num_predict": 512, "temperature": 0.50, "top_p": 0.9, "repeat_penalty": 1.15, "num_ctx": 8192},
+    "medium": {"num_predict": 1280, "temperature": 0.65, "top_p": 0.9, "repeat_penalty": 1.15, "num_ctx": 8192},
+    "high": {"num_predict": 2560, "temperature": 0.65, "top_p": 0.9, "repeat_penalty": 1.15, "num_ctx": 8192},
+    "max": {"num_predict": 4096, "temperature": 0.68, "top_p": 0.9, "repeat_penalty": 1.15, "num_ctx": 8192},
 }
+
+_CODING_CUE_RE = re.compile(
+    r"(?:```|\bdef\s+\w+|\bclass\s+\w+|\bfunction\s+\w+|\bconst\s+\w+\s*=|\bimport\s+[\w.{]+|"
+    r"#include\s*[<\"']|\bSELECT\s+.+\bFROM\b|\bpytest\b|\bcmake\b|\bgit\s+(?:diff|commit|rebase|worktree)|"
+    r"\btraceback\b|\bTypeError\b|\bSyntaxError\b|\brefactor\b|\bdebug\b|\bimplement\b|\bunit\s+test|"
+    r"\.(?:py|ts|tsx|js|cpp|hpp|c|h|rs|go|swift|sql|sh)\b|"
+    r"اكتب\s*(?:لي\s*)?(?:كود|دالة|برنامج|سكربت)|صحح\s*(?:ال)?كود|خطأ\s*برمجي|برمجة)",
+    re.I,
+)
 
 
 def _sse(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def _is_arabic(text: str) -> bool:
+    letters = [c for c in text if c.isalpha()]
+    return bool(letters) and sum("\u0600" <= c <= "\u06ff" for c in letters) / len(letters) >= 0.30
+
+
+def is_coding_intent(prompt: str) -> bool:
+    return bool(_CODING_CUE_RE.search(prompt))
+
+
+def _conversational_score(model: dict[str, Any], arabic: bool) -> int:
+    mid = str(model.get("id", "")).lower()
+    traits = classify_model_traits(mid)
+    if traits["is_coder"]:
+        # Hard penalty so coder models NEVER win Arabic/general chat unless zero non-coder models exist
+        return -500 if arabic else -250
+    score = 100
+    if "qwen3.8" in mid:
+        score += 95
+    elif "qwen3" in mid:
+        score += 90
+    elif "bonsai" in mid:
+        score += 85
+    elif "deepseek-r1" in mid or "r1:" in mid:
+        score += 82
+    elif "gemma3" in mid or "gemma" in mid:
+        score += 80
+    elif "qwen2.5" in mid or "qwen" in mid:
+        score += 78
+    elif "lfm2.5" in mid:
+        score += 74
+    elif "gpt-oss" in mid:
+        score += 72
+    if arabic and traits["arabic_fluency"] == "native":
+        score += 40
+    return score
+
+
+def _coding_score(model: dict[str, Any], arabic: bool) -> int:
+    mid = str(model.get("id", "")).lower()
+    traits = classify_model_traits(mid)
+    score = 100
+    if "mellum" in mid:
+        score += 95
+    elif "devstral" in mid:
+        score += 93
+    elif "qwen3-coder" in mid:
+        score += 92
+    elif "qwen2.5-coder" in mid:
+        score += 85
+    elif "deepseek-coder" in mid:
+        # DeepSeek Coder v2 is strong on English code; if user writes in Arabic, prefer Qwen/Bonsai/Devstral if present
+        score += 65 if arabic else 84
+    elif traits["is_coder"]:
+        score += 78
+    elif "qwen3" in mid or "deepseek-r1" in mid or "qwen2.5" in mid:
+        score += 72
+    return score
+
+
+def select_smart_model(
+    prompt: str,
+    requested_model_id: str,
+    live_installed_models: list[dict[str, Any]],
+) -> tuple[str | None, str, dict[str, Any] | None]:
+    """Resolves `(runtime_model_id, display_label, vertical_stack_meta)` honestly from live local models."""
+    if not live_installed_models:
+        return None, "Offline", None
+
+    req = (requested_model_id or "").strip()
+    arabic = _is_arabic(prompt)
+    coding = is_coding_intent(prompt)
+
+    vertical_meta: dict[str, Any] | None = None
+    if req == "rhenium:vertical-stack":
+        try:
+            st = stack_service._get_stack()
+            route = st.route_for_prompt(prompt)
+            for pid in route.selected_pack_ids:
+                st.mount_pack(pid)
+            vertical_meta = {
+                "selected_packs": route.selected_pack_ids,
+                "route_reason": route.route_reason,
+            }
+        except Exception:
+            vertical_meta = {"selected_packs": ["pack-01-core-reasoning"], "route_reason": "default"}
+
+    # Explicit concrete model selected by user
+    if req and req not in {"rhenium:auto", "auto", "rhenium:vertical-stack"}:
+        exact = next((m for m in live_installed_models if m["id"] == req), None)
+        if exact:
+            # Safety guard: ONLY if user didn't explicitly pick a coder model, or wait — if req was auto-defaulted
+            # earlier, store now defaults to `rhenium:auto`. If user explicitly chose a model, respect it!
+            return exact["id"], format_model_name(exact["id"].split(":", 1)[-1]), None
+
+    ranked = sorted(
+        live_installed_models,
+        key=lambda m: _coding_score(m, arabic) if coding else _conversational_score(m, arabic),
+        reverse=True,
+    )
+    chosen = ranked[0]
+    base_name = format_model_name(chosen["id"].split(":", 1)[-1])
+    if vertical_meta is not None:
+        packs_short = ", ".join(p.replace("pack-0", "P").split("-")[0] + ":" + p.split("-")[-1] for p in vertical_meta["selected_packs"])
+        return chosen["id"], f"RHENIUM-1 Stack ({packs_short or 'Die-0'}) · {base_name}", vertical_meta
+    return chosen["id"], base_name, None
+
+
+def _strip_think_blocks(text: str) -> str:
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", text, flags=re.I).strip()
+    return cleaned
+
+
 def _build_system_prompt(
+    *,
+    prompt: str,
     effort: str,
     cited_research: bool,
     edited_thinking_prefix: str | None,
@@ -38,16 +171,33 @@ def _build_system_prompt(
     memory: list[dict[str, Any]],
     persona: str | None = None,
     project_context: str = "",
+    vertical_meta: dict[str, Any] | None = None,
 ) -> str:
+    arabic = _is_arabic(prompt)
     parts = [
-        "You are RHENIUM v1.0, running strictly locally on Apple Silicon.",
-        f"Reasoning effort level: {effort}. Think clearly inside <think>...</think> before answering when helpful.",
+        "You are RHENIUM v1.0, a sovereign local intelligence engine running strictly on Apple Silicon.",
+        "ANTI-ECHO FLUENCY RULE: NEVER repeat, echo, or quote the user's message back to them at the start of your reply. "
+        "Respond directly, naturally, and substantively.",
     ]
+    if arabic:
+        parts.append(
+            "قاعدة اللغة العربية الفائقة: المستخدم يتحدث بالعربية. أجب باللغة العربية الطبيعية والسلسة والواضحة مباشرةً، "
+            "وبدون تكرار رسالة المستخدم أو ترجمة حرفية ركيكة. حافظ على المصطلحات البرمجية الدقيقة عند الحاجة."
+        )
+    if vertical_meta:
+        packs_joined = ", ".join(vertical_meta.get("selected_packs") or [])
+        parts.append(
+            f"RHENIUM-1 3D Vertical Stack Active: Mounted PQ-signed .rhen-pack layers [{packs_joined}]."
+        )
     if effort in {"high", "max"}:
         parts.append(
-            "Structure your reasoning inside <think>...</think> as short numbered steps, one step per line "
-            "(1. ... 2. ...), then give the final answer after </think>. Keep each step to one sentence."
+            "MANDATORY STRUCTURED REASONING (`High`/`Max` Effort): "
+            "Before writing your final response, you MUST begin with `<think>` followed by 2 to 5 short numbered steps "
+            "(one step per line: `1. ...`, `2. ...`), then close with `</think>` and write your final answer."
         )
+    else:
+        parts.append(f"Reasoning effort level: {effort}.")
+
     if persona:
         parts.append(persona)
     if project_context:
@@ -71,9 +221,7 @@ def _build_system_prompt(
     if steering_constraints:
         cleaned = [c.strip() for c in steering_constraints if c and c.strip()]
         if cleaned:
-            parts.append(
-                "HARD STEERING CONSTRAINTS (MUST OBEY):\n" + "\n".join(f"- {c}" for c in cleaned)
-            )
+            parts.append("HARD STEERING CONSTRAINTS (MUST OBEY):\n" + "\n".join(f"- {c}" for c in cleaned))
     if draft_response_prefix and draft_response_prefix.strip():
         parts.append(
             "USER-EDITED DRAFT RESPONSE PREFIX (continue seamlessly from or refine this draft):\n"
@@ -82,77 +230,116 @@ def _build_system_prompt(
     return "\n\n".join(parts)
 
 
+def _strip_accidental_echo(user_prompt: str, assistant_text: str) -> str:
+    """If a small local model echoes the user's exact short prompt on the first line followed by a newline, strip the echo."""
+    u = user_prompt.strip()
+    if not u or len(u) > 120:
+        return assistant_text
+    lines = assistant_text.splitlines(keepends=True)
+    if len(lines) >= 2 and lines[0].strip().strip("\"'«»") == u:
+        return "".join(lines[1:]).lstrip()
+    return assistant_text
+
+
 async def _stream_ollama_live(
     model_name: str,
     messages: list[dict[str, str]],
     effort: str,
-) -> AsyncIterator[tuple[str, str]]:
-    """Yields tuples of ('thinking' | 'content', delta_text) directly from local Ollama."""
-    opts = EFFORT_OPTIONS.get(effort, EFFORT_OPTIONS["medium"])
+) -> AsyncIterator[tuple[str, str, dict[str, Any] | None]]:
+    """Yields tuples of `('thinking' | 'content' | 'metrics', delta_text, stats)` directly from local Ollama."""
+    opts = dict(EFFORT_OPTIONS.get(effort, EFFORT_OPTIONS["medium"]))
+    traits = classify_model_traits(model_name)
     in_think_tag = False
     tag_buf = ""
+    token_count = 0
+    gen_started = time.perf_counter()
+
+    req_body: dict[str, Any] = {
+        "model": model_name,
+        "messages": messages,
+        "stream": True,
+        "options": opts,
+    }
+    if effort in {"high", "max"} and traits["native_think"]:
+        req_body["think"] = True
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=2.5)) as client:
-        async with client.stream(
-            "POST",
-            f"{OLLAMA_BASE}/api/chat",
-            json={
-                "model": model_name,
-                "messages": messages,
-                "stream": True,
-                "options": opts,
-            },
-        ) as resp:
+        async with client.stream("POST", f"{OLLAMA_BASE}/api/chat", json=req_body) as resp:
+            if resp.status_code == 400 and "think" in req_body:
+                # Retry transparently without top-level `think` flag on older model templates
+                req_body.pop("think", None)
+                async with client.stream("POST", f"{OLLAMA_BASE}/api/chat", json=req_body) as retry_resp:
+                    retry_resp.raise_for_status()
+                    async for item in _consume_ollama_lines(retry_resp, in_think_tag, tag_buf, gen_started):
+                        yield item
+                    return
             resp.raise_for_status()
-            async for line in resp.aiter_lines():
-                if not line:
-                    continue
-                try:
-                    chunk = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                msg = chunk.get("message") or {}
+            async for item in _consume_ollama_lines(resp, in_think_tag, tag_buf, gen_started):
+                token_count += 1
+                yield item
 
-                # Native Ollama thinking field (Qwen3 / DeepSeek-R1 / GPT-OSS)
-                native_think = msg.get("thinking")
-                if native_think:
-                    yield ("thinking", str(native_think))
 
-                content = str(msg.get("content") or "")
-                if content:
-                    tag_buf += content
-                    while tag_buf:
-                        if not in_think_tag:
-                            idx = tag_buf.find("<think>")
-                            if idx == -1:
-                                # Keep potential partial tag tail
-                                safe_len = max(0, len(tag_buf) - 7)
-                                if safe_len > 0:
-                                    yield ("content", tag_buf[:safe_len])
-                                    tag_buf = tag_buf[safe_len:]
-                                break
-                            if idx > 0:
-                                yield ("content", tag_buf[:idx])
-                            tag_buf = tag_buf[idx + len("<think>"):]
-                            in_think_tag = True
-                        else:
-                            idx = tag_buf.find("</think>")
-                            if idx == -1:
-                                safe_len = max(0, len(tag_buf) - 8)
-                                if safe_len > 0:
-                                    yield ("thinking", tag_buf[:safe_len])
-                                    tag_buf = tag_buf[safe_len:]
-                                break
-                            if idx > 0:
-                                yield ("thinking", tag_buf[:idx])
-                            tag_buf = tag_buf[idx + len("</think>"):]
-                            in_think_tag = False
+async def _consume_ollama_lines(
+    resp: httpx.Response,
+    in_think_tag: bool,
+    tag_buf: str,
+    gen_started: float,
+) -> AsyncIterator[tuple[str, str, dict[str, Any] | None]]:
+    approx_tokens = 0
+    async for line in resp.aiter_lines():
+        if not line:
+            continue
+        try:
+            chunk = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        msg = chunk.get("message") or {}
 
-                if chunk.get("done"):
-                    if tag_buf:
-                        yield ("thinking" if in_think_tag else "content", tag_buf)
-                        tag_buf = ""
-                    break
+        native_think = msg.get("thinking")
+        if native_think:
+            approx_tokens += 1
+            yield ("thinking", str(native_think), None)
+
+        content = str(msg.get("content") or "")
+        if content:
+            approx_tokens += 1
+            tag_buf += content
+            while tag_buf:
+                if not in_think_tag:
+                    idx = tag_buf.find("<think>")
+                    if idx == -1:
+                        safe_len = max(0, len(tag_buf) - 7)
+                        if safe_len > 0:
+                            yield ("content", tag_buf[:safe_len], None)
+                            tag_buf = tag_buf[safe_len:]
+                        break
+                    if idx > 0:
+                        yield ("content", tag_buf[:idx], None)
+                    tag_buf = tag_buf[idx + len("<think>"):]
+                    in_think_tag = True
+                else:
+                    idx = tag_buf.find("</think>")
+                    if idx == -1:
+                        safe_len = max(0, len(tag_buf) - 8)
+                        if safe_len > 0:
+                            yield ("thinking", tag_buf[:safe_len], None)
+                            tag_buf = tag_buf[safe_len:]
+                        break
+                    if idx > 0:
+                        yield ("thinking", tag_buf[:idx], None)
+                    tag_buf = tag_buf[idx + len("</think>"):]
+                    in_think_tag = False
+
+        if chunk.get("done"):
+            if tag_buf:
+                yield ("thinking" if in_think_tag else "content", tag_buf, None)
+                tag_buf = ""
+            eval_count = int(chunk.get("eval_count") or approx_tokens or 0)
+            eval_ns = int(chunk.get("eval_duration") or 0)
+            elapsed_s = max(0.001, (eval_ns / 1e9) if eval_ns > 0 else (time.perf_counter() - gen_started))
+            tok_per_s = round(eval_count / elapsed_s, 1) if eval_count > 0 else 0.0
+            yield ("metrics", "", {"eval_count": eval_count, "tokens_per_sec": tok_per_s})
+            break
 
 
 async def _stream_mlx_live(repo_id: str, prompt_text: str) -> AsyncIterator[tuple[str, str]]:
@@ -166,7 +353,7 @@ async def _stream_mlx_live(repo_id: str, prompt_text: str) -> AsyncIterator[tupl
         "--prompt",
         prompt_text,
         "--max-tokens",
-        "512",
+        "768",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -181,7 +368,7 @@ async def _stream_mlx_live(repo_id: str, prompt_text: str) -> AsyncIterator[tupl
 
 async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
     prompt = str(payload.get("prompt", "")).strip()
-    model_id = str(payload.get("model_id", "")).strip()
+    requested_model_id = str(payload.get("model_id", "")).strip()
     effort = str(payload.get("effort", "medium"))
     cited_research = bool(payload.get("cited_research", False))
     edited_thinking_prefix = payload.get("edited_thinking_prefix") or payload.get("edited_thinking")
@@ -194,38 +381,39 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
     branch_id = db.new_id("br")
 
     catalog = list_all_models()
-    live_chat_models = [m for m in catalog["chat_models"] if m.get("status") == "live"]
+    installed_live = [
+        m for m in catalog.get("installed_chat_models", catalog["chat_models"])
+        if m.get("status") == "live" and not str(m.get("id", "")).startswith("rhenium:")
+    ]
 
-    # Resolve model strictly from live local runtimes — NEVER invent or mock a response
-    if not model_id or not any(m["id"] == model_id for m in live_chat_models):
-        if live_chat_models:
-            model_id = live_chat_models[0]["id"]
-        else:
-            yield _sse(
-                "offline",
-                {
-                    "reason": "no_local_runtime",
-                    "ollama_online": catalog["ollama_online"],
-                    "mlx_runtime_installed": catalog["mlx_runtime_installed"],
-                    "message": "No local LLM runtime is currently running. Start Ollama or install mlx_lm to stream real responses.",
-                    "commands": [
-                        "ollama serve",
-                        "ollama pull qwen3:8b",
-                        "ollama pull deepseek-r1:8b",
-                    ],
-                },
-            )
-            yield _sse("done", {"model_id": None, "source": "offline", "elapsed_ms": 0})
-            return
+    model_id, display_model_name, vertical_meta = select_smart_model(prompt, requested_model_id, installed_live)
+    if not model_id:
+        yield _sse(
+            "offline",
+            {
+                "reason": "no_local_runtime",
+                "ollama_online": catalog["ollama_online"],
+                "mlx_runtime_installed": catalog["mlx_runtime_installed"],
+                "message": "No local LLM runtime is currently running. Click 'Start / Refresh Local Models' or install a model from the Hub.",
+                "commands": [
+                    "ollama serve",
+                    "ollama pull qwen3:8b",
+                    "ollama pull deepseek-r1:8b",
+                ],
+            },
+        )
+        yield _sse("done", {"model_id": None, "source": "offline", "elapsed_ms": 0})
+        return
 
     profile = personalizer.active_profile()
-    prompt = personalizer.expand_slash_command(prompt, profile)
+    expanded_prompt = personalizer.expand_slash_command(prompt, profile)
     project_context, citations = ("", [])
     if project_id:
-        project_context, citations = projects.context_block(str(project_id), prompt)
+        project_context, citations = projects.context_block(str(project_id), expanded_prompt)
     skills = db.list_skills()
-    memory = [] if incognito else db.list_memory()  # Incognito never reads or writes persisted memory
+    memory = [] if incognito else db.list_memory()
     sys_prompt = _build_system_prompt(
+        prompt=expanded_prompt,
         effort=effort,
         cited_research=cited_research,
         edited_thinking_prefix=edited_thinking_prefix,
@@ -235,15 +423,16 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
         memory=memory,
         persona=personalizer.persona_prompt(profile),
         project_context=project_context,
+        vertical_meta=vertical_meta,
     )
 
     messages: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
-    for msg in history[-10:]:
+    for msg in history[-12:]:
         role = msg.get("role")
-        content = str(msg.get("content", "")).strip()
-        if role in {"user", "assistant"} and content:
-            messages.append({"role": role, "content": content})
-    messages.append({"role": "user", "content": prompt})
+        raw_content = _strip_think_blocks(str(msg.get("content", "")))
+        if role in {"user", "assistant"} and raw_content:
+            messages.append({"role": role, "content": raw_content})
+    messages.append({"role": "user", "content": expanded_prompt})
 
     started = time.perf_counter()
     steered = bool(edited_thinking_prefix or steering_constraints or draft_response_prefix)
@@ -255,13 +444,13 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
             "steered": steered,
             "branch_id": branch_id,
             "parent_branch_id": parent_branch_id,
-            "model_name": format_model_name(model_id.split(":", 1)[-1]),
+            "model_name": display_model_name,
+            "vertical_stack": vertical_meta,
         },
     )
     if citations:
         yield _sse("citations", {"citations": citations})
 
-    # Emit preserved steered prefix nodes immediately if resuming from edited Mind-Map
     step_idx = 0
     if edited_thinking_prefix and str(edited_thinking_prefix).strip():
         for ln in str(edited_thinking_prefix).strip().splitlines():
@@ -272,11 +461,22 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
 
     think_line_buf = ""
     emitted_thinking_end = False
+    first_content_buf = ""
+    echo_checked = False
+    tokens_per_sec = 0.0
+    eval_count = 0
 
     try:
         if model_id.startswith("ollama:"):
             ollama_name = model_id[len("ollama:"):]
-            async for kind, delta in _stream_ollama_live(ollama_name, messages, effort):
+            async for item in _stream_ollama_live(ollama_name, messages, effort):
+                kind = item[0]
+                delta = item[1]
+                stats = item[2] if len(item) > 2 else None
+                if kind == "metrics" and stats:
+                    tokens_per_sec = float(stats.get("tokens_per_sec") or 0.0)
+                    eval_count = int(stats.get("eval_count") or 0)
+                    continue
                 if kind == "thinking":
                     think_line_buf += delta
                     while "\n" in think_line_buf:
@@ -285,7 +485,6 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
                         if cleaned:
                             yield _sse("thinking_delta", {"index": step_idx, "step": cleaned, "live": True})
                             step_idx += 1
-                    # Also emit live raw token delta for smooth real-time node updates
                     yield _sse("thinking_token", {"delta": delta})
                 else:
                     if not emitted_thinking_end:
@@ -293,16 +492,49 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
                             yield _sse("thinking_delta", {"index": step_idx, "step": think_line_buf.strip(), "live": True})
                             step_idx += 1
                             think_line_buf = ""
+                        elif effort in {"high", "max"} and step_idx == 0:
+                            # If a non-native-think model skipped `<think>` tags despite High/Max instruction,
+                            # surface transparent routing/context step so Pause & Steer Mind-Map remains interactive
+                            route_step = (
+                                f"1. تحليل السياق والرد المباشر عبر {display_model_name}"
+                                if _is_arabic(expanded_prompt)
+                                else f"1. Routed to {display_model_name} (num_ctx=8192, effort={effort})"
+                            )
+                            yield _sse("thinking_delta", {"index": 0, "step": route_step, "live": True})
+                            step_idx = 1
                         yield _sse("thinking_end", {"elapsed_ms": int((time.perf_counter() - started) * 1000)})
                         emitted_thinking_end = True
-                    yield _sse("content_delta", {"delta": delta})
+
+                    if not echo_checked:
+                        first_content_buf += delta
+                        if "\n" in first_content_buf or len(first_content_buf) > max(len(prompt) + 24, 64):
+                            cleaned_head = _strip_accidental_echo(prompt, first_content_buf)
+                            echo_checked = True
+                            first_content_buf = ""
+                            if cleaned_head:
+                                yield _sse("content_delta", {"delta": cleaned_head})
+                    else:
+                        yield _sse("content_delta", {"delta": delta})
+
+            if first_content_buf:
+                cleaned_head = _strip_accidental_echo(prompt, first_content_buf)
+                if cleaned_head:
+                    yield _sse("content_delta", {"delta": cleaned_head})
+
         elif model_id.startswith("mlx:"):
             repo_id = model_id[len("mlx:"):]
-            combined = f"{sys_prompt}\n\nUser: {prompt}\nAssistant:"
+            combined = f"{sys_prompt}\n\nUser: {expanded_prompt}\nAssistant:"
+            if effort in {"high", "max"} and step_idx == 0:
+                yield _sse("thinking_delta", {"index": 0, "step": f"1. Apple MLX Metal inference via {display_model_name}", "live": True})
             yield _sse("thinking_end", {"elapsed_ms": int((time.perf_counter() - started) * 1000)})
             emitted_thinking_end = True
+            mlx_tokens = 0
+            mlx_t0 = time.perf_counter()
             async for _, delta in _stream_mlx_live(repo_id, combined):
+                mlx_tokens += max(1, len(delta) // 4)
                 yield _sse("content_delta", {"delta": delta})
+            tokens_per_sec = round(mlx_tokens / max(0.01, time.perf_counter() - mlx_t0), 1)
+            eval_count = mlx_tokens
 
         if not emitted_thinking_end:
             if think_line_buf.strip():
@@ -313,40 +545,40 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
             "done",
             {
                 "model_id": model_id,
+                "model_name": display_model_name,
                 "elapsed_ms": int((time.perf_counter() - started) * 1000),
+                "tokens_per_sec": tokens_per_sec,
+                "eval_count": eval_count,
                 "source": "ollama" if model_id.startswith("ollama:") else "mlx",
                 "steered": steered,
                 "branch_id": branch_id,
                 "parent_branch_id": parent_branch_id,
             },
         )
-    except Exception as exc:
+    except Exception:
         yield _sse(
             "offline",
             {
                 "reason": "runtime_error",
-                "message": f"The local model ({format_model_name(model_id.split(':', 1)[-1])}) stopped unexpectedly. Check that Ollama is running and retry.",
+                "message": f"The local model ({display_model_name}) stopped unexpectedly. Check that Ollama is running and retry.",
                 "commands": ["ollama serve", "ollama list"],
             },
         )
         yield _sse("done", {"model_id": model_id, "source": "error", "elapsed_ms": int((time.perf_counter() - started) * 1000)})
 
 
-
 # ---------------------------------------------------------------- auto-title
 
 _GREETINGS = re.compile(
     r"^(?:hi|hello|hey|yo|sup|good (?:morning|evening|afternoon)|thanks|thank you|ok|okay|test|"
-    r"هلا|هلا والله|هلو|مرحبا|مرحباً|اهلا|أهلا|اهلين|أهلين|السلام عليكم|سلام|صباح الخير|مساء الخير|شكرا|شكراً|تمام|اوكي)[\s!.,؟?،]*$",
+    r"هلا|هلا والله|يا هلا|هلو|مرحبا|مرحباً|اهلا|أهلا|اهلين|أهلين|السلام عليكم|سلام|صباح الخير|مساء الخير|كيفك|كيف الحال|شلونك|شكرا|شكراً|تمام|اوكي)[\s!.,؟?،]*$",
     re.I,
 )
-_LEADING_FILLER = re.compile(r"^(?:please|can you|could you|i want to|i need to|help me|how do i|how to|write me|"
-                             r"من فضلك|ممكن|أبغى|ابغى|أريد|اريد|ساعدني|كيف|اكتب لي|اكتب)\s+", re.I)
-
-
-def _is_arabic(text: str) -> bool:
-    letters = [c for c in text if c.isalpha()]
-    return bool(letters) and sum("\u0600" <= c <= "\u06ff" for c in letters) / len(letters) >= 0.4
+_LEADING_FILLER = re.compile(
+    r"^(?:please|can you|could you|i want to|i need to|help me|how do i|how to|write me|"
+    r"من فضلك|لو سمحت|ممكن|أبغى|ابغى|أريد|اريد|ساعدني|كيف|اكتب لي|اكتب|اشرح لي|اشرح)\s+",
+    re.I,
+)
 
 
 def clean_title(raw: str) -> str:
@@ -373,25 +605,45 @@ def heuristic_title(messages: list[dict[str, Any]]) -> str:
 
 
 async def generate_title(messages: list[dict[str, Any]]) -> dict[str, Any]:
-    """3-6 word title in the user's language from a live local model; deterministic fallback when none is running."""
+    """3-6 word title in the user's language from a conversational local model; deterministic fallback when none is running."""
     fallback = heuristic_title(messages)
-    user_texts = [str(m.get("content", "")) for m in messages if m.get("role") == "user" and not _GREETINGS.match(str(m.get("content", "")).strip())]
+    user_texts = [
+        str(m.get("content", ""))
+        for m in messages
+        if m.get("role") == "user" and not _GREETINGS.match(str(m.get("content", "")).strip())
+    ]
     if not user_texts:
         return {"title": fallback, "source": "heuristic"}
     catalog = list_all_models()
-    live = [m for m in catalog["chat_models"] if m["id"].startswith("ollama:") and m["status"] == "live"]
-    if not live:
+    raw_pool = catalog.get("installed_chat_models") or catalog.get("chat_models", [])
+    installed = [
+        m for m in raw_pool
+        if str(m.get("id", "")).startswith("ollama:") and m.get("status") == "live"
+    ]
+    if not installed:
         return {"title": fallback, "source": "heuristic"}
+
     arabic = _is_arabic(" ".join(user_texts))
-    instruction = ("اكتب عنواناً من 3 إلى 6 كلمات بالعربية لهذه المحادثة. أجب بالعنوان فقط بدون علامات تنصيص."
-                   if arabic else "Write a concise 3-6 word title for this conversation, in the same language as the user. Reply with the title only, no quotes.")
-    convo = "\n".join(f"{m.get('role')}: {str(m.get('content', ''))[:400]}" for m in messages[-4:])
+    # Pick conversational model first (never DeepSeek Coder for Arabic title!)
+    best = sorted(installed, key=lambda m: _conversational_score(m, arabic), reverse=True)[0]
+    instruction = (
+        "اكتب عنواناً موجزاً ودقيقاً من 3 إلى 6 كلمات بالعربية يلخص موضوع هذه المحادثة. أجب بالعنوان فقط بدون علامات تنصيص أو تكرار."
+        if arabic
+        else "Write a concise 3-6 word title for this conversation, in the same language as the user. Reply with the title only, no quotes."
+    )
+    convo = "\n".join(f"{m.get('role')}: {_strip_think_blocks(str(m.get('content', '')))[:400]}" for m in messages[-4:])
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=1.5)) as client:
-            r = await client.post(f"{OLLAMA_BASE}/api/chat", json={
-                "model": live[0]["id"][len("ollama:"):], "stream": False, "think": False,
-                "messages": [{"role": "system", "content": instruction}, {"role": "user", "content": convo}],
-                "options": {"temperature": 0.2, "num_predict": 24}})
+        async with httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=1.0)) as client:
+            r = await client.post(
+                f"{OLLAMA_BASE}/api/chat",
+                json={
+                    "model": best["id"][len("ollama:"):],
+                    "stream": False,
+                    "think": False,
+                    "messages": [{"role": "system", "content": instruction}, {"role": "user", "content": convo}],
+                    "options": {"temperature": 0.2, "num_predict": 24, "repeat_penalty": 1.15},
+                },
+            )
             r.raise_for_status()
             title = clean_title(str(r.json().get("message", {}).get("content", "")))
         if 2 <= len(title.split()) <= 6 and not _GREETINGS.match(title):

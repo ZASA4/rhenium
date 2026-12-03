@@ -940,7 +940,7 @@ export function PromptComposer({ centered = false }: Props) {
                       side="top"
                       align="end"
                       sideOffset={8}
-                      className="z-50 w-72 rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-2 shadow-xl space-y-1.5"
+                      className="z-50 w-80 max-h-[420px] overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-2 shadow-xl space-y-1.5"
                     >
                       {liveChatModels.length === 0 ? (
                         <div className="p-2 text-[12.5px] text-[var(--text-muted)] space-y-2">
@@ -958,6 +958,17 @@ export function PromptComposer({ centered = false }: Props) {
                             <span>
                               {startingModels ? t(lang, "startingModels") : t(lang, "startRefreshModels")}
                             </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModelOpen(false);
+                              openSettings("models");
+                            }}
+                            className="w-full h-8 px-3 rounded-lg border border-[var(--border-strong)] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 hover:bg-[var(--surface-subtle)] cursor-pointer"
+                          >
+                            <Plus size={13} />
+                            <span>{lang === "ar" ? "اكتشاف وتثبيت النماذج" : "Discover & Install Models"}</span>
                           </button>
                           {modelStatusNote && (
                             <div className="text-[11px] text-[var(--text-muted)]">{modelStatusNote}</div>
@@ -977,13 +988,32 @@ export function PromptComposer({ centered = false }: Props) {
                                 activeModel?.id === m.id ? "bg-[var(--surface-subtle)]" : ""
                               }`}
                             >
-                              <span className="text-[13px] font-medium text-[var(--text)]">{m.name}</span>
+                              <div className="w-full flex items-center justify-between gap-2">
+                                <span className="text-[13px] font-medium text-[var(--text)] truncate">{m.name}</span>
+                                {m.arabic_badge && (
+                                  <span className="shrink-0 rounded-full bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text)]">
+                                    {m.arabic_badge}
+                                  </span>
+                                )}
+                              </div>
                               <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                                {m.provider} · {m.ram_gb} GB
+                                {m.provider}
+                                {m.ram_gb > 0 ? ` · ${m.ram_gb} GB` : ""}
                               </span>
                             </button>
                           ))}
-                          <div className="pt-1 border-t border-[var(--border-hairline)]">
+                          <div className="pt-1 border-t border-[var(--border-hairline)] space-y-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModelOpen(false);
+                                openSettings("models");
+                              }}
+                              className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--secondary)] text-[11.5px] font-medium text-[var(--text)] hover:opacity-90 cursor-pointer"
+                            >
+                              <Plus size={12} weight="bold" />
+                              <span>{lang === "ar" ? "اكتشاف وتثبيت النماذج (2026 Hub)" : "Discover & Install Models"}</span>
+                            </button>
                             <button
                               type="button"
                               disabled={startingModels}

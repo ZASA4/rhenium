@@ -122,6 +122,7 @@ interface RheniumStore {
   modelStatusNote: string | null;
   mediaItems: MediaItem[];
   downloads: Record<string, DownloadProgress>;
+  ollamaPulls: Record<string, { status: string; percent: number | null; error?: string }>;
 
   // Personalizer (/dev)
   personalize: PersonalizeView | null;
@@ -183,10 +184,15 @@ interface RheniumStore {
   stopStreaming: () => void;
   pauseAndSteer: (messageId: string) => void;
   continueFromThoughtMap: (messageId: string, editedSteps: string[], constraints: string[]) => Promise<void>;
+  regenerateMessage: (messageId: string, overrideModelId?: string) => Promise<void>;
+  editAndResendUserMessage: (userMessageId: string, newContent: string) => Promise<void>;
   selectMessageVariant: (messageId: string, index: number) => void;
   openArtifact: (artifact: ArtifactItem) => void;
 
-  // Media actions
+  // Media & Model Hub actions
+  pullOllamaModel: (tag: string) => Promise<void>;
+  cancelOllamaPull: (tag: string) => Promise<void>;
+  deleteOllamaModel: (tag: string) => Promise<void>;
   refreshMedia: () => Promise<void>;
   refreshModels: () => Promise<void>;
   startOrRefreshLocalModels: () => Promise<void>;
@@ -245,7 +251,7 @@ export const useStore = create<RheniumStore>((set, get) => ({
   effort: "medium",
   citedMode: false,
   activeProjectId: null,
-  selectedModelId: "",
+  selectedModelId: "rhenium:auto",
   quotedText: "",
   composerDraft: "",
   isStreaming: false,
@@ -265,6 +271,7 @@ export const useStore = create<RheniumStore>((set, get) => ({
   modelStatusNote: null,
   mediaItems: [],
   downloads: {},
+  ollamaPulls: {},
 
   personalize: null,
   customizeHistory: [],
@@ -298,11 +305,11 @@ export const useStore = create<RheniumStore>((set, get) => ({
       if (persRes?.profile.theme_schedule === "light" && !prefs.theme) savedTheme = "light";
 
       const liveChat = modelsRes?.chat_models.filter((m) => m.status === "live") ?? [];
-      const firstModel = liveChat[0]?.id ?? "";
+      const autoModel = liveChat.find((m) => m.id === "rhenium:auto")?.id ?? liveChat[0]?.id ?? "rhenium:auto";
 
       set({
         modelsInfo: modelsRes,
-        selectedModelId: firstModel,
+        selectedModelId: autoModel,
         conversations: convRes.conversations,
         mediaItems: mediaRes.items,
         personalize: persRes,
@@ -633,7 +640,13 @@ export const useStore = create<RheniumStore>((set, get) => ({
       }
     }
 
-    const history = state.messages.slice(-10).map((m) => ({ role: m.role, content: m.content }));
+    const history = state.messages
+      .slice(-12)
+      .map((m) => ({
+        role: m.role,
+        content: m.role === "assistant" ? m.variants?.[m.activeVariant ?? 0]?.content ?? m.content : m.content,
+      }))
+      .filter((m) => Boolean(m.content?.trim()));
     const updateActiveVariant = (fn: (v: MessageVariant) => MessageVariant, flags?: Partial<ChatMessage>) => {
       set((s) => ({
         messages: s.messages.map((m) => {
@@ -704,7 +717,14 @@ export const useStore = create<RheniumStore>((set, get) => ({
                 { isThinking: false, isStreaming: false }
               );
             } else if (ev === "done") {
-              updateActiveVariant((v) => v, { isStreaming: false, isThinking: false });
+              updateActiveVariant(
+                (v) => ({
+                  ...v,
+                  tokensPerSec: Number(data.tokens_per_sec ?? 0) || v.tokensPerSec,
+                  evalCount: Number(data.eval_count ?? 0) || v.evalCount,
+                }),
+                { isStreaming: false, isThinking: false }
+              );
             }
           },
         },
@@ -737,20 +757,43 @@ export const useStore = create<RheniumStore>((set, get) => ({
           }),
         }).catch(() => {});
 
-        // Auto-title on first 1-2 user messages (non-incognito)
+        // Smart Auto-title whenever still using a generic/greeting title across early turns
         const userCount = finalMsgs.filter((m) => m.role === "user").length;
-        if (!get().incognitoMode && userCount <= 2) {
+        const genericTitles = new Set([
+          "New Chat",
+          "New conversation",
+          "Quick Greeting & Chat",
+          "محادثة جديدة",
+          "محادثة سريعة",
+          "ترحيب ومساعدة عامة",
+          "هلا",
+        ]);
+        if (userCount <= 4 && genericTitles.has(existingTitle.trim())) {
           const titleRes = await apiJson<{ title: string }>("/api/chat/title", {
             method: "POST",
             body: JSON.stringify({
               conversation_id: cid,
-              messages: finalMsgs.map((m) => ({ role: m.role, content: m.content })),
+              messages: finalMsgs.map((m) => ({
+                role: m.role,
+                content: m.role === "assistant" ? m.variants?.[m.activeVariant ?? 0]?.content ?? m.content : m.content,
+              })),
             }),
           }).catch(() => null);
           if (titleRes?.title) {
-            set((s) => ({
-              conversations: s.conversations.map((c) => (c.id === cid ? { ...c, title: titleRes.title } : c)),
-            }));
+            if (get().incognitoMode) {
+              await apiJson(`/api/conversations/${cid}`, {
+                method: "PUT",
+                body: JSON.stringify({
+                  title: titleRes.title,
+                  incognito: true,
+                  tree: { messages: get().messages, projectId: get().activeProjectId },
+                }),
+              }).catch(() => {});
+            } else {
+              set((s) => ({
+                conversations: s.conversations.map((c) => (c.id === cid ? { ...c, title: titleRes.title } : c)),
+              }));
+            }
           }
         }
       }
@@ -863,6 +906,196 @@ export const useStore = create<RheniumStore>((set, get) => ({
         }).catch(() => {});
       }
     }
+  },
+
+  regenerateMessage: async (messageId, overrideModelId) => {
+    const state = get();
+    const msgIdx = state.messages.findIndex((m) => m.id === messageId);
+    if (msgIdx < 0) return;
+    const prevUser = [...state.messages.slice(0, msgIdx)].reverse().find((m) => m.role === "user");
+    if (!prevUser) return;
+
+    get().stopStreaming();
+    const targetMsg = state.messages[msgIdx];
+    const currentVariant = targetMsg.variants?.[targetMsg.activeVariant ?? 0];
+    const parentBranchId = currentVariant?.branchId ?? null;
+    const newVariant: MessageVariant = {
+      branchId: uid("br"),
+      parentBranchId,
+      content: "",
+      thinkingSteps: [],
+      thinkingRaw: "",
+    };
+    const nextVariantIdx = targetMsg.variants ? targetMsg.variants.length : 1;
+    const abort = new AbortController();
+
+    set((s) => ({
+      isStreaming: true,
+      streamAbort: abort,
+      selectedModelId: overrideModelId ?? s.selectedModelId,
+      messages: s.messages.map((m) =>
+        m.id !== messageId
+          ? m
+          : {
+              ...m,
+              variants: [...(m.variants ?? []), newVariant],
+              activeVariant: nextVariantIdx,
+              content: "",
+              isStreaming: true,
+              isThinking: true,
+            }
+      ),
+    }));
+
+    const updateBranch = (fn: (v: MessageVariant) => MessageVariant, flags?: Partial<ChatMessage>) => {
+      set((s) => ({
+        messages: s.messages.map((m) => {
+          if (m.id !== messageId || !m.variants) return m;
+          const variants = [...m.variants];
+          variants[nextVariantIdx] = fn(variants[nextVariantIdx]);
+          return { ...m, ...flags, variants, content: variants[nextVariantIdx].content };
+        }),
+      }));
+    };
+
+    try {
+      await streamPostSSE(
+        "/api/chat/stream",
+        {
+          prompt: prevUser.quotedText ? `> ${prevUser.quotedText}\n\n${prevUser.content}` : prevUser.content,
+          model_id: overrideModelId ?? state.selectedModelId,
+          effort: state.effort,
+          cited_research: state.citedMode,
+          parent_branch_id: parentBranchId,
+          history: state.messages
+            .slice(0, Math.max(0, msgIdx - 1))
+            .map((m) => ({
+              role: m.role,
+              content: m.role === "assistant" ? m.variants?.[m.activeVariant ?? 0]?.content ?? m.content : m.content,
+            })),
+          lang: state.lang,
+          incognito: state.incognitoMode,
+          project_id: state.activeProjectId,
+        },
+        {
+          onEvent: (ev, data) => {
+            if (ev === "thinking_start") {
+              updateBranch((v) => ({
+                ...v,
+                branchId: String(data.branch_id ?? v.branchId),
+                modelId: String(data.model_id ?? ""),
+                modelName: String(data.model_name ?? ""),
+              }));
+            } else if (ev === "thinking_delta") {
+              const step = String(data.step ?? "").trim();
+              if (step) updateBranch((v) => ({ ...v, thinkingSteps: [...v.thinkingSteps, step] }));
+            } else if (ev === "thinking_token") {
+              updateBranch((v) => ({ ...v, thinkingRaw: (v.thinkingRaw ?? "") + String(data.delta ?? "") }));
+            } else if (ev === "thinking_end") {
+              updateBranch((v) => ({ ...v, thinkingElapsedMs: Number(data.elapsed_ms ?? 0) }), { isThinking: false });
+            } else if (ev === "content_delta") {
+              updateBranch((v) => ({ ...v, content: v.content + String(data.delta ?? "") }), { isThinking: false });
+            } else if (ev === "done") {
+              updateBranch(
+                (v) => ({
+                  ...v,
+                  tokensPerSec: Number(data.tokens_per_sec ?? 0) || v.tokensPerSec,
+                  evalCount: Number(data.eval_count ?? 0) || v.evalCount,
+                }),
+                { isStreaming: false, isThinking: false }
+              );
+            }
+          },
+        },
+        abort.signal
+      );
+    } catch {
+      updateBranch((v) => v, { isStreaming: false, isThinking: false });
+    } finally {
+      set({ isStreaming: false, streamAbort: null });
+      const cid = get().activeConversationId;
+      if (cid) {
+        const title = get().conversations.find((c) => c.id === cid)?.title ?? "New Chat";
+        apiJson(`/api/conversations/${cid}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            title,
+            incognito: get().incognitoMode,
+            tree: { messages: get().messages, projectId: get().activeProjectId },
+          }),
+        }).catch(() => {});
+      }
+    }
+  },
+
+  editAndResendUserMessage: async (userMessageId, newContent) => {
+    const clean = newContent.trim();
+    if (!clean) return;
+    const state = get();
+    const idx = state.messages.findIndex((m) => m.id === userMessageId && m.role === "user");
+    if (idx < 0) return;
+    const priorMessages = state.messages.slice(0, idx);
+    set({ messages: priorMessages });
+    await get().sendMessage(clean, state.messages[idx].attachments);
+  },
+
+  pullOllamaModel: async (tag) => {
+    set((s) => ({ ollamaPulls: { ...s.ollamaPulls, [tag]: { status: "Starting pull…", percent: 0 } } }));
+    try {
+      await streamPostSSE(
+        "/api/models/pull",
+        { tag },
+        {
+          onEvent: (ev, data) => {
+            if (ev === "progress") {
+              set((s) => ({
+                ollamaPulls: {
+                  ...s.ollamaPulls,
+                  [tag]: {
+                    status: String(data.status ?? "Downloading…"),
+                    percent: data.percent != null ? Number(data.percent) : null,
+                  },
+                },
+              }));
+            } else if (ev === "error") {
+              set((s) => ({
+                ollamaPulls: {
+                  ...s.ollamaPulls,
+                  [tag]: { status: "Failed", percent: null, error: String(data.message ?? "Pull failed") },
+                },
+              }));
+            } else if (ev === "done" || ev === "cancelled") {
+              set((s) => {
+                const next = { ...s.ollamaPulls };
+                delete next[tag];
+                return { ollamaPulls: next };
+              });
+              void get().refreshModels();
+            }
+          },
+        }
+      );
+    } catch {
+      set((s) => {
+        const next = { ...s.ollamaPulls };
+        delete next[tag];
+        return { ollamaPulls: next };
+      });
+    }
+  },
+
+  cancelOllamaPull: async (tag) => {
+    await apiJson("/api/models/pull/cancel", { method: "POST", body: JSON.stringify({ tag }) }).catch(() => {});
+    set((s) => {
+      const next = { ...s.ollamaPulls };
+      delete next[tag];
+      return { ollamaPulls: next };
+    });
+  },
+
+  deleteOllamaModel: async (tag) => {
+    await apiJson(`/api/models/ollama/${encodeURIComponent(tag)}`, { method: "DELETE" }).catch(() => {});
+    await get().refreshModels();
   },
 
   refreshMedia: async () => {

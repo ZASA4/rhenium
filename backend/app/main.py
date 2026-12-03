@@ -226,6 +226,30 @@ def api_models_start() -> dict[str, Any]:
     return models.start_or_refresh_local_models()
 
 
+class ModelPullRequest(BaseModel):
+    tag: str = Field(min_length=2, max_length=120)
+
+
+@app.post("/api/models/pull")
+async def api_models_pull(req: ModelPullRequest) -> StreamingResponse:
+    return StreamingResponse(models.stream_ollama_pull(req.tag.strip()), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@app.post("/api/models/pull/cancel")
+def api_models_pull_cancel(req: ModelPullRequest) -> dict[str, Any]:
+    return models.cancel_ollama_pull(req.tag.strip())
+
+
+@app.delete("/api/models/ollama/{tag:path}")
+def api_models_ollama_delete(tag: str) -> dict[str, Any]:
+    try:
+        return models.delete_ollama_model(tag)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 class StackMountRequest(BaseModel):
     pack_id: str = Field(min_length=2, max_length=64)
     mounted: bool = True

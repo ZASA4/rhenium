@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { Streamdown } from "streamdown";
 import {
+  ArrowsClockwise,
+  ArrowsLeftRight,
   Brain,
   CaretDown,
   CaretLeft,
@@ -8,10 +11,17 @@ import {
   Check,
   Code,
   Copy,
+  DownloadSimple,
+  Eye,
   GitBranch,
+  ListNumbers,
   LockSimple,
   Pause,
+  PencilSimple,
   Quotes,
+  SpeakerHigh,
+  Stop,
+  TextAlignLeft,
   WarningCircle,
 } from "@phosphor-icons/react";
 import { t } from "../i18n";
@@ -21,6 +31,31 @@ import type { ArtifactItem, ChatMessage } from "../types";
 
 const CODE_BLOCK_RE = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g;
 
+const EXT_MAP: Record<string, string> = {
+  python: "py",
+  py: "py",
+  typescript: "ts",
+  ts: "ts",
+  tsx: "tsx",
+  javascript: "js",
+  js: "js",
+  jsx: "jsx",
+  cpp: "cpp",
+  "c++": "cpp",
+  c: "c",
+  swift: "swift",
+  rust: "rs",
+  go: "go",
+  html: "html",
+  css: "css",
+  svg: "svg",
+  mermaid: "mmd",
+  json: "json",
+  sql: "sql",
+  bash: "sh",
+  sh: "sh",
+};
+
 function extractArtifacts(content: string, messageId: string): ArtifactItem[] {
   const out: ArtifactItem[] = [];
   let match: RegExpExecArray | null;
@@ -29,24 +64,175 @@ function extractArtifacts(content: string, messageId: string): ArtifactItem[] {
   while ((match = CODE_BLOCK_RE.exec(content)) !== null) {
     const language = (match[1] || "text").toLowerCase();
     const code = match[2].trim();
-    if (code.length >= 60 || ["html", "svg", "mermaid", "tsx", "jsx", "python", "typescript", "css"].includes(language)) {
+    if (code.length >= 40 || ["html", "svg", "mermaid", "tsx", "jsx", "python", "typescript", "css"].includes(language)) {
       idx += 1;
       out.push({
         id: `${messageId}_art_${idx}`,
         title:
           language === "html"
-            ? "HTML Preview"
+            ? "HTML Live Preview"
             : language === "svg"
             ? "SVG Graphic"
             : language === "mermaid"
             ? "Mermaid Diagram"
-            : `${language.toUpperCase()} Artifact #${idx}`,
+            : `${language.toUpperCase()} Snippet #${idx}`,
         language,
         code,
       });
     }
   }
   return out;
+}
+
+type ContentSegment =
+  | { kind: "markdown"; text: string }
+  | { kind: "code"; language: string; code: string; index: number };
+
+function splitMarkdownAndCodeBlocks(content: string): ContentSegment[] {
+  const segments: ContentSegment[] = [];
+  let lastIdx = 0;
+  let blockIndex = 0;
+  let match: RegExpExecArray | null;
+  CODE_BLOCK_RE.lastIndex = 0;
+  while ((match = CODE_BLOCK_RE.exec(content)) !== null) {
+    if (match.index > lastIdx) {
+      segments.push({ kind: "markdown", text: content.slice(lastIdx, match.index) });
+    }
+    blockIndex += 1;
+    segments.push({
+      kind: "code",
+      language: (match[1] || "text").toLowerCase(),
+      code: match[2].replace(/\n$/, ""),
+      index: blockIndex,
+    });
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx < content.length) {
+    segments.push({ kind: "markdown", text: content.slice(lastIdx) });
+  }
+  return segments;
+}
+
+function RichCodeBlock({
+  messageId,
+  language,
+  code,
+  index,
+  onPreview,
+}: {
+  messageId: string;
+  language: string;
+  code: string;
+  index: number;
+  onPreview: (art: ArtifactItem) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [showLines, setShowLines] = useState(true);
+  const [wrapLines, setWrapLines] = useState(false);
+
+  const lines = useMemo(() => code.split("\n"), [code]);
+  const canPreview = ["html", "svg", "mermaid"].includes(language);
+
+  const copyCode = async () => {
+    await navigator.clipboard.writeText(code).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1400);
+  };
+
+  const downloadCode = () => {
+    const ext = EXT_MAP[language] || "txt";
+    const blob = new Blob([code], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `rhenium_snippet_${index}.${ext}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div dir="ltr" className="my-2.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] overflow-hidden text-left">
+      <div className="h-8 px-3 bg-[var(--surface-subtle)] border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
+        <span className="font-mono font-semibold uppercase tracking-wide text-[var(--text)]">
+          {language || "text"}
+        </span>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setShowLines((v) => !v)}
+            title="Toggle line numbers"
+            className={`h-6 px-1.5 rounded inline-flex items-center gap-1 cursor-pointer ${
+              showLines ? "bg-[var(--secondary)] text-[var(--text)]" : "hover:text-[var(--text)]"
+            }`}
+          >
+            <ListNumbers size={13} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setWrapLines((v) => !v)}
+            title="Toggle line wrap"
+            className={`h-6 px-1.5 rounded inline-flex items-center gap-1 cursor-pointer ${
+              wrapLines ? "bg-[var(--secondary)] text-[var(--text)]" : "hover:text-[var(--text)]"
+            }`}
+          >
+            <TextAlignLeft size={13} />
+          </button>
+          {canPreview && (
+            <button
+              type="button"
+              onClick={() =>
+                onPreview({
+                  id: `${messageId}_art_${index}`,
+                  title: `${language.toUpperCase()} Live Preview`,
+                  language,
+                  code,
+                })
+              }
+              className="h-6 px-2 rounded bg-[var(--primary)] text-[var(--primary-fg)] inline-flex items-center gap-1 font-medium cursor-pointer"
+            >
+              <Eye size={12.5} />
+              <span>Live Preview</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={downloadCode}
+            title="Download file"
+            className="h-6 px-1.5 rounded hover:text-[var(--text)] inline-flex items-center gap-1 cursor-pointer"
+          >
+            <DownloadSimple size={13} />
+          </button>
+          <button
+            type="button"
+            onClick={() => void copyCode()}
+            className="h-6 px-2 rounded hover:bg-[var(--secondary)] hover:text-[var(--text)] inline-flex items-center gap-1 cursor-pointer"
+          >
+            {copied ? <Check size={12.5} /> : <Copy size={12.5} />}
+            <span>{copied ? "Copied" : "Copy"}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className={`p-3 font-mono text-[12.5px] leading-relaxed overflow-x-auto ${wrapLines ? "whitespace-pre-wrap break-words" : "whitespace-pre"}`}>
+        {showLines ? (
+          <table className="w-full border-collapse">
+            <tbody>
+              {lines.map((ln, idx) => (
+                <tr key={idx}>
+                  <td className="select-none pe-3 text-right text-[11px] text-[var(--text-muted)] opacity-65 w-8 align-top tabular-nums">
+                    {idx + 1}
+                  </td>
+                  <td className="text-[var(--text)] align-top">{ln || " "}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <code className="text-[var(--text)]">{code}</code>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function BidiParagraph({ text }: { text: string }) {
@@ -71,10 +257,13 @@ export function ChatStream() {
   const {
     lang,
     messages,
+    modelsInfo,
     incognitoMode,
     pauseAndSteer,
     setContextPanel,
     selectMessageVariant,
+    regenerateMessage,
+    editAndResendUserMessage,
     openArtifact,
     setQuotedText,
   } = useStore();
@@ -83,11 +272,27 @@ export function ChatStream() {
   const containerRef = useRef<HTMLDivElement>(null);
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
   const [quotePopup, setQuotePopup] = useState<{ text: string; x: number; y: number } | null>(null);
+
+  const liveModels = useMemo(
+    () => (modelsInfo?.chat_models ?? []).filter((m) => m.status === "live"),
+    [modelsInfo]
+  );
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length, messages[messages.length - 1]?.content]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   // Select-to-Quote inside assistant replies
   useEffect(() => {
@@ -122,6 +327,24 @@ export function ChatStream() {
     setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1500);
   };
 
+  const handleReadAloud = (id: string, text: string, dir: "rtl" | "ltr") => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    if (speakingId === id) {
+      window.speechSynthesis.cancel();
+      setSpeakingId(null);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const cleanText = text.replace(/```[\s\S]*?```/g, " ").replace(/[#*_`>]/g, "").trim();
+    if (!cleanText) return;
+    const utter = new SpeechSynthesisUtterance(cleanText);
+    utter.lang = dir === "rtl" ? "ar-SA" : "en-US";
+    utter.onend = () => setSpeakingId((prev) => (prev === id ? null : prev));
+    utter.onerror = () => setSpeakingId((prev) => (prev === id ? null : prev));
+    setSpeakingId(id);
+    window.speechSynthesis.speak(utter);
+  };
+
   return (
     <div ref={containerRef} className="flex-1 overflow-y-auto px-4 sm:px-6 pt-6 pb-8">
       {/* Floating Select-to-Quote pill */}
@@ -154,16 +377,88 @@ export function ChatStream() {
         )}
         {messages.map((msg: ChatMessage) => {
           if (msg.role === "user") {
+            const isEditing = editingUserId === msg.id;
+            const userDir = detectDominantDirection(msg.content);
             return (
-              <div key={msg.id} className="flex justify-end">
-                <div className="max-w-[82%] rounded-2xl bg-[var(--secondary)] px-4 py-2.5 text-[var(--text)]">
-                  {msg.quotedText && (
-                    <div className="mb-1.5 border-s-2 border-[var(--user-accent)] ps-2 text-[12px] text-[var(--text-muted)] line-clamp-2 bidi-auto">
-                      {msg.quotedText}
+              <div key={msg.id} className="group flex flex-col items-end gap-1">
+                {isEditing ? (
+                  <div className="w-full max-w-[85%] rounded-2xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-3 space-y-2">
+                    <textarea
+                      dir={detectDominantDirection(editDraft || msg.content)}
+                      value={editDraft}
+                      onChange={(e) => setEditDraft(e.target.value)}
+                      rows={3}
+                      className="w-full resize-none rounded-lg bg-[var(--bg)] border border-[var(--border-hairline)] p-2 text-[13.5px] text-[var(--text)] focus:outline-none"
+                    />
+                    <div className="flex items-center justify-end gap-1.5 text-[12px]">
+                      <button
+                        type="button"
+                        onClick={() => setEditingUserId(null)}
+                        className="h-7 px-2.5 rounded-lg border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                      >
+                        {t(lang, "cancel")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = editDraft.trim();
+                          setEditingUserId(null);
+                          if (next) void editAndResendUserMessage(msg.id, next);
+                        }}
+                        className="h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] font-medium cursor-pointer"
+                      >
+                        {lang === "ar" ? "تعديل وإعادة إرسال" : "Save & Resend"}
+                      </button>
                     </div>
-                  )}
-                  <BidiParagraph text={msg.content} />
-                </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="max-w-[82%] rounded-2xl bg-[var(--secondary)] px-4 py-2.5 text-[var(--text)]">
+                      {msg.quotedText && (
+                        <div className="mb-1.5 border-s-2 border-[var(--user-accent)] ps-2 text-[12px] text-[var(--text-muted)] line-clamp-2 bidi-auto">
+                          {msg.quotedText}
+                        </div>
+                      )}
+                      {msg.attachments && msg.attachments.length > 0 && (
+                        <div className="mb-1.5 flex flex-wrap gap-1">
+                          {msg.attachments.map((att, idx) => (
+                            <span
+                              key={idx}
+                              className="inline-flex items-center gap-1 rounded-md bg-[var(--bg)] px-2 py-0.5 text-[11px] font-mono text-[var(--text-muted)]"
+                            >
+                              {att.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <BidiParagraph text={msg.content} />
+                    </div>
+                    <div
+                      dir={userDir}
+                      className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-2 px-1 text-[11px] text-[var(--text-muted)]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingUserId(msg.id);
+                          setEditDraft(msg.content);
+                        }}
+                        className="inline-flex items-center gap-1 hover:text-[var(--text)] cursor-pointer"
+                      >
+                        <PencilSimple size={12} />
+                        <span>{lang === "ar" ? "تعديل" : "Edit & Resend"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopy(msg.id, msg.content)}
+                        className="inline-flex items-center gap-1 hover:text-[var(--text)] cursor-pointer"
+                      >
+                        {copiedId === msg.id ? <Check size={12} /> : <Copy size={12} />}
+                        <span>{copiedId === msg.id ? t(lang, "copied") : t(lang, "copy")}</span>
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             );
           }
@@ -180,12 +475,13 @@ export function ChatStream() {
           const isThoughtOpen = Boolean(expandedThinking[msg.id]);
           const artifacts = !msg.isStreaming ? extractArtifacts(content, msg.id) : [];
           const dir = detectDominantDirection(content || steps.join(" "));
+          const segments = !msg.isStreaming && content.includes("```") ? splitMarkdownAndCodeBlocks(content) : null;
 
           return (
             <div key={msg.id} className="flex flex-col gap-2">
-              {/* Quiet Live Thinking Pill + Pause & Steer */}
+              {/* Quiet Live Thinking Pill + Pause & Steer (BiDi-aligned to message reading direction) */}
               {hasThinking && (
-                <div className="flex flex-wrap items-center gap-2">
+                <div dir={dir} className="flex flex-wrap items-center justify-start gap-2">
                   <button
                     type="button"
                     onClick={() =>
@@ -217,23 +513,24 @@ export function ChatStream() {
                       <span>{t(lang, "pauseAndSteer")}</span>
                     </button>
                   ) : (
-                    steps.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setContextPanel({ kind: "thought", messageId: msg.id })}
-                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[12px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
-                      >
-                        <GitBranch size={12} />
-                        <span>{t(lang, "thoughtMap")}</span>
-                      </button>
-                    )
+                    <button
+                      type="button"
+                      onClick={() => setContextPanel({ kind: "thought", messageId: msg.id })}
+                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[12px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                    >
+                      <GitBranch size={12} />
+                      <span>{t(lang, "thoughtMap")}</span>
+                    </button>
                   )}
                 </div>
               )}
 
               {/* Expanded inline thinking preview */}
               {isThoughtOpen && hasThinking && (
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-3.5 py-2.5 text-[12.5px] text-[var(--text-muted)] space-y-1">
+                <div
+                  dir={dir}
+                  className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-3.5 py-2.5 text-[12.5px] text-[var(--text-muted)] space-y-1"
+                >
                   {steps.length > 0 ? (
                     steps.map((s, i) => (
                       <div key={i} className="bidi-auto leading-relaxed">
@@ -269,16 +566,35 @@ export function ChatStream() {
                 </div>
               )}
 
-              {/* Streamdown rendered assistant reply */}
+              {/* Rendered assistant reply with Claude/Cursor-grade interactive code blocks */}
               {content && (
                 <div dir={dir} className="rhenium-prose">
-                  <Streamdown isAnimating={Boolean(msg.isStreaming)}>{content}</Streamdown>
+                  {segments ? (
+                    segments.map((seg, idx) =>
+                      seg.kind === "code" ? (
+                        <RichCodeBlock
+                          key={idx}
+                          messageId={msg.id}
+                          language={seg.language}
+                          code={seg.code}
+                          index={seg.index}
+                          onPreview={openArtifact}
+                        />
+                      ) : seg.text.trim() ? (
+                        <Streamdown key={idx} isAnimating={false}>
+                          {seg.text}
+                        </Streamdown>
+                      ) : null
+                    )
+                  ) : (
+                    <Streamdown isAnimating={Boolean(msg.isStreaming)}>{content}</Streamdown>
+                  )}
                 </div>
               )}
 
-              {/* Clickable Artifact Cards (auto-open organic contextual side panel) */}
+              {/* Clickable Preview Artifact Cards */}
               {artifacts.length > 0 && (
-                <div className="flex flex-wrap gap-2 pt-1">
+                <div dir={dir} className="flex flex-wrap justify-start gap-2 pt-1">
                   {artifacts.map((art) => (
                     <button
                       key={art.id}
@@ -296,7 +612,7 @@ export function ChatStream() {
 
               {/* Inline Project Citations */}
               {variant?.citations && variant.citations.length > 0 && (
-                <div className="pt-1 flex flex-wrap items-center gap-1.5">
+                <div dir={dir} className="pt-1 flex flex-wrap items-center justify-start gap-1.5">
                   <span className="text-[11.5px] text-[var(--text-muted)]">{t(lang, "sources")}:</span>
                   {variant.citations.map((cit) => (
                     <span
@@ -311,11 +627,14 @@ export function ChatStream() {
                 </div>
               )}
 
-              {/* Subtle message footer: branch navigator < 1 / 2 > + copy + model name */}
+              {/* BiDi-Aligned Full Message Action Bar (`rtl` -> right, `ltr` -> left) */}
               {!msg.isStreaming && content && (
-                <div className="flex items-center gap-2 pt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                <div
+                  dir={dir}
+                  className="flex flex-wrap items-center justify-start gap-2.5 pt-1 text-[11.5px] text-[var(--text-muted)]"
+                >
                   {variants.length > 1 && (
-                    <div className="inline-flex items-center gap-1 rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 tabular-nums">
+                    <div dir="ltr" className="inline-flex items-center gap-1 rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 tabular-nums">
                       <button
                         type="button"
                         disabled={activeIdx === 0}
@@ -347,7 +666,73 @@ export function ChatStream() {
                     <span>{copiedId === msg.id ? t(lang, "copied") : t(lang, "copy")}</span>
                   </button>
 
-                  {variant?.modelName && <span>· {variant.modelName}</span>}
+                  <button
+                    type="button"
+                    onClick={() => void regenerateMessage(msg.id)}
+                    className="inline-flex items-center gap-1 hover:text-[var(--text)] transition-colors cursor-pointer"
+                  >
+                    <ArrowsClockwise size={13} />
+                    <span>{dir === "rtl" ? "إعادة التوليد" : "Regenerate"}</span>
+                  </button>
+
+                  {liveModels.length > 0 && (
+                    <DropdownMenu.Root>
+                      <DropdownMenu.Trigger asChild>
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 hover:text-[var(--text)] transition-colors cursor-pointer"
+                        >
+                          <ArrowsLeftRight size={13} />
+                          <span>{dir === "rtl" ? "تبديل النموذج" : "Switch Model"}</span>
+                        </button>
+                      </DropdownMenu.Trigger>
+                      <DropdownMenu.Portal>
+                        <DropdownMenu.Content
+                          side="top"
+                          align="start"
+                          sideOffset={6}
+                          className="z-50 w-64 rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-1.5 shadow-xl text-[12px]"
+                        >
+                          {liveModels.map((m) => (
+                            <DropdownMenu.Item
+                              key={m.id}
+                              onSelect={() => void regenerateMessage(msg.id, m.id)}
+                              className="flex flex-col items-start px-2.5 py-1.5 rounded-lg outline-none hover:bg-[var(--surface-subtle)] cursor-pointer"
+                            >
+                              <span className="font-medium text-[var(--text)]">{m.name}</span>
+                              <span className="text-[10.5px] text-[var(--text-muted)]">{m.provider}</span>
+                            </DropdownMenu.Item>
+                          ))}
+                        </DropdownMenu.Content>
+                      </DropdownMenu.Portal>
+                    </DropdownMenu.Root>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setContextPanel({ kind: "thought", messageId: msg.id })}
+                    className="inline-flex items-center gap-1 hover:text-[var(--text)] transition-colors cursor-pointer"
+                  >
+                    <GitBranch size={13} />
+                    <span>{dir === "rtl" ? "خريطة التفكير" : t(lang, "thoughtMap")}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleReadAloud(msg.id, content, dir)}
+                    className="inline-flex items-center gap-1 hover:text-[var(--text)] transition-colors cursor-pointer"
+                  >
+                    {speakingId === msg.id ? <Stop size={13} weight="fill" /> : <SpeakerHigh size={13} />}
+                    <span>{speakingId === msg.id ? (dir === "rtl" ? "إيقاف" : "Stop") : dir === "rtl" ? "قراءة صوتية" : "Read Aloud"}</span>
+                  </button>
+
+                  {variant?.tokensPerSec ? (
+                    <span dir="ltr" className="font-mono tabular-nums text-[11px]">
+                      · {variant.tokensPerSec.toFixed(1)} tok/s
+                    </span>
+                  ) : null}
+
+                  {variant?.modelName && <span dir="ltr">· {variant.modelName}</span>}
                 </div>
               )}
             </div>

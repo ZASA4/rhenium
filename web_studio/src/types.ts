@@ -32,6 +32,7 @@ export interface VideoExportResult {
 
 export interface ModelInfo {
   id: string;
+  ollama_tag?: string;
   name: string;
   family: string;
   category: "chat" | "video" | "image";
@@ -40,6 +41,12 @@ export interface ModelInfo {
   size_bytes?: number;
   parameter_size?: string | null;
   quantization?: string | null;
+  fit_18gb?: "optimal" | "tight" | "heavy";
+  arabic_fluency?: string;
+  arabic_badge?: string;
+  mounted_packs?: string[];
+  is_coder?: boolean;
+  native_think?: boolean;
   status: string;
   weights_installed: boolean;
   runtime_installed?: boolean;
@@ -49,9 +56,30 @@ export interface ModelInfo {
   capabilities: string[];
 }
 
+export interface HubModelEntry {
+  hub_id: string;
+  ollama_tag: string;
+  fallback_tag?: string;
+  name: string;
+  provider: string;
+  ram_gb: number;
+  context_window: string;
+  fit_18gb: "optimal" | "tight";
+  fit_label: string;
+  arabic_fluency: string;
+  arabic_badge: string;
+  role: string;
+  license: string;
+  description: string;
+  installed: boolean;
+  downloading?: boolean;
+}
+
 export interface ModelsResponse {
   models: ModelInfo[];
   chat_models: ModelInfo[];
+  installed_chat_models?: ModelInfo[];
+  hub_catalog?: HubModelEntry[];
   ollama_online: boolean;
   ollama_count: number;
   mlx_runtime_installed: boolean;
@@ -80,6 +108,8 @@ export interface MessageVariant {
   thinkingSteps: string[];
   thinkingRaw?: string;
   thinkingElapsedMs?: number;
+  tokensPerSec?: number;
+  evalCount?: number;
   modelId?: string;
   modelName?: string;
   steered?: boolean;

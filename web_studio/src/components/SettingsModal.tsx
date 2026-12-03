@@ -246,6 +246,10 @@ export function SettingsModal() {
     modelStatusNote,
     startOrRefreshLocalModels,
     downloads,
+    ollamaPulls,
+    pullOllamaModel,
+    cancelOllamaPull,
+    deleteOllamaModel,
     startWeightDownload,
     cancelWeightDownload,
     removeWeights,
@@ -375,7 +379,8 @@ export function SettingsModal() {
   };
 
   const mediaModels = (modelsInfo?.models ?? []).filter((m) => m.category !== "chat");
-  const chatModels = modelsInfo?.chat_models ?? [];
+  const installedChatModels = modelsInfo?.installed_chat_models ?? (modelsInfo?.chat_models ?? []).filter((m) => !m.id.startsWith("rhenium:"));
+  const hubCatalog = modelsInfo?.hub_catalog ?? [];
   const bench = extractEngineDashboard(
     engineMetrics?.block2.data ?? null,
     engineMetrics?.block3.data ?? null
@@ -527,31 +532,139 @@ export function SettingsModal() {
                   {modelStatusNote && (
                     <div className="text-[11.5px] text-[var(--text-muted)]">{modelStatusNote}</div>
                   )}
-                  {chatModels.length === 0 ? (
+                  {installedChatModels.length === 0 ? (
                     <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3.5 text-[12.5px] text-[var(--text-muted)]">
                       {t(lang, "offlineHint")}
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      {chatModels.map((m) => (
+                      {installedChatModels.map((m) => (
                         <div
                           key={m.id}
-                          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-3.5 py-2.5 flex items-center justify-between"
+                          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] px-3.5 py-2.5 flex items-center justify-between gap-3"
                         >
-                          <div>
-                            <div className="text-[13.5px] font-medium">{m.name}</div>
-                            <div className="text-[11.5px] text-[var(--text-muted)]">
-                              {m.provider} · {m.ram_gb} GB
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[13.5px] font-medium">{m.name}</span>
+                              {m.arabic_badge && (
+                                <span className="rounded-full bg-[var(--secondary)] px-2 py-0.5 text-[10.5px] font-medium">
+                                  {m.arabic_badge}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11.5px] text-[var(--text-muted)] tabular-nums">
+                              {m.provider} · {m.ram_gb} GB · 18GB M3 Pro: {m.fit_18gb === "optimal" ? "Optimal" : "Fits"}
                             </div>
                           </div>
-                          <span className="rounded-full bg-[var(--secondary)] px-2.5 py-0.5 text-[11px] font-medium">
-                            {m.status === "live" ? "Ready" : m.status}
-                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="rounded-full bg-[var(--secondary)] px-2.5 py-0.5 text-[11px] font-medium">
+                              {m.status === "live" ? "Ready" : m.status}
+                            </span>
+                            {m.ollama_tag && (
+                              <button
+                                type="button"
+                                onClick={() => void deleteOllamaModel(m.ollama_tag!)}
+                                title="Delete local model"
+                                className="h-7 w-7 inline-flex items-center justify-center rounded-lg border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                              >
+                                <Trash size={13} />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
                   )}
                 </div>
+
+                {/* 2026 Top-20 Open Local Model Hub (+ Discover & Install Models) */}
+                {hubCatalog.length > 0 && (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                        + Discover &amp; Install Models · 2026 Open Local Hub (18GB M3 Pro Tuned)
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2">
+                      {hubCatalog.map((hm) => {
+                        const pull = ollamaPulls[hm.ollama_tag];
+                        return (
+                          <div
+                            key={hm.hub_id}
+                            className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3 space-y-2"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="space-y-1 min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-[13px] font-semibold text-[var(--text)]">{hm.name}</span>
+                                  <span className="rounded-full bg-[var(--secondary)] px-2 py-0.5 text-[10.5px] font-mono tabular-nums">
+                                    {hm.fit_label}
+                                  </span>
+                                  <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg)] px-2 py-0.5 text-[10.5px] font-medium">
+                                    {hm.arabic_badge}
+                                  </span>
+                                  <span className="text-[10.5px] font-mono text-[var(--text-muted)]">
+                                    {hm.context_window} · {hm.license}
+                                  </span>
+                                </div>
+                                <div className="text-[11.5px] text-[var(--text-muted)]">{hm.description}</div>
+                              </div>
+
+                              <div className="shrink-0">
+                                {pull ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void cancelOllamaPull(hm.ollama_tag)}
+                                    className="h-7 px-3 rounded-lg border border-[var(--border-strong)] text-[11.5px] cursor-pointer"
+                                  >
+                                    {t(lang, "cancel")}
+                                  </button>
+                                ) : hm.installed ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="rounded-full bg-[var(--secondary)] px-2.5 py-0.5 text-[11px] font-medium">
+                                      Installed
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => void deleteOllamaModel(hm.ollama_tag)}
+                                      className="h-7 px-2 rounded-lg border border-[var(--border-hairline)] text-[11px] text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                                    >
+                                      Delete
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => void pullOllamaModel(hm.ollama_tag)}
+                                    className="h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <DownloadSimple size={13} />
+                                    <span>Install</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {pull && (
+                              <div className="space-y-1">
+                                <div className="flex justify-between text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+                                  <span>{pull.error ? pull.error : pull.status}</span>
+                                  <span>{pull.percent != null ? `${pull.percent.toFixed(1)}%` : ""}</span>
+                                </div>
+                                <div className="h-1.5 rounded-full bg-[var(--secondary)] overflow-hidden">
+                                  <div
+                                    className="h-full bg-[var(--primary)] transition-all"
+                                    style={{ width: `${pull.percent ?? 8}%` }}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* RHENIUM-1 3D Vertical Stacked Evolutionary Architecture */}
                 <div className="space-y-2.5">

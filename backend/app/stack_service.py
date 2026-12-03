@@ -26,7 +26,7 @@ from model_forge.vertical_stack.stack_engine import VerticalModelStack
 from . import db, models, paths
 
 _SAFE_ID = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$")
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 _STACK_INSTANCE: VerticalModelStack | None = None
 _STACK_DATA_ROOT: str = ""
 
@@ -81,6 +81,24 @@ def _get_stack() -> VerticalModelStack:
     _STACK_INSTANCE = inst
     _STACK_DATA_ROOT = marker
     return inst
+
+
+def mounted_pack_labels() -> list[str]:
+    """Lightweight lock-safe query of mounted `.rhen-pack` sectors for `models.list_all_models()`."""
+    sector_short = {
+        "core_reasoning": "Reasoning",
+        "systems_code": "Code",
+        "arabic_bilingual": "Arabic",
+        "formal_math": "Math",
+    }
+    with _LOCK:
+        if _STACK_INSTANCE is None:
+            return ["Reasoning", "Code"]
+        return [
+            sector_short.get(str(pk.get("domain_sector", "")), str(pk.get("title", "Pack")))
+            for pk in _STACK_INSTANCE.list_packs()
+            if pk.get("mounted")
+        ]
 
 
 def get_status() -> dict[str, Any]:
