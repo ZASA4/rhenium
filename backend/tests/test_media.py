@@ -78,12 +78,157 @@ def _installed(monkeypatch, tmp_path):
 def test_seed_lock_duration_fps_and_anchor_rules(client, monkeypatch, tmp_path):
     _installed(monkeypatch, tmp_path)
     a = client.post("/api/video/generate", json={"prompt": "x", "seed": 1234, "seed_lock": True, "duration_sec": 99, "fps": 60, "motion": 5, "camera": "orbit"}).json()
-    assert a["seed"] == 1234 and a["duration_sec"] == 10.0 and a["fps"] == 30 and a["motion"] == 1.0 and a["camera"] == "orbit"
+    assert a["seed"] == 1234 and a["duration_sec"] == 75.0 and a["segment_count"] == 10 and a["fps"] == 30 and a["motion"] == 1.0 and a["camera"] == "orbit"
     b = client.post("/api/video/generate", json={"prompt": "x", "seed": 1234, "seed_lock": False}).json()
     c = client.post("/api/video/generate", json={"prompt": "x", "seed": 1234, "seed_lock": False}).json()
     assert b["seed"] != c["seed"] or b["seed"] != 1234
     r = client.post("/api/video/generate", json={"prompt": "x", "end_frame": "med_x"})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "end_frame_unsupported"
+
+
+def test_chained_segment_planning_59s_and_75s(client, monkeypatch, tmp_path):
+    from backend.app.video import DURATION_PRESETS, plan_chained_segments
+
+    assert DURATION_PRESETS == (4, 8, 15, 30, 59, 75)
+    p4 = plan_chained_segments("desert dusk", 4.0, fps=24, seed=777)
+    assert p4["segment_count"] == 1 and p4["plan_label"] == "4s · 1 segment"
+    assert p4["segments"][0]["carry_trailing_frame"] is False
+
+    p59 = plan_chained_segments("aerial coastline", 59.0, fps=24, seed=9001)
+    assert p59["segment_count"] == 8
+    assert p59["plan_label"] == "59s · 8 chained segments"
+    assert p59["safe_for_18gb"] is True
+    assert all(4.0 <= s["duration_sec"] <= 8.0 for s in p59["segments"])
+    assert abs(sum(s["duration_sec"] for s in p59["segments"]) - 59.0) < 0.05
+    assert p59["segments"][0]["carry_trailing_frame"] is False
+    assert all(s["carry_trailing_frame"] is True for s in p59["segments"][1:])
+    assert all(s["seed"] == 9001 for s in p59["segments"])
+
+    p75 = plan_chained_segments("mountain timelapse", 75.0, fps=24, seed=4242)
+    assert p75["segment_count"] == 10
+    assert p75["plan_label"] == "1:15 (75s) · 10 chained segments"
+    assert p75["safe_for_18gb"] is True
+    assert all(4.0 <= s["duration_sec"] <= 8.0 for s in p75["segments"])
+
+    _installed(monkeypatch, tmp_path)
+    job = client.post("/api/video/generate", json={
+        "prompt": "cinematic night rain",
+        "duration_sec": 59,
+        "seed": 5150,
+        "seed_lock": True,
+    }).json()
+    assert job["duration_sec"] == 59.0
+    assert job["segment_count"] == 8
+    assert job["plan_label"] == "59s · 8 chained segments"
+
+
+def test_scene_beats_validation_and_planning(client, monkeypatch, tmp_path):
+    _installed(monkeypatch, tmp_path)
+    beats = [
+        {"start_sec": 0, "end_sec": 15, "prompt": "wide establishing shot", "camera": "zoom_in"},
+        {"start_sec": 15, "end_sec": 40, "prompt": "hero subject closeup", "camera": "orbit"},
+        {"start_sec": 40, "end_sec": 59, "prompt": "horizon reveal", "camera": "pan_left"},
+    ]
+    r = client.post("/api/video/generate", json={
+        "prompt": "architectural pavilion",
+        "duration_sec": 59,
+        "scene_beats": beats,
+    })
+    assert r.status_code == 200
+    job = r.json()
+    assert len(job["scene_beats"]) == 3
+    assert job["segment_count"] >= 8
+    assert all(s["duration_sec"] <= 8.0 for s in job["segments"])
+    cams = [s["camera"] for s in job["segments"]]
+    assert cams[0] == "zoom_in" and "orbit" in cams and cams[-1] == "pan_left"
+
+    # Invalid beats: reversed, overlapping, exceeding duration, bad camera
+    assert client.post("/api/video/generate", json={
+        "prompt": "x", "duration_sec": 30,
+        "scene_beats": [{"start_sec": 10, "end_sec": 5, "camera": "static"}],
+    }).status_code == 400
+    assert client.post("/api/video/generate", json={
+        "prompt": "x", "duration_sec": 30,
+        "scene_beats": [
+            {"start_sec": 0, "end_sec": 15, "camera": "static"},
+            {"start_sec": 12, "end_sec": 25, "camera": "orbit"},
+        ],
+    }).status_code == 400
+    assert client.post("/api/video/generate", json={
+        "prompt": "x", "duration_sec": 30,
+        "scene_beats": [{"start_sec": 0, "end_sec": 45, "camera": "static"}],
+    }).status_code == 400
+    assert client.post("/api/video/generate", json={
+        "prompt": "x", "duration_sec": 30,
+        "scene_beats": [{"start_sec": 0, "end_sec": 15, "camera": "barrel_roll"}],
+    }).status_code == 400
+
+
+@needs_ffmpeg
+def test_stitch_segments_and_smart_export_presets(client, tiny_mp4, tmp_path):
+    from backend.app.video import extract_trailing_frame_path, probe, stitch_video_segments
+
+    tail_png = extract_trailing_frame_path(tiny_mp4, tmp_path / "tail.png")
+    assert tail_png.is_file() and tail_png.stat().st_size > 0
+
+    stitched = stitch_video_segments([tiny_mp4, tiny_mp4], tmp_path / "stitched.mp4", fps=12, crossfade_sec=0.1)
+    assert stitched.is_file() and probe(stitched).get("width") == 320
+
+    with open(tiny_mp4, "rb") as fh:
+        imp = client.post("/api/media/import", files={"file": ("src.mp4", fh, "video/mp4")}).json()["media"]
+
+    for preset_id, exp_w, exp_h in (
+        ("shorts_reels", 1080, 1920),
+        ("youtube_1080p", 1920, 1080),
+        ("square_1080", 1080, 1080),
+    ):
+        res = client.post("/api/video/export", json={"media_id": imp["id"], "preset": preset_id, "fps": 24})
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["preset"] == preset_id
+        assert body["width"] == exp_w and body["height"] == exp_h
+        assert body["size_bytes"] > 0
+        assert client.get(body["download_url"]).status_code == 200
+
+    assert client.post("/api/video/export", json={"media_id": imp["id"], "preset": "unknown_preset"}).status_code == 400
+    client.post("/api/privacy/erase", json={"kind": "media", "id": imp["id"]})
+
+
+def test_models_start_endpoint_auth_and_behaviors(client, anon, monkeypatch):
+    from backend.app import models
+
+    assert anon.post("/api/models/start").status_code == 401
+
+    # Case 1: already running
+    monkeypatch.setattr(models, "_probe_ollama", lambda: (True, [{"id": "ollama:qwen2.5:7b", "name": "Qwen 2.5 · 7B", "status": "live"}]))
+    monkeypatch.setattr(models, "_find_ollama_binary", lambda: "/opt/homebrew/bin/ollama")
+    r1 = client.post("/api/models/start")
+    assert r1.status_code == 200 and r1.json()["already_running"] is True and r1.json()["ollama_online"] is True
+
+    # Case 2: offline and binary not installed
+    monkeypatch.setattr(models, "_probe_ollama", lambda: (False, []))
+    monkeypatch.setattr(models, "_find_ollama_binary", lambda: None)
+    r2 = client.post("/api/models/start")
+    assert r2.status_code == 200 and r2.json()["ollama_binary_found"] is False and r2.json()["started"] is False
+
+    # Case 3: offline, binary installed -> spawns `ollama serve` cleanly and rescans
+    launched: list[list[str]] = []
+    states = iter([(False, []), (True, [{"id": "ollama:llama3.2:3b", "name": "Llama 3.2 · 3B", "status": "live"}]), (True, [{"id": "ollama:llama3.2:3b", "name": "Llama 3.2 · 3B", "status": "live"}])])
+    monkeypatch.setattr(models, "_probe_ollama", lambda: next(states))
+    monkeypatch.setattr(models, "_find_ollama_binary", lambda: "/opt/homebrew/bin/ollama")
+
+    class DummyProc:
+        pass
+
+    def fake_popen(cmd, **_kwargs):
+        launched.append(list(cmd))
+        return DummyProc()
+
+    monkeypatch.setattr(models.subprocess, "Popen", fake_popen)
+    r3 = client.post("/api/models/start")
+    assert r3.status_code == 200
+    assert launched == [["/opt/homebrew/bin/ollama", "serve"]]
+    assert r3.json()["started"] is True and r3.json()["ollama_online"] is True
 
 
 def test_runtime_missing_is_reported(client, monkeypatch, tmp_path):

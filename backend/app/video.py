@@ -12,10 +12,12 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import math
 import random
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -38,6 +40,39 @@ CATALOG: dict[str, dict[str, Any]] = {
 
 ASPECT_DIMENSIONS = {"16:9": (768, 432), "9:16": (432, 768), "1:1": (512, 512)}
 EXPORT_HEIGHTS = {"480p": 480, "720p": 720, "1080p": 1080}
+EXPORT_PRESETS: dict[str, dict[str, Any]] = {
+    "shorts_reels": {
+        "id": "shorts_reels",
+        "label": "Shorts / Reels (9:16 · 59s · 1080×1920)",
+        "aspect": "9:16",
+        "width": 1080,
+        "height": 1920,
+        "max_duration_sec": 59.0,
+        "default_fps": 30,
+    },
+    "youtube_1080p": {
+        "id": "youtube_1080p",
+        "label": "YouTube (16:9 · 1080p)",
+        "aspect": "16:9",
+        "width": 1920,
+        "height": 1080,
+        "max_duration_sec": None,
+        "default_fps": 24,
+    },
+    "square_1080": {
+        "id": "square_1080",
+        "label": "Square (1:1 · 1080×1080)",
+        "aspect": "1:1",
+        "width": 1080,
+        "height": 1080,
+        "max_duration_sec": None,
+        "default_fps": 24,
+    },
+}
+DURATION_PRESETS = (4, 8, 15, 30, 59, 75)
+MAX_DURATION_SEC = 75.0
+MAX_SEGMENT_SEC = 8.0
+UNIFIED_MEMORY_SAFE_BUDGET_GB = 14.0
 CAMERA_PROMPTS = {"static": "static camera", "zoom_in": "slow zoom in", "pan_left": "camera pans left", "orbit": "camera orbits around the subject"}
 MEDIA_EXT = {".mp4": "video", ".mov": "video", ".m4v": "video", ".png": "image", ".jpg": "image", ".jpeg": "image", ".webp": "image"}
 MAX_IMPORT_BYTES = 2 * 1024 ** 3
@@ -237,6 +272,209 @@ def _frames_for(duration: float, fps: int) -> int:
     return ((n - 1) // 8) * 8 + 1  # LTX/Wan latent-friendly 8k+1
 
 
+def _fmt_duration_label(sec: float) -> str:
+    s = int(round(sec))
+    if abs(sec - 75.0) < 0.05:
+        return "1:15 (75s)"
+    if abs(sec - s) < 0.05:
+        return f"{s}s"
+    return f"{sec:.1f}s"
+
+
+def validate_scene_beats(scene_beats: list[dict[str, Any]] | None, duration_sec: float) -> list[dict[str, Any]]:
+    """Validate optional sequential Scene Beats against total duration."""
+    if not scene_beats:
+        return []
+    if len(scene_beats) > 24:
+        raise ValueError("A clip may contain at most 24 scene beats.")
+    cleaned: list[dict[str, Any]] = []
+    cursor = 0.0
+    for idx, raw in enumerate(scene_beats):
+        try:
+            start_s = round(float(raw.get("start_sec", 0.0)), 2)
+            end_s = round(float(raw.get("end_sec", 0.0)), 2)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Scene beat {idx + 1} has non-numeric timestamps.") from exc
+        if start_s < 0 or end_s <= start_s:
+            raise ValueError(f"Scene beat {idx + 1} must have end_sec > start_sec >= 0.")
+        if end_s > duration_sec + 0.1:
+            raise ValueError(f"Scene beat {idx + 1} exceeds clip duration ({duration_sec}s).")
+        if start_s < cursor - 0.1:
+            raise ValueError(f"Scene beat {idx + 1} overlaps the previous beat.")
+        cam = str(raw.get("camera") or "static").strip()
+        if cam not in CAMERA_PROMPTS:
+            raise ValueError(f"Scene beat {idx + 1} uses unknown camera '{cam}'.")
+        note = str(raw.get("prompt") or raw.get("note") or "").strip()[:500]
+        cleaned.append({
+            "index": idx,
+            "start_sec": start_s,
+            "end_sec": min(end_s, round(duration_sec, 2)),
+            "camera": cam,
+            "prompt": note,
+        })
+        cursor = end_s
+    return cleaned
+
+
+def plan_chained_segments(
+    prompt: str,
+    duration_sec: float,
+    fps: int = 24,
+    seed: int = 42,
+    camera: str = "static",
+    scene_beats: list[dict[str, Any]] | None = None,
+    model_id: str = "ltx-video-2b",
+) -> dict[str, Any]:
+    """Split durations up to 75s (1:15) into 4s-8s segments sized safely for 18GB unified memory."""
+    clamped = round(max(1.0, min(float(duration_sec), MAX_DURATION_SEC)), 2)
+    safe_fps = max(8, min(int(fps), 30))
+    base_cam = camera if camera in CAMERA_PROMPTS else "static"
+    base_prompt = prompt.strip()
+    validated_beats = validate_scene_beats(scene_beats, clamped)
+    spec = CATALOG.get(model_id) or CATALOG["ltx-video-2b"]
+
+    raw_spans: list[tuple[float, float, str, str]] = []
+    if validated_beats:
+        pos = 0.0
+        for beat in validated_beats:
+            if beat["start_sec"] - pos >= 1.0:
+                raw_spans.append((pos, beat["start_sec"], base_prompt, base_cam))
+            beat_text = f"{base_prompt}. {beat['prompt']}".strip(". ") if beat["prompt"] else base_prompt
+            raw_spans.append((beat["start_sec"], beat["end_sec"], beat_text, beat["camera"]))
+            pos = beat["end_sec"]
+        if clamped - pos >= 1.0:
+            raw_spans.append((pos, clamped, base_prompt, base_cam))
+    else:
+        raw_spans.append((0.0, clamped, base_prompt, base_cam))
+
+    segments: list[dict[str, Any]] = []
+    for span_start, span_end, span_prompt, span_cam in raw_spans:
+        span_dur = max(0.5, span_end - span_start)
+        sub_count = max(1, math.ceil(span_dur / MAX_SEGMENT_SEC))
+        step = span_dur / sub_count
+        for sub_idx in range(sub_count):
+            s0 = round(span_start + sub_idx * step, 2)
+            s1 = round(span_end if sub_idx == sub_count - 1 else span_start + (sub_idx + 1) * step, 2)
+            seg_dur = round(max(0.5, s1 - s0), 2)
+            seg_index = len(segments)
+            segments.append({
+                "segment_index": seg_index,
+                "start_sec": s0,
+                "end_sec": s1,
+                "duration_sec": seg_dur,
+                "num_frames": _frames_for(seg_dur, safe_fps),
+                "fps": safe_fps,
+                "seed": int(seed) & 0x7FFFFFFF,
+                "sub_seed": (int(seed) + seg_index * 7919) & 0x7FFFFFFF,
+                "camera": span_cam,
+                "prompt": span_prompt,
+                "carry_trailing_frame": seg_index > 0,
+                "est_ram_gb": round(float(spec["ram_gb"]) + 0.35 * (seg_dur / MAX_SEGMENT_SEC), 2),
+            })
+
+    seg_count = len(segments)
+    dur_str = _fmt_duration_label(clamped)
+    label = f"{dur_str} · {seg_count} chained segments" if seg_count > 1 else f"{dur_str} · 1 segment"
+    return {
+        "duration_sec": clamped,
+        "segment_count": seg_count,
+        "max_segment_sec": MAX_SEGMENT_SEC,
+        "safe_for_18gb": all(s["est_ram_gb"] <= UNIFIED_MEMORY_SAFE_BUDGET_GB for s in segments),
+        "plan_label": label,
+        "scene_beats": validated_beats,
+        "segments": segments,
+    }
+
+
+def extract_trailing_frame_path(video_path: Path, out_png: Path) -> Path:
+    """Extract the final frame of a segment MP4 to seed the next chained segment."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise GenerationUnavailable("ffmpeg_missing", "ffmpeg is required to chain video segments.")
+    proc = subprocess.run(
+        [ffmpeg, "-y", "-sseof", "-0.1", "-i", str(video_path), "-frames:v", "1", str(out_png)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if proc.returncode != 0 or not out_png.is_file():
+        raise GenerationUnavailable("frame_extract_failed", "Could not read trailing segment frame.")
+    return out_png
+
+
+def stitch_video_segments(
+    segment_paths: list[Path],
+    out_path: Path,
+    fps: int = 24,
+    crossfade_sec: float = 0.0,
+) -> Path:
+    """Stitch sequential MP4 segments cleanly into `out_path` via ffmpeg concat or xfade."""
+    if not segment_paths:
+        raise ValueError("At least one video segment is required.")
+    if len(segment_paths) == 1:
+        shutil.copy2(segment_paths[0], out_path)
+        return out_path
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise GenerationUnavailable("ffmpeg_missing", "ffmpeg is required to stitch chained video segments.")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    safe_fps = max(8, min(int(fps), 30))
+
+    if crossfade_sec > 0.02 and len(segment_paths) <= 12:
+        durations = [probe(p).get("duration_sec") or 1.0 for p in segment_paths]
+        fade = min(crossfade_sec, min(durations) * 0.25)
+        if fade >= 0.05:
+            inputs: list[str] = []
+            for p in segment_paths:
+                inputs.extend(["-i", str(p)])
+            filters: list[str] = []
+            offset = 0.0
+            prev_label = "[0:v]"
+            for idx in range(1, len(segment_paths)):
+                offset += max(0.05, float(durations[idx - 1]) - fade)
+                out_lbl = f"[v{idx}]"
+                filters.append(
+                    f"{prev_label}[{idx}:v]xfade=transition=fade:duration={fade:.3f}:offset={offset:.3f}{out_lbl}"
+                )
+                prev_label = out_lbl
+            proc = subprocess.run(
+                [
+                    ffmpeg, "-y", *inputs,
+                    "-filter_complex", ";".join(filters),
+                    "-map", prev_label,
+                    "-r", str(safe_fps),
+                    "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p",
+                    "-movflags", "+faststart", str(out_path),
+                ],
+                capture_output=True, text=True, timeout=300,
+            )
+            if proc.returncode == 0 and out_path.is_file():
+                return out_path
+
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as lst:
+        list_file = Path(lst.name)
+        for seg in segment_paths:
+            escaped = str(seg.resolve()).replace("'", "'\\''")
+            lst.write(f"file '{escaped}'\n")
+    try:
+        proc = subprocess.run(
+            [
+                ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
+                "-r", str(safe_fps), "-c:v", "libx264", "-preset", "fast",
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path),
+            ],
+            capture_output=True, text=True, timeout=300,
+        )
+    finally:
+        list_file.unlink(missing_ok=True)
+
+    if proc.returncode != 0 or not out_path.is_file():
+        out_path.unlink(missing_ok=True)
+        raise GenerationUnavailable("stitch_failed", "Could not stitch chained video segments.")
+    return out_path
+
+
 def precheck(model_id: str, start_frame: str | None = None, end_frame: str | None = None) -> dict[str, Any]:
     spec = CATALOG.get(model_id)
     if not spec:
@@ -254,16 +492,29 @@ def precheck(model_id: str, start_frame: str | None = None, end_frame: str | Non
 
 def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = "16:9", camera: str = "static", start_frame: str | None = None,
                      end_frame: str | None = None, seed: int | None = None, seed_lock: bool = False, duration_sec: float = 4.0, fps: int = 24,
-                     motion: float = 0.5, conversation_id: str | None = None, take_number: int = 1, extend_from: str | None = None) -> dict[str, Any]:
+                     motion: float = 0.5, conversation_id: str | None = None, take_number: int = 1, extend_from: str | None = None,
+                     scene_beats: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    spec = CATALOG.get(model_id)
+    clamped_duration = round(max(1.0, min(float(duration_sec), MAX_DURATION_SEC)), 2)
+    safe_fps = max(8, min(int(fps), 30))
+    safe_cam = camera if camera in CAMERA_PROMPTS else "static"
+    used_seed = seed if (seed_lock and seed is not None) else random.randint(0, 2 ** 31 - 1)
+    # Validate scene beats & segment plan upfront before runtime check so malformed beats fail cleanly with 400
+    plan = (
+        plan_chained_segments(prompt, clamped_duration, safe_fps, used_seed, safe_cam, scene_beats, model_id=model_id)
+        if (spec and spec["kind"] == "video")
+        else {"duration_sec": clamped_duration, "segment_count": 1, "plan_label": "image", "scene_beats": [], "segments": []}
+    )
     precheck(model_id, start_frame, end_frame)
     job_id = db.new_id("vidjob")
-    used_seed = seed if (seed_lock and seed is not None) else random.randint(0, 2 ** 31 - 1)
     _JOBS[job_id] = {
         "job_id": job_id, "prompt": prompt.strip(), "model_id": model_id, "aspect": aspect if aspect in ASPECT_DIMENSIONS else "16:9",
-        "camera": camera if camera in CAMERA_PROMPTS else "static", "start_frame": start_frame, "end_frame": end_frame, "seed": used_seed,
-        "seed_lock": seed_lock, "duration_sec": max(1.0, min(float(duration_sec), 10.0)), "fps": max(8, min(int(fps), 30)),
+        "camera": safe_cam, "start_frame": start_frame, "end_frame": end_frame, "seed": used_seed,
+        "seed_lock": seed_lock, "duration_sec": clamped_duration, "fps": safe_fps,
         "motion": max(0.0, min(float(motion), 1.0)), "conversation_id": conversation_id, "take_number": take_number,
-        "extend_from": extend_from, "status": "queued", "progress": 0, "media": None, "created_at": time.time(),
+        "extend_from": extend_from, "scene_beats": plan["scene_beats"], "segment_count": plan["segment_count"],
+        "plan_label": plan["plan_label"], "segments": plan["segments"],
+        "status": "queued", "progress": 0, "media": None, "created_at": time.time(),
     }
     return {k: v for k, v in _JOBS[job_id].items() if k not in {"media"}}
 
@@ -276,30 +527,77 @@ def _run_pipeline(job: dict[str, Any], out_path: Path, progress: Callable[[int, 
     spec = CATALOG[job["model_id"]]
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     dtype = torch.bfloat16 if device == "mps" else torch.float32
-    progress(10, "Loading local model")
-    start_image = None
+    progress(6, "Loading local model")
+    w, h = ASPECT_DIMENSIONS[job["aspect"]]
+    motion_tag = ", dynamic motion" if job["motion"] > 0.7 else ", subtle motion" if job["motion"] < 0.3 else ""
+
+    if spec["kind"] != "video":
+        pipe_cls = getattr(diffusers, spec["pipeline"])
+        pipe = pipe_cls.from_pretrained(str(weights_dir(job["model_id"])), torch_dtype=dtype).to(device)
+        gen = torch.Generator(device="cpu").manual_seed(job["seed"])
+        progress(35, "Generating image")
+        result = pipe(prompt=job["prompt"], width=w, height=h, generator=gen)
+        progress(88, "Saving image")
+        result.images[0].save(out_path)
+        return
+
+    initial_image = None
     if job["start_frame"]:
         item = db.media_item(job["start_frame"])
         if not item or item["kind"] != "image":
             raise GenerationUnavailable("bad_start_frame", "Start Frame must be an image from your Library.")
-        start_image = Image.open(paths.MEDIA_DIR / item["file_name"]).convert("RGB")
-    pipe_cls = getattr(diffusers, spec["i2v"] if start_image is not None else spec["pipeline"])
-    pipe = pipe_cls.from_pretrained(str(weights_dir(job["model_id"])), torch_dtype=dtype).to(device)
-    w, h = ASPECT_DIMENSIONS[job["aspect"]]
-    prompt = f"{job['prompt']}. {CAMERA_PROMPTS[job['camera']]}" + (", dynamic motion" if job["motion"] > 0.7 else ", subtle motion" if job["motion"] < 0.3 else "")
-    gen = torch.Generator(device="cpu").manual_seed(job["seed"])
-    progress(30, "Generating")
-    kwargs: dict[str, Any] = dict(prompt=prompt, width=w, height=h, generator=gen)
-    if spec["kind"] == "video":
-        kwargs.update(num_frames=_frames_for(job["duration_sec"], job["fps"]))
-    if start_image is not None:
-        kwargs["image"] = start_image.resize((w, h))
-    result = pipe(**kwargs)
-    progress(85, "Encoding")
-    if spec["kind"] == "video":
-        diffusers.utils.export_to_video(result.frames[0], str(out_path), fps=job["fps"])
-    else:
-        result.images[0].save(out_path)
+        initial_image = Image.open(paths.MEDIA_DIR / item["file_name"]).convert("RGB")
+
+    t2v_pipe = getattr(diffusers, spec["pipeline"]).from_pretrained(str(weights_dir(job["model_id"])), torch_dtype=dtype).to(device)
+    i2v_pipe = (
+        getattr(diffusers, spec["i2v"]).from_pretrained(str(weights_dir(job["model_id"])), torch_dtype=dtype).to(device)
+        if spec.get("i2v") and (initial_image is not None or job.get("segment_count", 1) > 1)
+        else None
+    )
+
+    segments = job.get("segments") or plan_chained_segments(
+        job["prompt"], job["duration_sec"], job["fps"], job["seed"], job["camera"], job.get("scene_beats"), job["model_id"]
+    )["segments"]
+    total_segs = len(segments)
+
+    with tempfile.TemporaryDirectory(prefix="rhen_chain_") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        seg_files: list[Path] = []
+        carry_img = initial_image
+
+        for idx, seg in enumerate(segments):
+            pct = 10 + int((idx / max(1, total_segs)) * 75)
+            stage = (
+                f"Segment {idx + 1}/{total_segs} ({job.get('plan_label', '')})"
+                if total_segs > 1
+                else "Generating video"
+            )
+            progress(pct, stage)
+            seg_prompt = f"{seg['prompt']}. {CAMERA_PROMPTS.get(seg['camera'], 'static camera')}{motion_tag}"
+            gen = torch.Generator(device="cpu").manual_seed(int(seg["sub_seed"]))
+            kwargs: dict[str, Any] = {
+                "prompt": seg_prompt,
+                "width": w,
+                "height": h,
+                "num_frames": int(seg["num_frames"]),
+                "generator": gen,
+            }
+            if carry_img is not None and i2v_pipe is not None:
+                kwargs["image"] = carry_img.resize((w, h))
+                result = i2v_pipe(**kwargs)
+            else:
+                result = t2v_pipe(**kwargs)
+
+            seg_mp4 = tmp_root / f"seg_{idx:03d}.mp4"
+            diffusers.utils.export_to_video(result.frames[0], str(seg_mp4), fps=job["fps"])
+            seg_files.append(seg_mp4)
+
+            if idx + 1 < total_segs and i2v_pipe is not None:
+                trailing_png = extract_trailing_frame_path(seg_mp4, tmp_root / f"tail_{idx:03d}.png")
+                carry_img = Image.open(trailing_png).convert("RGB")
+
+        progress(90, f"Stitching {total_segs} segments" if total_segs > 1 else "Encoding MP4")
+        stitch_video_segments(seg_files, out_path, fps=job["fps"], crossfade_sec=0.12 if total_segs > 1 else 0.0)
 
 
 async def stream_video_job(job_id: str) -> AsyncIterator[str]:
@@ -322,7 +620,13 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
         try:
             pct, stage = await asyncio.wait_for(updates.get(), timeout=0.5)
             job["progress"] = pct
-            yield _sse("progress", {"job_id": job_id, "progress": pct, "stage": stage})
+            yield _sse("progress", {
+                "job_id": job_id,
+                "progress": pct,
+                "stage": stage,
+                "segment_count": job.get("segment_count", 1),
+                "plan_label": job.get("plan_label", ""),
+            })
         except asyncio.TimeoutError:
             continue
     try:
@@ -337,9 +641,14 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
         yield _sse("error", {"job_id": job_id, "code": "generation_failed", "message": f"Generation failed ({type(exc).__name__})."})
         return
     w, h = ASPECT_DIMENSIONS[job["aspect"]]
-    meta = {"model_id": job["model_id"], "is_neural": True, "source": "generated", "aspect": job["aspect"], "camera": job["camera"], "seed": job["seed"],
-            "seed_locked": job["seed_lock"], "duration_sec": job["duration_sec"], "fps": job["fps"], "motion": job["motion"], "width": w, "height": h,
-            "take_number": job["take_number"], "start_frame": job["start_frame"], "size_bytes": out_path.stat().st_size}
+    meta = {
+        "model_id": job["model_id"], "is_neural": True, "source": "generated", "aspect": job["aspect"],
+        "camera": job["camera"], "seed": job["seed"], "seed_locked": job["seed_lock"],
+        "duration_sec": job["duration_sec"], "fps": job["fps"], "motion": job["motion"],
+        "width": w, "height": h, "take_number": job["take_number"], "start_frame": job["start_frame"],
+        "segment_count": job.get("segment_count", 1), "plan_label": job.get("plan_label"),
+        "scene_beats": job.get("scene_beats") or [], "size_bytes": out_path.stat().st_size,
+    }
     media = db.add_media(spec["kind"], out_path.name, job["prompt"], meta, job["conversation_id"])
     job["status"], job["progress"], job["media"] = "completed", 100, media
     yield _sse("done", {"job_id": job_id, "progress": 100, "media": media})
@@ -352,6 +661,7 @@ def remix_params(media_id: str) -> dict[str, Any]:
     m = src["meta"]
     return {"prompt": src["prompt"], "model_id": m["model_id"], "aspect": m.get("aspect", "16:9"), "camera": m.get("camera", "static"),
             "duration_sec": m.get("duration_sec", 4.0), "fps": m.get("fps", 24), "motion": m.get("motion", 0.5),
+            "scene_beats": m.get("scene_beats") or None,
             "conversation_id": src.get("conversation_id"), "take_number": int(m.get("take_number", 1)) + 1}
 
 
@@ -371,24 +681,73 @@ def extract_last_frame(media_id: str) -> dict[str, Any]:
     return db.add_media("image", out.name, f"Last frame of {src['prompt'][:60]}", {"source": "derived", "is_neural": None, "derived_from": media_id})
 
 
-def export_video(media_id: str, resolution: str = "720p") -> dict[str, Any]:
+def export_video(
+    media_id: str,
+    resolution: str = "720p",
+    preset: str | None = None,
+    fps: int | None = None,
+) -> dict[str, Any]:
     src = db.media_item(media_id)
     if not src or src["kind"] != "video":
         raise FileNotFoundError("Source video not found.")
     src_path = paths.MEDIA_DIR / src["file_name"]
     if not src_path.exists():
         raise FileNotFoundError("Media file missing.")
-    if resolution not in EXPORT_HEIGHTS:
+
+    preset_spec = None
+    if preset is not None:
+        if preset not in EXPORT_PRESETS:
+            raise ValueError(f"Unknown export preset '{preset}'.")
+        preset_spec = EXPORT_PRESETS[preset]
+    elif resolution not in EXPORT_HEIGHTS:
         raise ValueError("Resolution must be 480p, 720p or 1080p.")
+
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise GenerationUnavailable("ffmpeg_missing", "ffmpeg is required to export MP4.")
     paths.ensure_dirs()
-    export_name = f"{Path(src['file_name']).stem}_{resolution}.mp4"
+
+    target_fps = max(12, min(int(fps), 60)) if fps is not None else (
+        int(preset_spec["default_fps"]) if preset_spec else int(src["meta"].get("fps") or 24)
+    )
+
+    if preset_spec:
+        tw, th = int(preset_spec["width"]), int(preset_spec["height"])
+        vf = f"scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:black"
+        suffix = preset_spec["id"]
+        effective_res = "1080p"
+    else:
+        vf = f"scale=-2:{EXPORT_HEIGHTS[resolution]}"
+        suffix = resolution
+        effective_res = resolution
+
+    export_name = f"{Path(src['file_name']).stem}_{suffix}_{target_fps}fps.mp4" if (preset_spec or fps is not None) else f"{Path(src['file_name']).stem}_{resolution}.mp4"
     out_path = paths.EXPORT_DIR / export_name
-    proc = subprocess.run([ffmpeg, "-y", "-i", str(src_path), "-vf", f"scale=-2:{EXPORT_HEIGHTS[resolution]}", "-c:v", "libx264", "-preset", "fast",
-                           "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)], capture_output=True, text=True, timeout=300)
+
+    cmd = [ffmpeg, "-y", "-i", str(src_path)]
+    if preset_spec and preset_spec.get("max_duration_sec"):
+        cmd.extend(["-t", str(preset_spec["max_duration_sec"])])
+    cmd.extend([
+        "-vf", vf,
+        "-r", str(target_fps),
+        "-c:v", "libx264", "-preset", "fast",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path),
+    ])
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     if proc.returncode != 0 or not out_path.exists():
         out_path.unlink(missing_ok=True)
         raise GenerationUnavailable("export_failed", "Export failed; the source file could not be re-encoded.")
-    return {"ok": True, "resolution": resolution, "file_name": export_name, "download_url": f"/api/exports/file/{export_name}", "size_bytes": out_path.stat().st_size}
+    info = probe(out_path)
+    return {
+        "ok": True,
+        "resolution": effective_res,
+        "preset": preset,
+        "fps": info.get("fps") or target_fps,
+        "width": info.get("width") or (preset_spec["width"] if preset_spec else None),
+        "height": info.get("height") or (preset_spec["height"] if preset_spec else EXPORT_HEIGHTS.get(effective_res)),
+        "duration_sec": info.get("duration_sec"),
+        "file_name": export_name,
+        "download_url": f"/api/exports/file/{export_name}",
+        "size_bytes": out_path.stat().st_size,
+    }

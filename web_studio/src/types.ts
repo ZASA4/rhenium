@@ -6,6 +6,29 @@ export type EffortLevel = "low" | "medium" | "high" | "max";
 export type VideoPreset = 1 | 2;
 export type VideoAspect = "16:9" | "9:16" | "1:1";
 export type VideoCamera = "static" | "zoom_in" | "pan_left" | "orbit";
+export type VideoModelId = "ltx-video-2b" | "wan2.1-t2v-1.3b";
+export type VideoExportPreset = "shorts_reels" | "youtube_1080p" | "square_1080";
+
+export interface SceneBeat {
+  id: string;
+  start_sec: number;
+  end_sec: number;
+  prompt: string;
+  camera: VideoCamera;
+}
+
+export interface VideoExportResult {
+  ok: boolean;
+  resolution: string;
+  preset?: string | null;
+  fps?: number;
+  width?: number;
+  height?: number;
+  duration_sec?: number;
+  file_name: string;
+  download_url: string;
+  size_bytes: number;
+}
 
 export interface ModelInfo {
   id: string;
@@ -118,6 +141,9 @@ export interface MediaItem {
     width?: number;
     height?: number;
     take_number?: number;
+    segment_count?: number;
+    plan_label?: string;
+    scene_beats?: Omit<SceneBeat, "id">[];
     size_bytes?: number;
     original_name?: string;
   };

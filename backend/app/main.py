@@ -110,6 +110,13 @@ class ProjectSearch(BaseModel):
     k: int = 5
 
 
+class SceneBeatInput(BaseModel):
+    start_sec: float
+    end_sec: float
+    prompt: str = ""
+    camera: str = "static"
+
+
 class VideoGenerateRequest(BaseModel):
     prompt: str
     model_id: str = "ltx-video-2b"
@@ -122,6 +129,7 @@ class VideoGenerateRequest(BaseModel):
     duration_sec: float = 4.0
     fps: int = 24
     motion: float = 0.5
+    scene_beats: list[SceneBeatInput] | None = None
     conversation_id: str | None = None
     take_number: int = 1
 
@@ -139,6 +147,8 @@ class VideoExtendRequest(BaseModel):
 class VideoExportRequest(BaseModel):
     media_id: str
     resolution: str = "720p"
+    preset: str | None = None
+    fps: int | None = None
 
 
 class ImageGenerateRequest(BaseModel):
@@ -205,6 +215,11 @@ def api_engine_metrics() -> dict[str, Any]:
 @app.get("/api/models")
 def api_models() -> dict[str, Any]:
     return models.list_all_models()
+
+
+@app.post("/api/models/start")
+def api_models_start() -> dict[str, Any]:
+    return models.start_or_refresh_local_models()
 
 
 @app.get("/api/privacy/status")
@@ -542,7 +557,13 @@ def api_upload_file_get(name: str) -> FileResponse:
 
 @app.get("/api/media/models")
 def api_media_models() -> dict[str, Any]:
-    return {"models": video.catalog_status(), "runtime_installed": video.runtime_available()}
+    return {
+        "models": video.catalog_status(),
+        "runtime_installed": video.runtime_available(),
+        "duration_presets": list(video.DURATION_PRESETS),
+        "max_duration_sec": video.MAX_DURATION_SEC,
+        "export_presets": list(video.EXPORT_PRESETS.values()),
+    }
 
 
 @app.get("/api/media/models/{model_id}/download")
@@ -569,6 +590,8 @@ def _unavailable(exc: video.GenerationUnavailable) -> HTTPException:
 def api_video_generate(req: VideoGenerateRequest) -> dict[str, Any]:
     try:
         return video.create_video_job(**req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except video.GenerationUnavailable as exc:
         raise _unavailable(exc) from exc
 
@@ -610,7 +633,7 @@ async def api_video_stream(job_id: str) -> StreamingResponse:
 @app.post("/api/video/export")
 def api_video_export(req: VideoExportRequest) -> dict[str, Any]:
     try:
-        return video.export_video(req.media_id, req.resolution)
+        return video.export_video(req.media_id, req.resolution, preset=req.preset, fps=req.fps)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

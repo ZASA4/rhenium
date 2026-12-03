@@ -97,8 +97,15 @@ def test_errors_are_sanitized(monkeypatch):
 def test_engine_metrics_have_no_internal_paths(client):
     r = client.get("/api/system/engine-metrics")
     assert r.status_code == 200
-    for leak in ("/Users/", "backend/", "web_studio", "rhenium.db", "_quarantine"):
+    for leak in ("/Users/", "backend/", "web_studio", "rhenium.db", "_quarantine", "[redacted]"):
         assert leak not in r.text
+    payload = r.json()
+    assert payload["block2"]["available"] is True
+    assert payload["block3"]["available"] is True
+    gemv = payload["block2"]["data"]["gemv_benchmarks"]
+    assert len(gemv) >= 2 and gemv[0]["lut_v2_0pct_ms"] > 0 and gemv[0]["v2_determinism_100_runs_bit_exact"] is True
+    tcb = payload["block3"]["data"]["rhen_verify_tcb"]
+    assert 0 < tcb["tcb_loc"] < 1500 and tcb["cryptographic_integrity_valid"] is True and tcb["mathematical_correctness_valid"] is True
 
 
 def test_static_shell_has_csp(anon):

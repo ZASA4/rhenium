@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import * as Popover from "@radix-ui/react-popover";
 import gsap from "gsap";
 import {
   ArrowsInSimple,
   ArrowsOutSimple,
+  CaretDown,
+  Check,
   DownloadSimple,
   Pause,
   Play,
@@ -16,6 +19,7 @@ import {
 import { t } from "../i18n";
 import { apiJson, mediaUrl, ApiError } from "../lib/api";
 import { useStore } from "../store";
+import type { VideoExportPreset } from "../types";
 
 function formatTimecode(sec: number, fps = 24): string {
   const safe = Math.max(0, sec || 0);
@@ -23,6 +27,14 @@ function formatTimecode(sec: number, fps = 24): string {
   const secs = Math.floor(safe % 60);
   const frames = Math.floor((safe % 1) * fps);
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}:${String(frames).padStart(2, "0")}`;
+}
+
+function formatExactSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return "—";
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB (${bytes.toLocaleString()} B)`;
+  }
+  return `${(bytes / 1024).toFixed(1)} KB (${bytes.toLocaleString()} B)`;
 }
 
 export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
@@ -50,7 +62,12 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [statusMsg, setStatusMsg] = useState("");
-  const [exportRes, setExportRes] = useState<"480p" | "720p" | "1080p">("720p");
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportPreset, setExportPreset] = useState<VideoExportPreset | null>(null);
+  const [exportRes, setExportRes] = useState<"480p" | "720p" | "1080p">("1080p");
+  const [exportFps, setExportFps] = useState<number>(24);
+  const [exporting, setExporting] = useState(false);
+  const [lastExportBytes, setLastExportBytes] = useState<number | undefined>(undefined);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
@@ -87,6 +104,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
     const imported = await importMediaFile(files[0]);
     if (imported) {
       setSelectedId(imported.id);
+      setLastExportBytes(undefined);
       setContextPanel({ kind: "video", mediaId: imported.id });
     }
   };
@@ -114,16 +132,26 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
     }
   };
 
-  const handleExport = async () => {
-    if (!item) return;
-    setStatusMsg("Exporting…");
-    const res = await exportVideo(item.id, exportRes);
+  const runExport = async (overridePreset?: VideoExportPreset | null) => {
+    if (!item || exporting) return;
+    const chosenPreset = overridePreset !== undefined ? overridePreset : exportPreset;
+    setExporting(true);
+    setStatusMsg("Encoding MP4…");
+    const res = await exportVideo(item.id, {
+      resolution: exportRes,
+      preset: chosenPreset,
+      fps: exportFps,
+    });
+    setExporting(false);
     if (res) {
+      setLastExportBytes(res.size_bytes);
       const a = document.createElement("a");
       a.href = mediaUrl(res.download_url);
       a.download = res.file_name;
       a.click();
-      setStatusMsg(`Exported ${exportRes} MP4.`);
+      const dims = res.width && res.height ? `${res.width}×${res.height}` : res.resolution;
+      setStatusMsg(`Exported ${dims} · ${res.fps ?? exportFps} fps · ${formatExactSize(res.size_bytes)}`);
+      setExportOpen(false);
     } else {
       setStatusMsg("Export failed.");
     }
@@ -135,6 +163,12 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
       : item?.meta.aspect === "1:1"
       ? "aspect-square max-h-[380px]"
       : "aspect-video";
+
+  const smartPresets: { id: VideoExportPreset; label: string; defaultFps: number }[] = [
+    { id: "shorts_reels", label: t(lang, "presetShorts"), defaultFps: 30 },
+    { id: "youtube_1080p", label: t(lang, "presetYoutube"), defaultFps: 24 },
+    { id: "square_1080", label: t(lang, "presetSquare"), defaultFps: 24 },
+  ];
 
   return (
     <div
@@ -150,7 +184,10 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
             <button
               key={v.id}
               type="button"
-              onClick={() => setSelectedId(v.id)}
+              onClick={() => {
+                setSelectedId(v.id);
+                setLastExportBytes(undefined);
+              }}
               className="px-2.5 py-1 rounded-md text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer"
               style={{
                 backgroundColor: item?.id === v.id ? "var(--vs-primary)" : "var(--vs-secondary)",
@@ -239,6 +276,11 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                   <span>{videoJobStatus.stage}</span>
                   <span>{videoJobStatus.progress}%</span>
                 </div>
+                {videoJobStatus.planLabel && (
+                  <div className="text-[11px] font-mono opacity-75 tabular-nums" style={{ color: "var(--vs-accent)" }}>
+                    {videoJobStatus.planLabel}
+                  </div>
+                )}
                 <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
                   <div
                     className="h-full transition-all"
@@ -333,6 +375,11 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
               >
                 {muted ? <SpeakerSlash size={15} /> : <SpeakerHigh size={15} />}
               </button>
+              {item.meta.plan_label && (
+                <span className="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-mono tabular-nums">
+                  {item.meta.plan_label}
+                </span>
+              )}
             </div>
 
             <div className="font-mono text-[12px] tabular-nums" style={{ color: "var(--vs-accent)" }}>
@@ -365,7 +412,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
             />
           </div>
 
-          {/* Actions: Remix, Extend, Export MP4 */}
+          {/* Actions: Remix, Extend, Import, Smart Export MP4 Radix Popover */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div className="flex items-center gap-1.5">
               <button
@@ -393,30 +440,148 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <select
-                value={exportRes}
-                onChange={(e) => setExportRes(e.target.value as "480p" | "720p" | "1080p")}
-                className="h-7 rounded-md bg-black/40 border border-white/15 px-2 text-[11.5px] tabular-nums"
-              >
-                <option value="480p">480p</option>
-                <option value="720p">720p</option>
-                <option value="1080p">1080p</option>
-              </select>
-              <button
-                type="button"
-                onClick={() => void handleExport()}
-                className="inline-flex items-center gap-1 h-7 px-3 rounded-md text-[12px] font-semibold cursor-pointer"
-                style={{ backgroundColor: "var(--vs-primary)", color: "#060709" }}
-              >
-                <DownloadSimple size={13} weight="bold" />
-                <span>{t(lang, "exportMp4")}</span>
-              </button>
-            </div>
+            {/* Smart Export MP4 Radix Popover */}
+            <Popover.Root open={exportOpen} onOpenChange={setExportOpen}>
+              <Popover.Trigger asChild>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-[12px] font-semibold cursor-pointer"
+                  style={{ backgroundColor: "#BBF246", color: "#060709" }}
+                >
+                  <DownloadSimple size={13} weight="bold" />
+                  <span>{t(lang, "exportMp4")}</span>
+                  <CaretDown size={11} weight="bold" />
+                </button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  side="top"
+                  align="end"
+                  sideOffset={8}
+                  className="z-50 w-80 rounded-xl border border-white/15 p-3 shadow-2xl space-y-3 text-[12px]"
+                  style={{ backgroundColor: "#060709", color: "#F2F4F7" }}
+                >
+                  {/* Source / Export Metadata Strip */}
+                  <div
+                    className="rounded-lg p-2.5 space-y-1 font-mono text-[11px] tabular-nums border border-white/10"
+                    style={{ backgroundColor: "#15171E" }}
+                  >
+                    <div className="flex justify-between">
+                      <span className="opacity-65">Source</span>
+                      <span>
+                        {item.meta.width && item.meta.height ? `${item.meta.width}×${item.meta.height}` : "MP4"} · {fps} fps
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="opacity-65">{t(lang, "fileSize")}</span>
+                      <span>{formatExactSize(lastExportBytes ?? item.meta.size_bytes)}</span>
+                    </div>
+                  </div>
+
+                  {/* 1-Click Smart Export Presets */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide opacity-70">
+                      {t(lang, "exportPresets")}
+                    </div>
+                    <div className="space-y-1">
+                      {smartPresets.map((sp) => {
+                        const selected = exportPreset === sp.id;
+                        return (
+                          <button
+                            key={sp.id}
+                            type="button"
+                            disabled={exporting}
+                            onClick={() => {
+                              setExportPreset(sp.id);
+                              setExportFps(sp.defaultFps);
+                              void runExport(sp.id);
+                            }}
+                            className="w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-start text-[12px] border transition-colors cursor-pointer"
+                            style={{
+                              backgroundColor: selected ? "rgba(187, 242, 70, 0.14)" : "#15171E",
+                              borderColor: selected ? "#BBF246" : "rgba(255,255,255,0.08)",
+                              color: "#F2F4F7",
+                            }}
+                          >
+                            <span className="tabular-nums">{sp.label}</span>
+                            {selected ? (
+                              <Check size={13} color="#BBF246" weight="bold" />
+                            ) : (
+                              <DownloadSimple size={13} className="opacity-70" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Custom Resolution + FPS */}
+                  <div className="space-y-2 pt-1 border-t border-white/10">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] opacity-75">{t(lang, "customResolution")}</span>
+                      <div className="inline-flex gap-1">
+                        {(["480p", "720p", "1080p"] as const).map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            onClick={() => {
+                              setExportPreset(null);
+                              setExportRes(r);
+                            }}
+                            className="px-2 py-0.5 rounded text-[11px] font-mono tabular-nums cursor-pointer"
+                            style={{
+                              backgroundColor: exportPreset === null && exportRes === r ? "#BBF246" : "#15171E",
+                              color: exportPreset === null && exportRes === r ? "#060709" : "#F2F4F7",
+                            }}
+                          >
+                            {r}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] opacity-75">{t(lang, "fpsLabel")}</span>
+                      <div className="inline-flex gap-1">
+                        {[24, 30].map((f) => (
+                          <button
+                            key={f}
+                            type="button"
+                            onClick={() => setExportFps(f)}
+                            className="px-2 py-0.5 rounded text-[11px] font-mono tabular-nums cursor-pointer"
+                            style={{
+                              backgroundColor: exportFps === f ? "#E2E8F0" : "#15171E",
+                              color: exportFps === f ? "#060709" : "#F2F4F7",
+                            }}
+                          >
+                            {f} fps
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={exporting}
+                      onClick={() => void runExport()}
+                      className="w-full h-8 rounded-lg text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      style={{ backgroundColor: "#BBF246", color: "#060709" }}
+                    >
+                      <DownloadSimple size={13} weight="bold" />
+                      <span>
+                        {exporting
+                          ? "Encoding…"
+                          : `${t(lang, "exportMp4")} (${exportPreset ? exportPreset.replace("_", " ") : exportRes} · ${exportFps} fps)`}
+                      </span>
+                    </button>
+                  </div>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
           </div>
 
           {statusMsg && (
-            <div className="text-[11.5px] opacity-80" style={{ color: "var(--vs-accent)" }}>
+            <div className="text-[11.5px] font-mono tabular-nums opacity-85" style={{ color: "var(--vs-accent)" }}>
               {statusMsg}
             </div>
           )}

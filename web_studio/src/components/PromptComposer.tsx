@@ -1,10 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import * as Collapsible from "@radix-ui/react-collapsible";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Popover from "@radix-ui/react-popover";
+import * as Slider from "@radix-ui/react-slider";
 import {
+  ArrowsClockwise,
   ArrowUp,
   BookOpenText,
   CaretDown,
   ChatCircle,
+  Check,
+  Clock,
+  FilmSlate,
   FilmStrip,
   FolderSimple,
   Image as ImageIcon,
@@ -14,17 +21,64 @@ import {
   Paperclip,
   Plus,
   Quotes,
+  Sparkle,
   Stop,
+  Trash,
+  VideoCamera as VideoCameraIcon,
   X,
 } from "@phosphor-icons/react";
 import { t } from "../i18n";
 import { apiJson } from "../lib/api";
 import { detectDominantDirection } from "../lib/bidi";
 import { useStore } from "../store";
-import type { ComposerMode, EffortLevel, VideoAspect, VideoCamera } from "../types";
+import type { ComposerMode, EffortLevel, SceneBeat, VideoAspect, VideoCamera, VideoModelId } from "../types";
 
 interface Props {
   centered?: boolean;
+}
+
+const DURATION_PRESETS: { sec: number; label: string }[] = [
+  { sec: 4, label: "4s" },
+  { sec: 8, label: "8s" },
+  { sec: 15, label: "15s" },
+  { sec: 30, label: "30s" },
+  { sec: 59, label: "59s" },
+  { sec: 75, label: "1:15" },
+];
+
+const VIDEO_MODELS: { id: VideoModelId; label: string; ram: string }[] = [
+  { id: "ltx-video-2b", label: "LTX-Video 2B", ram: "8 GB" },
+  { id: "wan2.1-t2v-1.3b", label: "Wan2.1-T2V-1.3B", ram: "8 GB" },
+];
+
+function fmtClock(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, "0")}`;
+}
+
+function fmtDurationBadge(sec: number): string {
+  if (sec === 75) return "1:15";
+  return `${sec}s`;
+}
+
+function buildAutoBeats(totalSec: number): SceneBeat[] {
+  const uid = (i: number) => `beat_${Date.now()}_${i}`;
+  if (totalSec >= 55) {
+    const b1 = 15;
+    const b2 = Math.min(totalSec - 10, 40);
+    return [
+      { id: uid(0), start_sec: 0, end_sec: b1, prompt: "Establishing wide shot, atmospheric lighting", camera: "zoom_in" },
+      { id: uid(1), start_sec: b1, end_sec: b2, prompt: "Primary subject focus, continuous motion", camera: "orbit" },
+      { id: uid(2), start_sec: b2, end_sec: totalSec, prompt: "Closing reveal, calm horizon", camera: "pan_left" },
+    ];
+  }
+  const mid = Math.round(totalSec / 2);
+  return [
+    { id: uid(0), start_sec: 0, end_sec: mid, prompt: "Opening frame, crisp depth of field", camera: "zoom_in" },
+    { id: uid(1), start_sec: mid, end_sec: totalSec, prompt: "Continuous camera sweep to closing beat", camera: "orbit" },
+  ];
 }
 
 export function PromptComposer({ centered = false }: Props) {
@@ -40,6 +94,9 @@ export function PromptComposer({ centered = false }: Props) {
     setActiveProjectId,
     projects,
     modelsInfo,
+    startingModels,
+    modelStatusNote,
+    startOrRefreshLocalModels,
     selectedModelId,
     setSelectedModelId,
     quotedText,
@@ -51,12 +108,15 @@ export function PromptComposer({ centered = false }: Props) {
     stopStreaming,
     messages,
     personalize,
+    videoModelId,
     videoAspect,
     videoCamera,
     videoDuration,
     videoSeedLock,
     videoSeed,
+    videoSceneBeats,
     setVideoOptions,
+    openSettings,
   } = useStore();
 
   const [attachments, setAttachments] = useState<{ name: string; url: string; contentType?: string }[]>([]);
@@ -64,6 +124,8 @@ export function PromptComposer({ centered = false }: Props) {
   const [toolsOpen, setToolsOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
+  const [durationOpen, setDurationOpen] = useState(false);
+  const [beatsOpen, setBeatsOpen] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -78,6 +140,18 @@ export function PromptComposer({ centered = false }: Props) {
   );
 
   const activeModel = liveChatModels.find((m) => m.id === selectedModelId) ?? liveChatModels[0];
+
+  const catalogVideoModels = useMemo(() => {
+    const map = new Map((modelsInfo?.models ?? []).map((m) => [m.id, m]));
+    return VIDEO_MODELS.map((vm) => ({
+      ...vm,
+      installed: Boolean(map.get(vm.id)?.weights_installed),
+    }));
+  }, [modelsInfo]);
+
+  const activeVideoModel = catalogVideoModels.find((m) => m.id === videoModelId) ?? catalogVideoModels[0];
+
+  const segmentCount = useMemo(() => Math.max(1, Math.ceil(videoDuration / 8)), [videoDuration]);
 
   // Slash command autocomplete when typing "/"
   const slashMatches = useMemo(() => {
@@ -97,6 +171,57 @@ export function PromptComposer({ centered = false }: Props) {
   }, [composerDraft]);
 
   const inputDir = composerDraft ? detectDominantDirection(composerDraft) : lang === "ar" ? "rtl" : "ltr";
+
+  const cameraLabel = (cam: VideoCamera) =>
+    cam === "zoom_in"
+      ? t(lang, "camZoomIn")
+      : cam === "pan_left"
+      ? t(lang, "camPanLeft")
+      : cam === "orbit"
+      ? t(lang, "camOrbit")
+      : t(lang, "camStatic");
+
+  const handleDurationChange = (nextSec: number) => {
+    const clamped = Math.max(2, Math.min(75, Math.round(nextSec)));
+    if (clamped < 15 && videoSceneBeats.length > 0) {
+      setVideoOptions({ duration: clamped, sceneBeats: [] });
+      setBeatsOpen(false);
+    } else if (videoSceneBeats.length > 0) {
+      const updated = videoSceneBeats.map((b, idx) =>
+        idx === videoSceneBeats.length - 1
+          ? { ...b, end_sec: Math.max(b.start_sec + 1, clamped) }
+          : b
+      );
+      setVideoOptions({ duration: clamped, sceneBeats: updated });
+    } else {
+      setVideoOptions({ duration: clamped });
+    }
+  };
+
+  const handleAddBeat = () => {
+    const lastEnd = videoSceneBeats.length > 0 ? videoSceneBeats[videoSceneBeats.length - 1].end_sec : 0;
+    const start = Math.min(lastEnd, Math.max(0, videoDuration - 4));
+    const end = Math.min(videoDuration, Math.max(start + 4, videoDuration));
+    const next: SceneBeat = {
+      id: `beat_${Date.now()}`,
+      start_sec: start,
+      end_sec: end,
+      prompt: "",
+      camera: "static",
+    };
+    setVideoOptions({ sceneBeats: [...videoSceneBeats, next] });
+    setBeatsOpen(true);
+  };
+
+  const updateBeat = (id: string, patch: Partial<SceneBeat>) => {
+    setVideoOptions({
+      sceneBeats: videoSceneBeats.map((b) => (b.id === id ? { ...b, ...patch } : b)),
+    });
+  };
+
+  const removeBeat = (id: string) => {
+    setVideoOptions({ sceneBeats: videoSceneBeats.filter((b) => b.id !== id) });
+  };
 
   const handleSubmit = async () => {
     if (isStreaming) {
@@ -185,6 +310,8 @@ export function PromptComposer({ centered = false }: Props) {
       : t(lang, "effortMax");
 
   const activeProject = projects.find((p) => p.id === activeProjectId);
+  const hasDraft = Boolean(composerDraft.trim());
+  const isVideoReady = composerMode === "video" && hasDraft && !isStreaming;
 
   return (
     <div
@@ -301,58 +428,317 @@ export function PromptComposer({ centered = false }: Props) {
           className="w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[14.5px] text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none bidi-auto"
         />
 
-        {/* Inline Video Controls when in Video mode */}
+        {/* Inline Video Controls when in Video mode (Radix Dropdowns & Popovers) */}
         {composerMode === "video" && (
-          <div className="px-3.5 pb-2 flex flex-wrap items-center gap-1.5 text-[11.5px]">
-            {(["16:9", "9:16", "1:1"] as VideoAspect[]).map((asp) => (
+          <div className="px-3.5 pb-2 space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+              {/* Aspect Ratio Pills */}
+              {(["16:9", "9:16", "1:1"] as VideoAspect[]).map((asp) => (
+                <button
+                  key={asp}
+                  type="button"
+                  onClick={() => setVideoOptions({ aspect: asp })}
+                  className={`h-6 px-2 rounded-md border transition-colors cursor-pointer tabular-nums ${
+                    videoAspect === asp
+                      ? "bg-[var(--primary)] text-[var(--primary-fg)] border-transparent font-medium"
+                      : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  {asp}
+                </button>
+              ))}
+
+              {/* Radix DropdownMenu: Camera Movement */}
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    className="h-6 inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-2 text-[11.5px] text-[var(--text)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                  >
+                    <VideoCameraIcon size={12} className="text-[var(--text-muted)]" />
+                    <span>{cameraLabel(videoCamera)}</span>
+                    <CaretDown size={10} className="text-[var(--text-muted)]" />
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    side="top"
+                    align="start"
+                    sideOffset={6}
+                    className="z-50 min-w-[148px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-1 shadow-xl text-[12px]"
+                  >
+                    {(["static", "zoom_in", "pan_left", "orbit"] as VideoCamera[]).map((cam) => (
+                      <DropdownMenu.Item
+                        key={cam}
+                        onSelect={() => setVideoOptions({ camera: cam })}
+                        className="flex items-center justify-between px-2.5 py-1.5 rounded-lg outline-none hover:bg-[var(--surface-subtle)] text-[var(--text)] cursor-pointer"
+                      >
+                        <span>{cameraLabel(cam)}</span>
+                        {videoCamera === cam && <Check size={12} weight="bold" />}
+                      </DropdownMenu.Item>
+                    ))}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
+
+              {/* Radix Popover: Duration Presets (4s · 8s · 15s · 30s · 59s · 1:15) + Custom Slider (2s–75s) */}
+              <Popover.Root open={durationOpen} onOpenChange={setDurationOpen}>
+                <Popover.Trigger asChild>
+                  <button
+                    type="button"
+                    className="h-6 inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-2 text-[11.5px] text-[var(--text)] hover:border-[var(--border-strong)] transition-colors cursor-pointer tabular-nums"
+                  >
+                    <Clock size={12} className="text-[var(--text-muted)]" />
+                    <span className="font-medium">{fmtDurationBadge(videoDuration)}</span>
+                    {segmentCount > 1 && (
+                      <span className="text-[10.5px] text-[var(--text-muted)]">
+                        · {segmentCount} {t(lang, "chainedSegments")}
+                      </span>
+                    )}
+                    <CaretDown size={10} className="text-[var(--text-muted)]" />
+                  </button>
+                </Popover.Trigger>
+                <Popover.Portal>
+                  <Popover.Content
+                    side="top"
+                    align="start"
+                    sideOffset={8}
+                    className="z-50 w-72 rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-3 shadow-xl space-y-3 text-[12px]"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-[var(--text)]">{t(lang, "duration")}</span>
+                      <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                        {videoDuration === 75 ? "1:15 (75s)" : `${videoDuration}s`} ·{" "}
+                        {segmentCount > 1
+                          ? `${segmentCount} ${t(lang, "chainedSegments")}`
+                          : t(lang, "singleSegment")}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-6 gap-1">
+                      {DURATION_PRESETS.map((p) => {
+                        const active = videoDuration === p.sec;
+                        return (
+                          <button
+                            key={p.sec}
+                            type="button"
+                            onClick={() => handleDurationChange(p.sec)}
+                            className={`h-7 rounded-lg text-[11.5px] font-medium tabular-nums transition-colors cursor-pointer ${
+                              active
+                                ? "bg-[#BBF246] text-[#060709] font-semibold"
+                                : "bg-[var(--surface-subtle)] text-[var(--text)] hover:bg-[var(--secondary)]"
+                            }`}
+                          >
+                            {p.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
+                        <span>2s</span>
+                        <span>{t(lang, "customSlider")}</span>
+                        <span>1:15 (75s)</span>
+                      </div>
+                      <Slider.Root
+                        min={2}
+                        max={75}
+                        step={1}
+                        value={[videoDuration]}
+                        onValueChange={(vals) => {
+                          if (vals[0] != null) handleDurationChange(vals[0]);
+                        }}
+                        className="relative flex items-center select-none touch-none w-full h-4 cursor-pointer"
+                      >
+                        <Slider.Track className="bg-[var(--secondary)] relative grow rounded-full h-1.5 overflow-hidden">
+                          <Slider.Range className="absolute bg-[#BBF246] rounded-full h-full" />
+                        </Slider.Track>
+                        <Slider.Thumb
+                          aria-label={t(lang, "duration")}
+                          className="block w-3.5 h-3.5 rounded-full bg-[var(--primary)] border-2 border-[var(--bg)] shadow focus:outline-none"
+                        />
+                      </Slider.Root>
+                    </div>
+                  </Popover.Content>
+                </Popover.Portal>
+              </Popover.Root>
+
+              {/* Seed Lock */}
               <button
-                key={asp}
                 type="button"
-                onClick={() => setVideoOptions({ aspect: asp })}
-                className={`px-2 py-0.5 rounded-md border transition-colors cursor-pointer tabular-nums ${
-                  videoAspect === asp
-                    ? "bg-[var(--primary)] text-[var(--primary-fg)] border-transparent"
+                onClick={() => setVideoOptions({ seedLock: !videoSeedLock })}
+                className={`h-6 inline-flex items-center gap-1 px-2 rounded-md border transition-colors cursor-pointer tabular-nums ${
+                  videoSeedLock
+                    ? "bg-[var(--secondary)] text-[var(--text)] border-[var(--border-strong)]"
                     : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text)]"
                 }`}
               >
-                {asp}
+                {videoSeedLock ? <LockSimple size={12} /> : <LockSimpleOpen size={12} />}
+                <span>
+                  {t(lang, "seedLock")}
+                  {videoSeedLock ? ` · ${videoSeed}` : ""}
+                </span>
               </button>
-            ))}
 
-            <select
-              value={videoCamera}
-              onChange={(e) => setVideoOptions({ camera: e.target.value as VideoCamera })}
-              className="h-6 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-2 text-[11.5px] text-[var(--text)] focus:outline-none cursor-pointer"
-            >
-              <option value="static">{t(lang, "camStatic")}</option>
-              <option value="zoom_in">{t(lang, "camZoomIn")}</option>
-              <option value="pan_left">{t(lang, "camPanLeft")}</option>
-              <option value="orbit">{t(lang, "camOrbit")}</option>
-            </select>
+              {/* Scene Beats Toggle Pill (visible whenever duration >= 15s) */}
+              {videoDuration >= 15 && (
+                <button
+                  type="button"
+                  onClick={() => setBeatsOpen(!beatsOpen)}
+                  className={`h-6 inline-flex items-center gap-1 px-2 rounded-md border transition-colors cursor-pointer tabular-nums ${
+                    beatsOpen || videoSceneBeats.length > 0
+                      ? "bg-[#15171E] text-[#BBF246] border-[#BBF246]/40"
+                      : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  <FilmSlate size={12} />
+                  <span>
+                    {t(lang, "sceneBeats")}
+                    {videoSceneBeats.length > 0 ? ` (${videoSceneBeats.length})` : ""}
+                  </span>
+                  <CaretDown size={10} className={beatsOpen ? "rotate-180 transition-transform" : "transition-transform"} />
+                </button>
+              )}
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setVideoOptions({ seedLock: !videoSeedLock })}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border transition-colors cursor-pointer tabular-nums ${
-                videoSeedLock
-                  ? "bg-[var(--secondary)] text-[var(--text)] border-[var(--border-strong)]"
-                  : "border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text)]"
-              }`}
-            >
-              {videoSeedLock ? <LockSimple size={12} /> : <LockSimpleOpen size={12} />}
-              <span>{t(lang, "seedLock")}{videoSeedLock ? ` · ${videoSeed}` : ""}</span>
-            </button>
+            {/* Collapsible Scene Beats Director (for durations >= 15s) */}
+            {videoDuration >= 15 && (
+              <Collapsible.Root open={beatsOpen} onOpenChange={setBeatsOpen}>
+                <Collapsible.Content className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-2.5 space-y-2 text-[12px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-medium text-[var(--text)]">
+                      <FilmSlate size={14} />
+                      <span>{t(lang, "sceneBeats")}</span>
+                      <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                        0:00–{fmtClock(videoDuration)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setVideoOptions({ sceneBeats: buildAutoBeats(videoDuration) })}
+                        className="h-6 px-2 rounded-md bg-[var(--secondary)] text-[var(--text)] text-[11px] font-medium inline-flex items-center gap-1 hover:opacity-90 cursor-pointer"
+                      >
+                        <Sparkle size={11} />
+                        <span>{t(lang, "autoSplitBeats")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAddBeat}
+                        className="h-6 px-2 rounded-md border border-[var(--border-strong)] text-[11px] inline-flex items-center gap-1 hover:bg-[var(--surface-subtle)] cursor-pointer"
+                      >
+                        <Plus size={11} />
+                        <span>{t(lang, "addBeat")}</span>
+                      </button>
+                      {videoSceneBeats.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setVideoOptions({ sceneBeats: [] })}
+                          className="h-6 px-2 rounded-md text-[11px] text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                        >
+                          {t(lang, "clearBeats")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
 
-            <select
-              value={videoDuration}
-              onChange={(e) => setVideoOptions({ duration: Number(e.target.value) })}
-              className="h-6 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-2 text-[11.5px] text-[var(--text)] focus:outline-none cursor-pointer tabular-nums"
-            >
-              <option value={2}>2s</option>
-              <option value={4}>4s</option>
-              <option value={6}>6s</option>
-              <option value={8}>8s</option>
-            </select>
+                  {videoSceneBeats.length === 0 ? (
+                    <div className="text-[11.5px] text-[var(--text-muted)] py-1">
+                      0:00–0:15 Zoom In → 0:15–{fmtClock(Math.min(40, videoDuration))} Orbit →{" "}
+                      {videoDuration > 40 ? `0:40–${fmtClock(videoDuration)} Pan Left` : ""}
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                      {videoSceneBeats.map((beat) => (
+                        <div
+                          key={beat.id}
+                          className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 rounded-lg bg-[var(--bg)] border border-[var(--border-hairline)] px-2 py-1.5"
+                        >
+                          <div className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums shrink-0">
+                            <input
+                              type="number"
+                              min={0}
+                              max={Math.max(0, beat.end_sec - 1)}
+                              value={beat.start_sec}
+                              onChange={(e) =>
+                                updateBeat(beat.id, {
+                                  start_sec: Math.max(0, Math.min(Number(e.target.value) || 0, beat.end_sec - 1)),
+                                })
+                              }
+                              className="w-11 h-6 rounded border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-1 text-center focus:outline-none"
+                            />
+                            <span className="text-[var(--text-muted)]">–</span>
+                            <input
+                              type="number"
+                              min={beat.start_sec + 1}
+                              max={videoDuration}
+                              value={beat.end_sec}
+                              onChange={(e) =>
+                                updateBeat(beat.id, {
+                                  end_sec: Math.max(beat.start_sec + 1, Math.min(Number(e.target.value) || videoDuration, videoDuration)),
+                                })
+                              }
+                              className="w-11 h-6 rounded border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-1 text-center focus:outline-none"
+                            />
+                            <span className="text-[10.5px] text-[var(--text-muted)]">
+                              ({fmtClock(beat.start_sec)}–{fmtClock(beat.end_sec)})
+                            </span>
+                          </div>
+
+                          <input
+                            type="text"
+                            value={beat.prompt}
+                            onChange={(e) => updateBeat(beat.id, { prompt: e.target.value })}
+                            placeholder={t(lang, "beatNotePlaceholder")}
+                            className="flex-1 min-w-[130px] h-6 bg-transparent px-1.5 text-[12px] focus:outline-none bidi-auto"
+                          />
+
+                          <DropdownMenu.Root>
+                            <DropdownMenu.Trigger asChild>
+                              <button
+                                type="button"
+                                className="h-6 px-2 rounded border border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-[11px] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                              >
+                                <span>{cameraLabel(beat.camera)}</span>
+                                <CaretDown size={9} />
+                              </button>
+                            </DropdownMenu.Trigger>
+                            <DropdownMenu.Portal>
+                              <DropdownMenu.Content
+                                side="top"
+                                align="end"
+                                sideOffset={4}
+                                className="z-50 min-w-[136px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-1 shadow-xl text-[11.5px]"
+                              >
+                                {(["static", "zoom_in", "pan_left", "orbit"] as VideoCamera[]).map((cam) => (
+                                  <DropdownMenu.Item
+                                    key={cam}
+                                    onSelect={() => updateBeat(beat.id, { camera: cam })}
+                                    className="flex items-center justify-between px-2 py-1 rounded-md outline-none hover:bg-[var(--surface-subtle)] cursor-pointer"
+                                  >
+                                    <span>{cameraLabel(cam)}</span>
+                                    {beat.camera === cam && <Check size={11} weight="bold" />}
+                                  </DropdownMenu.Item>
+                                ))}
+                              </DropdownMenu.Content>
+                            </DropdownMenu.Portal>
+                          </DropdownMenu.Root>
+
+                          <button
+                            type="button"
+                            onClick={() => removeBeat(beat.id)}
+                            className="p-1 text-[var(--text-muted)] hover:text-red-500 cursor-pointer shrink-0"
+                          >
+                            <Trash size={12} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Collapsible.Content>
+              </Collapsible.Root>
+            )}
           </div>
         )}
 
@@ -491,13 +877,59 @@ export function PromptComposer({ centered = false }: Props) {
 
           {/* End: Model Picker Pill + Effort Pill + Circular Submit/Stop */}
           <div className="flex items-center gap-1.5">
+            {composerMode === "video" && (
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                  >
+                    <span className="truncate max-w-[150px]">{activeVideoModel.label}</span>
+                    <CaretDown size={11} className="shrink-0" />
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    side="top"
+                    align="end"
+                    sideOffset={8}
+                    className="z-50 w-60 rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-1.5 shadow-xl text-[12.5px]"
+                  >
+                    {catalogVideoModels.map((vm) => (
+                      <DropdownMenu.Item
+                        key={vm.id}
+                        onSelect={() => setVideoOptions({ modelId: vm.id })}
+                        className="flex items-center justify-between px-2.5 py-1.5 rounded-lg outline-none hover:bg-[var(--surface-subtle)] cursor-pointer"
+                      >
+                        <div>
+                          <div className="font-medium text-[var(--text)]">{vm.label}</div>
+                          <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                            {vm.installed ? t(lang, "installed") : t(lang, "notInstalled")} · ~{vm.ram}
+                          </div>
+                        </div>
+                        {videoModelId === vm.id && <Check size={13} weight="bold" />}
+                      </DropdownMenu.Item>
+                    ))}
+                    <div className="mt-1 pt-1 border-t border-[var(--border-hairline)]">
+                      <DropdownMenu.Item
+                        onSelect={() => openSettings("models")}
+                        className="px-2.5 py-1.5 rounded-lg text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] outline-none cursor-pointer"
+                      >
+                        {t(lang, "openModelManager")} →
+                      </DropdownMenu.Item>
+                    </div>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
+            )}
+
             {composerMode === "chat" && (
               <>
                 <Popover.Root open={modelOpen} onOpenChange={setModelOpen}>
                   <Popover.Trigger asChild>
                     <button
                       type="button"
-                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer max-w-[190px]"
+                      className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer max-w-[195px]"
                     >
                       <span className="truncate">{activeModel ? activeModel.name : t(lang, "noLocalModel")}</span>
                       <CaretDown size={11} className="shrink-0" />
@@ -508,32 +940,63 @@ export function PromptComposer({ centered = false }: Props) {
                       side="top"
                       align="end"
                       sideOffset={8}
-                      className="z-50 w-64 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg)] p-1.5 shadow-xl"
+                      className="z-50 w-72 rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-2 shadow-xl space-y-1.5"
                     >
                       {liveChatModels.length === 0 ? (
-                        <div className="p-2.5 text-[12.5px] text-[var(--text-muted)]">
-                          <div className="font-medium text-[var(--text)] mb-1">{t(lang, "offlineTitle")}</div>
-                          <div>{t(lang, "offlineHint")}</div>
-                        </div>
-                      ) : (
-                        liveChatModels.map((m) => (
+                        <div className="p-2 text-[12.5px] text-[var(--text-muted)] space-y-2">
+                          <div>
+                            <div className="font-medium text-[var(--text)] mb-0.5">{t(lang, "offlineTitle")}</div>
+                            <div>{t(lang, "offlineHint")}</div>
+                          </div>
                           <button
-                            key={m.id}
                             type="button"
-                            onClick={() => {
-                              setSelectedModelId(m.id);
-                              setModelOpen(false);
-                            }}
-                            className={`w-full flex flex-col items-start px-2.5 py-1.5 rounded-lg text-start hover:bg-[var(--surface-subtle)] cursor-pointer ${
-                              activeModel?.id === m.id ? "bg-[var(--surface-subtle)]" : ""
-                            }`}
+                            disabled={startingModels}
+                            onClick={() => void startOrRefreshLocalModels()}
+                            className="w-full h-8 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 hover:opacity-90 disabled:opacity-50 cursor-pointer"
                           >
-                            <span className="text-[13px] font-medium text-[var(--text)]">{m.name}</span>
-                            <span className="text-[11px] text-[var(--text-muted)]">
-                              {m.provider} · {m.ram_gb} GB
+                            <ArrowsClockwise size={13} className={startingModels ? "animate-spin" : ""} />
+                            <span>
+                              {startingModels ? t(lang, "startingModels") : t(lang, "startRefreshModels")}
                             </span>
                           </button>
-                        ))
+                          {modelStatusNote && (
+                            <div className="text-[11px] text-[var(--text-muted)]">{modelStatusNote}</div>
+                          )}
+                        </div>
+                      ) : (
+                        <>
+                          {liveChatModels.map((m) => (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedModelId(m.id);
+                                setModelOpen(false);
+                              }}
+                              className={`w-full flex flex-col items-start px-2.5 py-1.5 rounded-lg text-start hover:bg-[var(--surface-subtle)] cursor-pointer ${
+                                activeModel?.id === m.id ? "bg-[var(--surface-subtle)]" : ""
+                              }`}
+                            >
+                              <span className="text-[13px] font-medium text-[var(--text)]">{m.name}</span>
+                              <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                                {m.provider} · {m.ram_gb} GB
+                              </span>
+                            </button>
+                          ))}
+                          <div className="pt-1 border-t border-[var(--border-hairline)]">
+                            <button
+                              type="button"
+                              disabled={startingModels}
+                              onClick={() => void startOrRefreshLocalModels()}
+                              className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+                            >
+                              <ArrowsClockwise size={12} className={startingModels ? "animate-spin" : ""} />
+                              <span>
+                                {startingModels ? t(lang, "startingModels") : t(lang, "startRefreshModels")}
+                              </span>
+                            </button>
+                          </div>
+                        </>
                       )}
                     </Popover.Content>
                   </Popover.Portal>
@@ -580,17 +1043,23 @@ export function PromptComposer({ centered = false }: Props) {
             <button
               type="button"
               onClick={() => void handleSubmit()}
-              disabled={!isStreaming && !composerDraft.trim()}
+              disabled={!isStreaming && !hasDraft}
               aria-label={isStreaming ? t(lang, "scStop") : "Send"}
               className={`h-8 w-8 flex items-center justify-center rounded-full transition-all cursor-pointer ${
                 isStreaming
                   ? "bg-[var(--primary)] text-[var(--primary-fg)]"
-                  : composerDraft.trim()
+                  : isVideoReady
+                  ? "bg-[#BBF246] text-[#060709] shadow-[0_0_14px_rgba(187,242,70,0.45)] hover:brightness-105"
+                  : hasDraft
                   ? "bg-[var(--primary)] text-[var(--primary-fg)] hover:opacity-90"
                   : "bg-[var(--secondary)] text-[var(--text-muted)] cursor-not-allowed"
               }`}
             >
-              {isStreaming ? <Stop size={14} weight="fill" /> : <ArrowUp size={15} weight="bold" />}
+              {isStreaming ? (
+                <Stop size={14} weight="fill" />
+              ) : (
+                <ArrowUp size={15} weight="bold" color={isVideoReady ? "#060709" : undefined} />
+              )}
             </button>
           </div>
         </div>

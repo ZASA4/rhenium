@@ -48,7 +48,7 @@ export function LibraryView() {
 
   const handleExport = async (item: MediaItem) => {
     if (item.kind === "video") {
-      const res = await exportVideo(item.id, "720p");
+      const res = await exportVideo(item.id, { resolution: "720p" });
       if (res) {
         const a = document.createElement("a");
         a.href = mediaUrl(res.download_url);
@@ -98,14 +98,16 @@ export function LibraryView() {
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={() => fileRef.current?.click()}
-            className="h-8 px-3.5 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <UploadSimple size={14} />
-            <span>{t(lang, "importMedia")}</span>
-          </button>
+          {filtered.length > 0 && (
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              className="h-8 px-3.5 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <UploadSimple size={14} />
+              <span>{t(lang, "importMedia")}</span>
+            </button>
+          )}
           <input
             ref={fileRef}
             type="file"
@@ -120,14 +122,16 @@ export function LibraryView() {
         </div>
 
         {filtered.length === 0 ? (
-          <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-12 text-center space-y-3">
-            <p className="text-[13.5px] text-[var(--text-muted)] m-0">{t(lang, "noMediaYet")}</p>
+          <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-12 text-center space-y-4">
+            <p className="text-[13.5px] text-[var(--text-muted)] m-0 max-w-md mx-auto">
+              {t(lang, "noMediaYet")}
+            </p>
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
-              className="h-8 px-3.5 rounded-lg border border-[var(--border-strong)] text-[12.5px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--surface-subtle)] cursor-pointer"
+              className="h-9 px-4 rounded-xl bg-[var(--primary)] text-[var(--primary-fg)] text-[13px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity cursor-pointer"
             >
-              <UploadSimple size={14} />
+              <UploadSimple size={15} />
               <span>{t(lang, "importMedia")}</span>
             </button>
           </div>

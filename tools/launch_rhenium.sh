@@ -29,7 +29,7 @@ fi
 
 check_health() {
   local tok="${1:-${SESSION_TOKEN}}"
-  curl -fsS -H "X-Rhenium-Token: ${tok}" "${URL}/api/health" >/dev/null 2>&1
+  curl --noproxy '*' -fsS -H "X-Rhenium-Token: ${tok}" "${URL}/api/health" >/dev/null 2>&1
 }
 
 stop_existing_if_needed() {
@@ -100,7 +100,7 @@ if [[ "${1:-}" == "--check" ]]; then
   done
 
   # 1. Unauthenticated /api/health MUST return HTTP 401
-  unauth_code="$(curl -s -o /dev/null -w "%{http_code}" "${URL}/api/health")"
+  unauth_code="$(curl --noproxy '*' -s -o /dev/null -w "%{http_code}" "${URL}/api/health")"
   echo "[UNAUTH HTTP ${unauth_code}] /api/health"
   if [[ "${unauth_code}" != "401" ]]; then
     echo "ERROR: Expected HTTP 401 for unauthenticated /api/health, got ${unauth_code}" >&2
@@ -109,7 +109,7 @@ if [[ "${1:-}" == "--check" ]]; then
 
   # 2. Authenticated core routes MUST return HTTP 200
   for route in "/" "/api/health" "/api/system/telemetry" "/api/models" "/api/conversations" "/api/media/vault" "/api/personalize/profile" "/api/projects" "/api/privacy/status" "/api/system/engine-metrics"; do
-    code="$(curl -s -o /dev/null -w "%{http_code}" -H "X-Rhenium-Token: ${SESSION_TOKEN}" "${URL}${route}")"
+    code="$(curl --noproxy '*' -s -o /dev/null -w "%{http_code}" -H "X-Rhenium-Token: ${SESSION_TOKEN}" "${URL}${route}")"
     echo "[HTTP ${code}] ${route}"
     if [[ "${code}" != "200" ]]; then
       echo "ERROR: Expected HTTP 200 on ${route}, got ${code}" >&2
@@ -118,7 +118,7 @@ if [[ "${1:-}" == "--check" ]]; then
   done
 
   # 3. Deleted internal file endpoint MUST return HTTP 404
-  del_code="$(curl -s -o /dev/null -w "%{http_code}" -H "X-Rhenium-Token: ${SESSION_TOKEN}" "${URL}/api/self-edit/file?path=backend/app/main.py")"
+  del_code="$(curl --noproxy '*' -s -o /dev/null -w "%{http_code}" -H "X-Rhenium-Token: ${SESSION_TOKEN}" "${URL}/api/self-edit/file?path=backend/app/main.py")"
   echo "[SEALED HTTP ${del_code}] /api/self-edit/file"
   if [[ "${del_code}" != "404" ]]; then
     echo "ERROR: Expected HTTP 404 on deleted endpoint, got ${del_code}" >&2

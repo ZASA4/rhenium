@@ -145,9 +145,6 @@ export function ProjectsView() {
               </button>
             );
           })}
-          {projects.length === 0 && !creating && (
-            <p className="text-[12.5px] text-[var(--text-muted)] pt-2">{t(lang, "noProjectsYet")}</p>
-          )}
         </div>
       </div>
 
@@ -373,8 +370,23 @@ export function ProjectsView() {
             )}
           </div>
         ) : (
-          <div className="h-full flex items-center justify-center text-[13.5px] text-[var(--text-muted)]">
-            {t(lang, "noProjectsYet")}
+          <div className="h-full flex items-center justify-center p-6">
+            <div className="max-w-sm text-center space-y-4">
+              <div className="mx-auto h-11 w-11 rounded-2xl bg-[var(--surface-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[var(--text)]">
+                <FolderPlus size={20} />
+              </div>
+              <p className="text-[13.5px] text-[var(--text-muted)] m-0 leading-relaxed">
+                {t(lang, "noProjectsYet")}
+              </p>
+              <button
+                type="button"
+                onClick={() => setCreating(true)}
+                className="h-9 px-4 rounded-xl bg-[var(--primary)] text-[var(--primary-fg)] text-[13px] font-medium inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity cursor-pointer"
+              >
+                <Plus size={14} weight="bold" />
+                <span>{t(lang, "newProject")}</span>
+              </button>
+            </div>
           </div>
         )}
       </div>

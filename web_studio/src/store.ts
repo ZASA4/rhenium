@@ -21,11 +21,15 @@ import type {
   ProjectDetail,
   ProjectInsights,
   ProjectSummary,
+  SceneBeat,
   SkillItem,
   TelemetryData,
   ThemeMode,
   VideoAspect,
   VideoCamera,
+  VideoExportPreset,
+  VideoExportResult,
+  VideoModelId,
   VideoPreset,
 } from "./types";
 
@@ -96,17 +100,26 @@ interface RheniumStore {
   streamAbort: AbortController | null;
 
   // Video composer options
+  videoModelId: VideoModelId;
   videoAspect: VideoAspect;
   videoCamera: VideoCamera;
   videoDuration: number;
   videoSeedLock: boolean;
   videoSeed: number;
-  videoStartFrame: string | null;
-  videoEndFrame: string | null;
-  videoJobStatus: { jobId: string; progress: number; stage: string; error?: string } | null;
+  videoSceneBeats: SceneBeat[];
+  videoJobStatus: {
+    jobId: string;
+    progress: number;
+    stage: string;
+    segmentCount?: number;
+    planLabel?: string;
+    error?: string;
+  } | null;
 
   // Models & Media
   modelsInfo: ModelsResponse | null;
+  startingModels: boolean;
+  modelStatusNote: string | null;
   mediaItems: MediaItem[];
   downloads: Record<string, DownloadProgress>;
 
@@ -155,7 +168,17 @@ interface RheniumStore {
   setSelectedModelId: (id: string) => void;
   setQuotedText: (text: string) => void;
   setComposerDraft: (text: string) => void;
-  setVideoOptions: (opts: Partial<{ aspect: VideoAspect; camera: VideoCamera; duration: number; seedLock: boolean; seed: number; startFrame: string | null; endFrame: string | null }>) => void;
+  setVideoOptions: (
+    opts: Partial<{
+      modelId: VideoModelId;
+      aspect: VideoAspect;
+      camera: VideoCamera;
+      duration: number;
+      seedLock: boolean;
+      seed: number;
+      sceneBeats: SceneBeat[];
+    }>
+  ) => void;
   sendMessage: (prompt: string, attachments?: { name: string; url: string; contentType?: string }[]) => Promise<void>;
   stopStreaming: () => void;
   pauseAndSteer: (messageId: string) => void;
@@ -166,10 +189,14 @@ interface RheniumStore {
   // Media actions
   refreshMedia: () => Promise<void>;
   refreshModels: () => Promise<void>;
+  startOrRefreshLocalModels: () => Promise<void>;
   importMediaFile: (file: File) => Promise<MediaItem | null>;
   toggleFavoriteMedia: (id: string, fav: boolean) => Promise<void>;
   deleteMediaItem: (id: string) => Promise<void>;
-  exportVideo: (id: string, resolution: "480p" | "720p" | "1080p") => Promise<{ download_url: string; file_name: string } | null>;
+  exportVideo: (
+    id: string,
+    opts?: { resolution?: "480p" | "720p" | "1080p"; preset?: VideoExportPreset | null; fps?: number }
+  ) => Promise<VideoExportResult | null>;
   startWeightDownload: (modelId: string) => Promise<void>;
   cancelWeightDownload: (modelId: string) => Promise<void>;
   removeWeights: (modelId: string) => Promise<void>;
@@ -224,16 +251,18 @@ export const useStore = create<RheniumStore>((set, get) => ({
   isStreaming: false,
   streamAbort: null,
 
+  videoModelId: "ltx-video-2b",
   videoAspect: "16:9",
   videoCamera: "static",
   videoDuration: 4,
   videoSeedLock: false,
   videoSeed: 4242,
-  videoStartFrame: null,
-  videoEndFrame: null,
+  videoSceneBeats: [],
   videoJobStatus: null,
 
   modelsInfo: null,
+  startingModels: false,
+  modelStatusNote: null,
   mediaItems: [],
   downloads: {},
 
@@ -401,13 +430,13 @@ export const useStore = create<RheniumStore>((set, get) => ({
   setComposerDraft: (composerDraft) => set({ composerDraft }),
   setVideoOptions: (opts) =>
     set((s) => ({
+      videoModelId: opts.modelId ?? s.videoModelId,
       videoAspect: opts.aspect ?? s.videoAspect,
       videoCamera: opts.camera ?? s.videoCamera,
       videoDuration: opts.duration ?? s.videoDuration,
       videoSeedLock: opts.seedLock ?? s.videoSeedLock,
       videoSeed: opts.seed ?? s.videoSeed,
-      videoStartFrame: opts.startFrame !== undefined ? opts.startFrame : s.videoStartFrame,
-      videoEndFrame: opts.endFrame !== undefined ? opts.endFrame : s.videoEndFrame,
+      videoSceneBeats: opts.sceneBeats !== undefined ? opts.sceneBeats : s.videoSceneBeats,
     })),
 
   stopStreaming: () => {
@@ -460,18 +489,26 @@ export const useStore = create<RheniumStore>((set, get) => ({
     if (state.composerMode === "video" || state.composerMode === "image") {
       set({ composerDraft: "", quotedText: "" });
       const endpoint = state.composerMode === "video" ? "/api/video/generate" : "/api/image/generate";
+      const activeBeats =
+        state.videoDuration >= 15 && state.videoSceneBeats.length > 0
+          ? state.videoSceneBeats.map((b) => ({
+              start_sec: b.start_sec,
+              end_sec: b.end_sec,
+              prompt: b.prompt,
+              camera: b.camera,
+            }))
+          : null;
       const payload =
         state.composerMode === "video"
           ? {
               prompt: fullPrompt,
-              model_id: "ltx-video-2b",
+              model_id: state.videoModelId,
               aspect: state.videoAspect,
               camera: state.videoCamera,
-              start_frame: state.videoStartFrame,
-              end_frame: state.videoEndFrame,
               seed: state.videoSeedLock ? state.videoSeed : null,
               seed_lock: state.videoSeedLock,
               duration_sec: state.videoDuration,
+              scene_beats: activeBeats,
               conversation_id: state.activeConversationId,
             }
           : {
@@ -483,9 +520,18 @@ export const useStore = create<RheniumStore>((set, get) => ({
               conversation_id: state.activeConversationId,
             };
       try {
-        const job = await apiJson<{ job_id: string }>(endpoint, { method: "POST", body: JSON.stringify(payload) });
+        const job = await apiJson<{ job_id: string; segment_count?: number; plan_label?: string }>(endpoint, {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
         set({
-          videoJobStatus: { jobId: job.job_id, progress: 5, stage: "Starting…" },
+          videoJobStatus: {
+            jobId: job.job_id,
+            progress: 5,
+            stage: job.plan_label ? `Starting (${job.plan_label})…` : "Starting…",
+            segmentCount: job.segment_count,
+            planLabel: job.plan_label,
+          },
           contextPanel: { kind: "video", jobId: job.job_id },
         });
         await streamGetSSE(`/api/video/stream/${job.job_id}`, {
@@ -496,6 +542,8 @@ export const useStore = create<RheniumStore>((set, get) => ({
                   jobId: job.job_id,
                   progress: Number(data.progress ?? 0),
                   stage: String(data.stage ?? ""),
+                  segmentCount: data.segment_count != null ? Number(data.segment_count) : job.segment_count,
+                  planLabel: data.plan_label ? String(data.plan_label) : job.plan_label,
                 },
               });
             } else if (ev === "done" && data.media) {
@@ -833,6 +881,25 @@ export const useStore = create<RheniumStore>((set, get) => ({
     }
   },
 
+  startOrRefreshLocalModels: async () => {
+    set({ startingModels: true, modelStatusNote: null });
+    try {
+      const res = await apiJson<ModelsResponse & { message?: string }>("/api/models/start", {
+        method: "POST",
+      });
+      const liveChat = res.chat_models.filter((m) => m.status === "live");
+      set((s) => ({
+        modelsInfo: res,
+        selectedModelId: s.selectedModelId || liveChat[0]?.id || "",
+        startingModels: false,
+        modelStatusNote: res.message ?? null,
+      }));
+    } catch {
+      await get().refreshModels();
+      set({ startingModels: false, modelStatusNote: "Could not reach local model service." });
+    }
+  },
+
   importMediaFile: async (file) => {
     const fd = new FormData();
     fd.append("file", file);
@@ -855,11 +922,16 @@ export const useStore = create<RheniumStore>((set, get) => ({
     set((s) => ({ mediaItems: s.mediaItems.filter((m) => m.id !== id) }));
   },
 
-  exportVideo: async (id, resolution) => {
+  exportVideo: async (id, opts = {}) => {
     try {
-      return await apiJson<{ download_url: string; file_name: string }>("/api/video/export", {
+      return await apiJson<VideoExportResult>("/api/video/export", {
         method: "POST",
-        body: JSON.stringify({ media_id: id, resolution }),
+        body: JSON.stringify({
+          media_id: id,
+          resolution: opts.resolution ?? "720p",
+          preset: opts.preset ?? null,
+          fps: opts.fps ?? null,
+        }),
       });
     } catch {
       return null;

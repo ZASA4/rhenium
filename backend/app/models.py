@@ -4,6 +4,9 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import shutil
+import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -144,4 +147,76 @@ def list_all_models() -> dict[str, Any]:
         "mlx_runtime_installed": mlx_runtime,
         "mlx_count": len(mlx_models),
         "any_live_llm": any(m.get("status") == "live" for m in chat_models),
+    }
+
+
+def _find_ollama_binary() -> str | None:
+    found = shutil.which("ollama")
+    if found:
+        return found
+    for candidate in (
+        "/opt/homebrew/bin/ollama",
+        "/usr/local/bin/ollama",
+        "/Applications/Ollama.app/Contents/Resources/ollama",
+    ):
+        if Path(candidate).is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def start_or_refresh_local_models(wait_seconds: float = 1.5) -> dict[str, Any]:
+    """Safely launch installed local `ollama serve` on loopback if offline, then rescan live models."""
+    ollama_online, _ = _probe_ollama()
+    binary = _find_ollama_binary()
+    if ollama_online:
+        return {
+            **list_all_models(),
+            "started": False,
+            "already_running": True,
+            "ollama_binary_found": binary is not None,
+            "message": "Local model engine is online.",
+        }
+    if not binary:
+        return {
+            **list_all_models(),
+            "started": False,
+            "already_running": False,
+            "ollama_binary_found": False,
+            "message": "Ollama is not installed on this Mac yet.",
+        }
+
+    spawned = False
+    try:
+        env = {**os.environ, "OLLAMA_HOST": "127.0.0.1:11434"}
+        subprocess.Popen(
+            [binary, "serve"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=env,
+        )
+        spawned = True
+    except OSError:
+        spawned = False
+
+    if spawned and wait_seconds > 0:
+        deadline = time.monotonic() + min(wait_seconds, 4.0)
+        while time.monotonic() < deadline:
+            online, _ = _probe_ollama()
+            if online:
+                break
+            time.sleep(0.2)
+
+    state = list_all_models()
+    return {
+        **state,
+        "started": bool(spawned and state["ollama_online"]),
+        "already_running": False,
+        "ollama_binary_found": True,
+        "message": (
+            "Started local Ollama engine."
+            if state["ollama_online"]
+            else "Attempted to start Ollama; engine is still warming up or has no models pulled."
+        ),
     }
