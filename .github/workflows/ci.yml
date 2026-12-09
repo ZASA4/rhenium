@@ -1,0 +1,67 @@
+name: RHENIUM v1.0 CI
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ "v1.0" ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify-vertical-stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang g++ libssl-dev
+
+      - name: Cache liboqs 0.12.0 build
+        id: cache-liboqs
+        uses: actions/cache@v4
+        with:
+          path: build/third_party/liboqs
+          key: liboqs-0.12.0-linux-x86_64
+
+      - name: Build liboqs (if not cached)
+        if: steps.cache-liboqs.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch 0.12.0 https://github.com/open-quantum-safe/liboqs.git /tmp/liboqs
+          cmake -S /tmp/liboqs -B /tmp/liboqs/build -G Ninja \
+            -DBUILD_SHARED_LIBS=ON \
+            -DOQS_BUILD_ONLY_LIB=ON \
+            -DCMAKE_INSTALL_PREFIX="$PWD/build/third_party/liboqs"
+          cmake --build /tmp/liboqs/build
+          cmake --install /tmp/liboqs/build
+
+      - name: Build librhen_pqc.so and rhen-verify
+        run: |
+          mkdir -p build
+          g++ -O3 -std=c++20 -shared -fPIC \
+            -D'memset_s(p,n,v,c)=OQS_MEM_cleanse(p,c)' \
+            -I rhen_pqc -I build/third_party/liboqs/include \
+            rhen_pqc/rhen_pqc.cpp \
+            -L build/third_party/liboqs/lib -Wl,-rpath,'$ORIGIN/third_party/liboqs/lib' -loqs \
+            -o build/librhen_pqc.so
+          g++ -O3 -std=c++20 -I rhen_verify \
+            rhen_verify/rhen_verifier.cpp rhen_verify/main.cpp \
+            -o build/rhen-verify
+
+      - name: Install Python dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install fastapi uvicorn pydantic cryptography numpy pytest ruff httpx websockets psutil python-multipart pypdf
+
+      - name: Run unified cross-platform verification gate
+        run: |
+          chmod +x scripts/verify_all.sh
+          ./scripts/verify_all.sh

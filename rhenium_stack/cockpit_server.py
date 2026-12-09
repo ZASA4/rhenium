@@ -1,0 +1,322 @@
+"""Die 4 (Gate F5B): Zero-Trust Multi-Device Optical Glass Cockpit Server."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+from fastapi import (
+    FastAPI,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from pydantic import BaseModel
+
+from rhenium_stack import RHENIUM_VERSION
+from rhenium_stack.auth import (
+    TOTP_STEP_SECONDS,
+    current_totp,
+    detect_lan_ip,
+    generate_pairing_svg,
+    is_authorized,
+    origin_is_allowed,
+)
+from rhenium_stack.lut_gemm import get_thermal_and_rss, run_lut_benchmark
+from rhenium_stack.pqc_bridge import get_pqc_status
+from rhenium_stack.receipt import RECEIPT_PATH, generate_signed_receipt
+from rhenium_stack.snapshot import (
+    SNAPSHOTS_DIR,
+    SnapshotSecurityError,
+    create_snapshot,
+    list_snapshots,
+    restore_snapshot,
+    verify_snapshot,
+)
+from rhenium_stack.verify import ARTIFACTS_DIR, run_rhen_verify, simulate_1byte_tamper
+
+COCKPIT_DIR = Path(__file__).resolve().parent / "cockpit"
+ROOT_DIR = Path(__file__).resolve().parents[1]
+
+app = FastAPI(title="RHENIUM v1.0 Optical Cockpit", docs_url=None, redoc_url=None)
+
+_STATE_CACHE: dict[str, Any] = {"verify": None, "bench": None, "receipt": None}
+
+
+class SnapshotCreateBody(BaseModel):
+    name: str | None = None
+
+
+class SnapshotArchiveBody(BaseModel):
+    archive_name: str
+
+
+def _require_auth(
+    request: Request,
+    x_rhenium_token: str | None = None,
+    x_rhenium_pin: str | None = None,
+    token: str | None = None,
+    pin: str | None = None,
+) -> None:
+    origin = request.headers.get("origin")
+    host = request.headers.get("host")
+    if not origin_is_allowed(origin, host):
+        raise HTTPException(status_code=403, detail="Origin forbidden")
+    tok = x_rhenium_token or token
+    p = x_rhenium_pin or pin
+    if not is_authorized(tok, p):
+        raise HTTPException(status_code=401, detail="Authentication required (token or rotating TOTP PIN)")
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next: Any) -> Any:
+    resp = await call_next(request)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; connect-src 'self' ws: wss:; object-src 'none'; frame-ancestors 'none'"
+    )
+    return resp
+
+
+@app.get("/", response_class=HTMLResponse)
+def get_cockpit_index() -> FileResponse:
+    return FileResponse(COCKPIT_DIR / "index.html")
+
+
+@app.get("/mobile", response_class=HTMLResponse)
+def get_mobile_companion() -> FileResponse:
+    return FileResponse(COCKPIT_DIR / "mobile.html")
+
+
+@app.get("/static/{filename}")
+def get_static_asset(filename: str) -> FileResponse:
+    cockpit_real = os.path.realpath(COCKPIT_DIR)
+    target = os.path.realpath(os.path.join(cockpit_real, filename))
+    if not target.startswith(cockpit_real + os.sep) or not os.path.isfile(target):
+        raise HTTPException(status_code=404, detail="Asset not found")
+    return FileResponse(target)
+
+
+@app.get("/api/status")
+def api_status(
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+    token: str | None = Query(default=None),
+    pin: str | None = Query(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin, token, pin)
+    if _STATE_CACHE["verify"] is None:
+        _, _STATE_CACHE["verify"] = run_rhen_verify()
+    if _STATE_CACHE["bench"] is None:
+        _STATE_CACHE["bench"] = run_lut_benchmark(runs=3)
+    return {
+        "version": RHENIUM_VERSION,
+        "pqc": get_pqc_status(),
+        "telemetry": get_thermal_and_rss(),
+        "verify": _STATE_CACHE["verify"],
+        "bench": _STATE_CACHE["bench"],
+        "snapshots": list_snapshots(),
+    }
+
+
+@app.post("/api/verify")
+def api_verify(
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    code, ver = run_rhen_verify()
+    _STATE_CACHE["verify"] = ver
+    receipt = generate_signed_receipt(bench_data=_STATE_CACHE.get("bench"), verify_data=ver)
+    _STATE_CACHE["receipt"] = receipt
+    return {"exit_code": code, "verify": ver, "receipt_issued": True}
+
+
+@app.post("/api/tamper-sim")
+def api_tamper_sim(
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    return simulate_1byte_tamper()
+
+
+@app.post("/api/lut-bench")
+def api_lut_bench(
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    bench = run_lut_benchmark(runs=5)
+    _STATE_CACHE["bench"] = bench
+    return bench
+
+
+@app.get("/api/snapshot/list")
+def api_snapshot_list(
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    return {"snapshots": list_snapshots()}
+
+
+@app.post("/api/snapshot/create")
+def api_snapshot_create(
+    body: SnapshotCreateBody,
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    return create_snapshot(body.name)
+
+
+@app.post("/api/snapshot/verify")
+def api_snapshot_verify(
+    body: SnapshotArchiveBody,
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    snap_real = os.path.realpath(SNAPSHOTS_DIR)
+    target = os.path.realpath(os.path.join(snap_real, body.archive_name))
+    if not target.startswith(snap_real + os.sep):
+        raise HTTPException(status_code=403, detail="Invalid snapshot path")
+    try:
+        return {"verified": True, "manifest": verify_snapshot(Path(target))}
+    except SnapshotSecurityError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/snapshot/restore")
+def api_snapshot_restore(
+    body: SnapshotArchiveBody,
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    snap_real = os.path.realpath(SNAPSHOTS_DIR)
+    target = os.path.realpath(os.path.join(snap_real, body.archive_name))
+    if not target.startswith(snap_real + os.sep):
+        raise HTTPException(status_code=403, detail="Invalid snapshot path")
+    try:
+        return restore_snapshot(Path(target), ROOT_DIR / "snapshots" / "_restored_check")
+    except SnapshotSecurityError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/artifacts/receipt")
+def api_get_receipt(
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+    token: str | None = Query(default=None),
+    pin: str | None = Query(default=None),
+) -> JSONResponse:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin, token, pin)
+    if not RECEIPT_PATH.is_file():
+        generate_signed_receipt()
+    return JSONResponse(content=json.loads(RECEIPT_PATH.read_text("utf-8")))
+
+
+@app.get("/api/artifacts/sbom")
+def api_get_sbom(
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+    token: str | None = Query(default=None),
+    pin: str | None = Query(default=None),
+) -> FileResponse:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin, token, pin)
+    sbom = ARTIFACTS_DIR / "sbom.cdx.json"
+    if not sbom.is_file():
+        run_rhen_verify()
+    return FileResponse(sbom, filename="sbom.cdx.json", media_type="application/json")
+
+
+@app.get("/api/pair-info")
+def api_pair_info(
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    lan_ip = detect_lan_ip()
+    port = request.url.port or 8420
+    pin = current_totp()
+    mobile_url = f"http://{lan_ip}:{port}/mobile"
+    ipad_url = f"http://{lan_ip}:{port}/"
+    ttl = TOTP_STEP_SECONDS - int(time.time() % TOTP_STEP_SECONDS)
+    return {
+        "lan_ip": lan_ip,
+        "port": port,
+        "mobile_url": mobile_url,
+        "ipad_url": ipad_url,
+        "totp_pin": pin,
+        "ttl_seconds": ttl,
+        "pairing_svg": generate_pairing_svg(mobile_url, pin),
+    }
+
+
+@app.websocket("/ws")
+async def websocket_telemetry(
+    websocket: WebSocket,
+    token: str | None = Query(default=None),
+    pin: str | None = Query(default=None),
+) -> None:
+    origin = websocket.headers.get("origin")
+    host = websocket.headers.get("host")
+    tok = token or websocket.headers.get("x-rhenium-token")
+    p = pin or websocket.headers.get("x-rhenium-pin")
+    if not origin_is_allowed(origin, host) or not is_authorized(tok, p):
+        await websocket.close(code=4401)
+        return
+    await websocket.accept()
+    try:
+        while True:
+            await websocket.send_json({
+                "type": "telemetry",
+                "version": RHENIUM_VERSION,
+                "telemetry": get_thermal_and_rss(),
+                "ts": int(time.time()),
+            })
+            msg = await websocket.receive_text()
+            if msg == "ping":
+                await websocket.send_json({"type": "pong", "ts": int(time.time())})
+    except WebSocketDisconnect:
+        return
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    from rhenium_stack.auth import SESSION_TOKEN
+
+    parser = argparse.ArgumentParser(description="RHENIUM v1.0 Optical Glass Cockpit")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8420)
+    args = parser.parse_args()
+    lan_ip = detect_lan_ip()
+    print(f"RHENIUM v1.0 Desktop: http://127.0.0.1:{args.port}/#token={SESSION_TOKEN}")
+    print(f"RHENIUM v1.0 iPad M5: http://{lan_ip}:{args.port}/ (Auth PIN: {current_totp()})")
+    print(f"RHENIUM v1.0 iPhone : http://{lan_ip}:{args.port}/mobile (Auth PIN: {current_totp()})")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")

@@ -1,6 +1,12 @@
+![RHENIUM v1.0](assets/github-banner.png)
+
 # RHENIUM v1.0
 
-**Local-First AI Studio, Metal 3 Bit-Serial LUT-GEMM v2 Compute Core, `RHEN-IR` Neural-Symbolic VM & `<1,500 LOC` Zero-AI Formal Verifier**
+<p align="left">
+  <img src="assets/badge-pqc-verified.png" alt="RHENIUM v1.0 PQC Verified" width="120" />
+</p>
+
+**Local-First AI Studio, Metal 3 & ARM64 NEON Bit-Serial LUT-GEMM v2 Compute Core, 5-Die Vertical Stack (`rhen-verify` + `rhen-snapshot`), `RHEN-IR` Neural-Symbolic VM & `<1,500 LOC` Zero-AI Formal Verifier**
 
 `RHENIUM v1.0` is a 100% standalone, zero-cloud, zero-paid-API Apple Silicon AI workspace and neural-symbolic compute engine engineered in **C++20**, **Metal 3**, **Swift 6 (`AppKit` + `WKWebView` + Menu Bar Companion)**, **FastAPI (`AES-256-GCM`)**, and **React 19 + Radix UI**.
 
@@ -95,7 +101,14 @@ backend/.venv/bin/pytest
 # 5. Refresh & verify all 5 APFS Copy-on-Write local replicas
 ./tools/manage_5x_replicas.sh create
 ./tools/manage_5x_replicas.sh verify
+# 6. Gates F4 & F5 — 3D Vertical Stack Verification & Zero-Trust LAN Cockpit
+./scripts/verify_all.sh
+backend/.venv/bin/python -m rhenium_stack.verify
+backend/.venv/bin/python -m rhenium_stack.snapshot self-test
+backend/.venv/bin/python -m rhenium_stack.cockpit_server --host 0.0.0.0 --port 8420
 ```
+
+See [BENCHMARKS.md](docs/BENCHMARKS.md) and [SECURITY_CARD.md](docs/SECURITY_CARD.md) for unfiltered Apple M3 Pro measurements and CWE-22 / NIST PQC guarantees.
 
 ---
 

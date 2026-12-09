@@ -170,7 +170,32 @@
     "command_palette": "Raycast-grade Cmd+K supporting chats, /dev profiles, /slash commands, all views & Settings tabs, and quick toggles"
   },
   "f4_verification": {
+    "status": "COMPLETED",
+    "version": "v1.0",
+    "completed_at_utc": "2026-12-09T23:21:41Z",
     "ctest": "2/2 test suites passed (block2_rhen_core_tests + block3_vm_symbolic_and_verify_tests)",
+    "lut_gemm_v2_arm64_neon": {
+      "backend": "arm64_neon_vqtbl1q_s8",
+      "weight_compression_vs_fp32": "16.0x (4 weights/byte)",
+      "max_abs_err_neon_vs_ref": 0.0,
+      "determinism_max_diff": 0.0,
+      "cosine_similarity_vs_fp32": 0.997965,
+      "2048x2048": "0.0676 ms (17.68 GB/s, 124.01 GOPS, 16.0 MB -> 1.0 MB)",
+      "4096x4096": "0.1184 ms (40.12 GB/s, 283.31 GOPS, 64.0 MB -> 4.0 MB)",
+      "metal_toolchain": "unavailable (verified via ARM64 NEON / C++20 parity)",
+      "shader_sha256": "e0b16f724d12f3c0ead0e873a4716e73be6d8bd8671e1190541b0f26a46b5cd1",
+      "peak_rss_mb": 448.22,
+      "thermal_state": "nominal"
+    },
+    "rhen_verify_5_proofs": {
+      "status": "VERIFIED",
+      "proofs_passed": "5/5",
+      "total_ms": 34.13,
+      "merkle_root_sha256": "1b30a71030f3fefec75065ab2d2db7e85eb2131c24ccef24090bb0f633e9b77f",
+      "sbom_sha256": "a465ec721332fdb785b3d9d85ffc5e296c5701b7bcf2a2a6aee23034bbad531e",
+      "sbom_component_count": 15,
+      "tamper_1byte_catch_ms": 0.307
+    },
     "lut_gemm_v2_4096x1536": "v1 1.67250 ms -> v2 0.03160 ms (52.93x vs v1, 4.52x vs FP16 Dense 0.14272 ms, 100-run memcmp==0)",
     "lut_gemm_v2_4096x4096": "v1 4.35635 ms -> v2 0.07530 ms (57.85x vs v1, 4.32x vs FP16 Dense 0.32539 ms, 4-bit cosine 0.99737, 100-run memcmp==0)",
     "hybrid_adaptive_nvme": "<2 MB or scattered -> mmap_zero_syscall (up to 27.59 GB/s); >=2 MB contiguous -> mtlio_double_buffer (up to 25.32 GB/s)",
@@ -180,7 +205,17 @@
     "rhen_verify_tcb": "711 LOC (< 1,500 LOC ceiling), links ONLY libc++.1.dylib & libSystem.B.dylib, 0.6000 ms verify latency, rejects 1-bit weight flip, forged E-Graph step, and forged UNSAT certificate"
   },
   "f5_verification": {
-    "pytest": "91 passed, 0 failed",
+    "status": "COMPLETED",
+    "version": "v1.0",
+    "completed_at_utc": "2026-12-09T23:21:41Z",
+    "pytest": "109 passed, 0 failed",
+    "ruff": "All checks passed (0 errors)",
+    "rhen_snapshot": "roundtrip_ok=true, tampered_manifest_rejected=true, cwe22_tarslip_blocked=true, symlink_escape_blocked=true",
+    "zero_trust_lan": "REST 401/403 + WS 4401 + rotating 6-digit HMAC-TOTP PIN + Origin validation",
+    "visual_assets": [
+      "assets/github-banner.png (1280x640)",
+      "assets/badge-pqc-verified.png (1024x1024)"
+    ],
     "web_studio_build": "npx tsc --noEmit && npm run build -> 0 errors",
     "native_shell": "build/RHENIUM Studio.app built cleanly (0 errors)",
     "launch_smoke_check": "./tools/launch_rhenium.sh --check PASSED (unauth=401, core=200, sealed=404)",

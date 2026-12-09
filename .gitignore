@@ -50,3 +50,8 @@ __pycache__/
 # Web Studio Build & Dependencies
 web_studio/node_modules/
 web_studio/dist/
+
+# Snapshots & Generated Release Bundles
+snapshots/
+*.rhen-snap.tar.gz
+artifacts/

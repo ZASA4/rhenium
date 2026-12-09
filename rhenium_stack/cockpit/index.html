@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RHENIUM v1.0 — Optical Glass Cockpit</title>
+  <link rel="stylesheet" href="/static/cockpit.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="rail">
+      <div class="brand">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#56B6FF" stroke-width="1.5">
+          <polygon points="12 2 21 7 21 17 12 22 3 17 3 7"/>
+          <line x1="3" y1="12" x2="21" y2="12"/>
+          <line x1="12" y1="2" x2="12" y2="22"/>
+        </svg>
+        <span>RHENIUM v1.0</span>
+        <span id="pqc-led" class="led" title="rhen-verify + NIST PQC"></span>
+      </div>
+
+      <div class="readouts">
+        <div class="chip"><span>RAM</span><strong id="r-ram">-- MB</strong></div>
+        <div class="chip"><span>THERMAL</span><strong id="r-therm">nominal</strong></div>
+        <div class="chip"><span>LUT</span><strong id="r-lut">16.0x</strong></div>
+        <div class="chip"><span>PQC SEAL</span><strong id="r-seal">ML-DSA-65</strong></div>
+      </div>
+
+      <nav class="seg" role="tablist">
+        <button class="active" data-view="stack">3D Stack Bus</button>
+        <button data-view="lut">LUT-GEMM v2 Lab</button>
+        <button data-view="verify">rhen-verify &amp; Tamper</button>
+        <button data-view="snapshots">Snapshots &amp; Receipts</button>
+      </nav>
+
+      <div class="actions">
+        <button id="btn-plain" class="btn" title="Plain Mode">Plain / مبسط</button>
+        <button id="btn-lang" class="btn">AR / EN</button>
+        <button id="btn-cmd" class="btn mono">⌘K</button>
+        <button id="btn-pair" class="btn primary">Pair QR</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="pane">
+        <div class="panel">
+          <h2 data-i18n="die_stack_title">5-Die Vertical Interposer</h2>
+          <div id="die-list"></div>
+        </div>
+        <div class="panel">
+          <h2 data-i18n="plain_title">Plain Summary</h2>
+          <p id="plain-summary" style="margin:0;color:var(--text-1);line-height:1.5;">
+            Air-gapped 5-die execution verified by 2-bit LUT compute, SHA-256 Merkle root, and FIPS 204 ML-DSA-65.
+          </p>
+        </div>
+      </aside>
+
+      <section class="pane">
+        <div id="view-stack" class="view-pane">
+          <div class="panel">
+            <h2>Vertical 3D Signal Bus (Die 0 -&gt; Die 4)</h2>
+            <svg id="bus-svg" viewBox="0 0 640 240" width="100%" height="230" style="display:block;">
+              <defs>
+                <linearGradient id="busGrad" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stop-color="#56B6FF"/>
+                  <stop offset="100%" stop-color="#3DE09A"/>
+                </linearGradient>
+              </defs>
+              <line x1="64" y1="120" x2="576" y2="120" stroke="url(#busGrad)" stroke-width="2" stroke-dasharray="6 4"/>
+              <g id="bus-nodes"></g>
+            </svg>
+          </div>
+          <div class="panel">
+            <h2>Live Verification &amp; Merkle Telemetry</h2>
+            <div id="merkle-kv"></div>
+          </div>
+        </div>
+
+        <div id="view-lut" class="view-pane hidden">
+          <div class="panel">
+            <h2>LUT-GEMM v2 Silicon Inspector</h2>
+            <div class="kv"><span>FP32 Weight Footprint (4096x4096)</span><strong class="mono">64.00 MB</strong></div>
+            <div class="bar-track"><div class="bar-fill" style="width:100%"></div></div>
+            <div class="kv"><span>2-Bit Packed Bitplane (4 weights/byte)</span><strong class="mono">4.00 MB (16.0x)</strong></div>
+            <div class="bar-track"><div class="bar-fill" style="width:6.25%"></div></div>
+            <div id="lut-metrics"></div>
+            <div style="margin-top:12px;">
+              <button id="btn-run-bench" class="btn primary">Run Live LUT-GEMM v2 Benchmark</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="view-verify" class="view-pane hidden">
+          <div class="panel">
+            <h2>rhen-verify 5-Proof Kernel &amp; Tamper Lab</h2>
+            <div style="display:flex;gap:8px;margin-bottom:12px;">
+              <button id="btn-run-verify" class="btn primary">Run 5-Proof rhen-verify</button>
+              <button id="btn-tamper-sim" class="btn danger">Inject 1-Byte Tamper</button>
+            </div>
+            <div id="verify-results"></div>
+          </div>
+        </div>
+
+        <div id="view-snapshots" class="view-pane hidden">
+          <div class="panel">
+            <h2>Signed Receipts &amp; CWE-22 Safe Snapshots</h2>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+              <button id="btn-snap-create" class="btn primary">Create Signed Snapshot</button>
+              <button id="btn-dl-receipt" class="btn">Download v1.0 Receipt</button>
+              <button id="btn-dl-sbom" class="btn">Download CycloneDX SBOM</button>
+            </div>
+            <div id="snapshot-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="pane">
+        <div class="panel">
+          <h2>System Telemetry</h2>
+          <div id="telemetry-kv"></div>
+        </div>
+        <div class="panel">
+          <h2>Cryptographic Receipt</h2>
+          <pre id="receipt-preview" class="mono" style="margin:0;font-size:11px;color:var(--text-1);white-space:pre-wrap;word-break:break-all;"></pre>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <div id="modal-root" class="modal-backdrop hidden">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <strong id="modal-title">Command</strong>
+        <button id="modal-close" class="btn">Esc</button>
+      </div>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+  <script src="/static/cockpit.js"></script>
+</body>
+</html>
