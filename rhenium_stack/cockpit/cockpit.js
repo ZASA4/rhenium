@@ -7,6 +7,7 @@
   let lang = "en";
   let plainMode = false;
   let state = null;
+  let activeChatId = null;
 
   const $ = (sel) => document.querySelector(sel);
   const headers = () => {
@@ -105,8 +106,56 @@
     };
   }
 
+  async function loadChatWorkspace(query = "") {
+    try {
+      const [me, chats, telem] = await Promise.all([
+        api("/api/auth/me"),
+        api(`/api/chats?q=${encodeURIComponent(query)}`),
+        api("/api/memory/telemetry"),
+      ]);
+      $("#acct-name").textContent = me.account ? me.account.display_name : "Local Vault (Unlocked)";
+      $("#acct-sub").textContent = me.account ? `@${me.account.username}` : "Create or sign in";
+      $("#m-idx").textContent = telem.total_indexed_tokens.toLocaleString();
+      $("#m-ctx").textContent = telem.active_context_tokens.toLocaleString();
+      $("#m-rat").textContent = `${telem.compression_ratio}x`;
+      $("#m-dsk").textContent = `${telem.disk_usage_mb} MB`;
+
+      const list = chats.conversations || [];
+      if (!activeChatId && list.length) activeChatId = list[0].id;
+      if (!activeChatId && !list.length) {
+        const created = await api("/api/chats", "POST", { title: "Sovereign Session" });
+        activeChatId = created.conversation.id;
+        list.unshift(created.conversation);
+      }
+      $("#chat-list").innerHTML = list.map((c) => `
+        <button class="chat-item ${c.id === activeChatId ? "active" : ""}" data-cid="${c.id}">
+          ${c.title.replace(/</g, "&lt;")}
+        </button>`).join("");
+      document.querySelectorAll("#chat-list .chat-item").forEach((el) => {
+        el.onclick = () => { activeChatId = el.dataset.cid; loadMessages(); loadChatWorkspace($("#chat-search").value); };
+      });
+      await loadMessages();
+    } catch (_) {}
+  }
+
+  async function loadMessages() {
+    if (!activeChatId) return;
+    const data = await api(`/api/chats/${activeChatId}/messages`);
+    $("#chat-log").innerHTML = (data.messages || []).map((m) => `
+      <div class="msg ${m.role}">
+        <div class="mono" style="font-size:10px;color:var(--text-2);margin-bottom:4px;">${m.role.toUpperCase()} · ${m.token_count} tok</div>
+        <div>${m.content.replace(/</g, "&lt;")}</div>
+        ${(m.recalled && m.recalled.length) ? `<div class="recall-row">${m.recalled.map((r) => `<span class="recall-pill">${r.kind}: ${r.label.replace(/</g, "&lt;")}</span>`).join("")}</div>` : ""}
+      </div>`).join("");
+    const log = $("#chat-log");
+    log.scrollTop = log.scrollHeight;
+  }
+
   async function loadStatus() {
-    try { renderState(await api("/api/status")); } catch (_) {}
+    try {
+      renderState(await api("/api/status"));
+      await loadChatWorkspace();
+    } catch (_) {}
   }
 
   document.querySelectorAll(".seg button").forEach((b) => {
@@ -117,6 +166,57 @@
       $(`#view-${b.dataset.view}`).classList.remove("hidden");
     };
   });
+
+  $("#btn-new-chat").onclick = async () => {
+    const res = await api("/api/chats", "POST", { title: "New Sovereign Session" });
+    activeChatId = res.conversation.id;
+    await loadChatWorkspace();
+  };
+  $("#chat-search").oninput = () => loadChatWorkspace($("#chat-search").value);
+  $("#btn-chat-send").onclick = async () => {
+    const inp = $("#chat-input");
+    const prompt = inp.value.trim();
+    if (!prompt || !activeChatId) return;
+    inp.value = "";
+    await api(`/api/chats/${activeChatId}/message`, "POST", { prompt });
+    await loadChatWorkspace($("#chat-search").value);
+  };
+  $("#chat-input").onkeydown = (e) => { if (e.key === "Enter") $("#btn-chat-send").click(); };
+
+  $("#btn-acct").onclick = async () => {
+    const me = await api("/api/auth/me");
+    showModal("Sovereign Local Account", `
+      <div style="display:grid;gap:8px;">
+        <div style="font-size:12px;color:var(--text-1);">Active: <strong>${me.account ? me.account.username : "None"}</strong></div>
+        <input id="u-name" placeholder="Username" />
+        <input id="u-disp" placeholder="Display name (for register)" />
+        <input id="u-pin" type="password" placeholder="Passcode (>=4 chars)" />
+        <div style="display:flex;gap:8px;">
+          <button id="u-login" class="btn primary" style="flex:1;">Sign In</button>
+          <button id="u-reg" class="btn" style="flex:1;">Create Account</button>
+          <button id="u-out" class="btn danger">Sign Out</button>
+        </div>
+      </div>`);
+    $("#u-login").onclick = async () => { await api("/api/auth/login", "POST", { username: $("#u-name").value, passcode: $("#u-pin").value }); $("#modal-root").classList.add("hidden"); loadChatWorkspace(); };
+    $("#u-reg").onclick = async () => { await api("/api/auth/register", "POST", { username: $("#u-name").value, display_name: $("#u-disp").value, passcode: $("#u-pin").value }); $("#modal-root").classList.add("hidden"); loadChatWorkspace(); };
+    $("#u-out").onclick = async () => { await api("/api/auth/logout", "POST"); $("#modal-root").classList.add("hidden"); loadChatWorkspace(); };
+  };
+
+  $("#btn-foundation").onclick = async () => {
+    const data = await api("/api/memory/foundation");
+    showModal("ذاكرة الأسس / Foundation Memory", `
+      <div style="display:grid;gap:8px;max-height:60vh;overflow:auto;">
+        ${(data.rules || []).map((r) => `<div class="panel" style="margin:0;"><strong>${r.title.replace(/</g, "&lt;")}</strong><div style="font-size:12px;color:var(--text-1);margin-top:4px;">${r.content.replace(/</g, "&lt;")}</div></div>`).join("")}
+        <input id="f-title" placeholder="New rule title / عنوان القاعدة" />
+        <input id="f-content" placeholder="Permanent directive / التوجيه الدائم" />
+        <button id="f-add" class="btn primary">Pin to Foundation Memory</button>
+      </div>`);
+    $("#f-add").onclick = async () => {
+      await api("/api/memory/foundation", "POST", { title: $("#f-title").value, content: $("#f-content").value });
+      $("#modal-root").classList.add("hidden");
+      loadChatWorkspace();
+    };
+  };
 
   $("#btn-run-bench").onclick = async () => {
     const b = await api("/api/lut-bench", "POST");

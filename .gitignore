@@ -55,3 +55,4 @@ web_studio/dist/
 snapshots/
 *.rhen-snap.tar.gz
 artifacts/
+*.app/

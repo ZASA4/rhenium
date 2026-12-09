@@ -27,7 +27,8 @@
       </div>
 
       <nav class="seg" role="tablist">
-        <button class="active" data-view="stack">3D Stack Bus</button>
+        <button class="active" data-view="chat">Chat &amp; Memory</button>
+        <button data-view="stack">3D Stack Bus</button>
         <button data-view="lut">LUT-GEMM v2 Lab</button>
         <button data-view="verify">rhen-verify &amp; Tamper</button>
         <button data-view="snapshots">Snapshots &amp; Receipts</button>
@@ -56,7 +57,42 @@
       </aside>
 
       <section class="pane">
-        <div id="view-stack" class="view-pane">
+        <div id="view-chat" class="view-pane" style="height:100%;">
+          <div class="chat-shell">
+            <div class="chat-side">
+              <div class="panel" style="margin-bottom:0;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <div>
+                    <div id="acct-name" style="font-weight:600;font-size:12px;">Guest Session</div>
+                    <div id="acct-sub" class="mono" style="font-size:10px;color:var(--text-2);">Local Sovereign Account</div>
+                  </div>
+                  <button id="btn-acct" class="btn">Account</button>
+                </div>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button id="btn-new-chat" class="btn primary" style="flex:1;">+ New Chat</button>
+                <button id="btn-foundation" class="btn">ذاكرة الأسس</button>
+              </div>
+              <input id="chat-search" class="field" placeholder="Search history..." style="flex:0;" />
+              <div id="chat-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+            </div>
+            <div class="chat-main">
+              <div id="mem-telem-bar" class="chip" style="justify-content:space-between;">
+                <span>Indexed: <strong id="m-idx">0</strong> tok</span>
+                <span>Context: <strong id="m-ctx">0</strong> tok</span>
+                <span>Ratio: <strong id="m-rat">1.0x</strong></span>
+                <span>Disk: <strong id="m-dsk">0 MB</strong></span>
+              </div>
+              <div id="chat-log" class="chat-log"></div>
+              <div class="composer">
+                <input id="chat-input" placeholder="Ask RHENIUM locally (AR / EN) — recalls Foundation Memory &amp; FTS5 history..." />
+                <button id="btn-chat-send" class="btn primary">Send</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="view-stack" class="view-pane hidden">
           <div class="panel">
             <h2>Vertical 3D Signal Bus (Die 0 -&gt; Die 4)</h2>
             <svg id="bus-svg" viewBox="0 0 640 240" width="100%" height="230" style="display:block;">

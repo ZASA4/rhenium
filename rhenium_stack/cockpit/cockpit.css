@@ -87,6 +87,22 @@ html, body {
 .kv:last-child { border-bottom: 0; }
 .hidden { display: none !important; }
 
+.chat-shell { display: grid; grid-template-columns: 248px 1fr; gap: 12px; height: 100%; }
+.chat-side { display: flex; flex-direction: column; gap: 10px; border-inline-end: 1px solid var(--line); padding-inline-end: 12px; overflow-y: auto; }
+.chat-main { display: flex; flex-direction: column; gap: 10px; height: calc(100dvh - 88px); }
+.chat-log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-inline-end: 4px; }
+.msg { padding: 10px 12px; border-radius: 9px; border: 1px solid var(--line); background: rgba(255,255,255,0.025); line-height: 1.5; white-space: pre-wrap; }
+.msg.user { border-color: rgba(86,182,255,0.35); background: rgba(86,182,255,0.08); }
+.recall-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.recall-pill { font-size: 10px; font-family: var(--font-mono); padding: 2px 6px; border-radius: 4px; border: 1px solid rgba(61,224,154,0.35); background: rgba(61,224,154,0.1); color: var(--ok); }
+.chat-item { width: 100%; text-align: start; background: rgba(255,255,255,0.02); color: var(--text-1); border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; cursor: pointer; font-size: 12px; }
+.chat-item.active { color: var(--text-0); border-color: rgba(86,182,255,0.45); background: rgba(86,182,255,0.12); }
+.composer { display: flex; gap: 8px; }
+.composer input, .field {
+  flex: 1; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--line);
+  background: rgba(255,255,255,0.04); color: var(--text-0); font-family: inherit;
+}
+
 .modal-backdrop {
   position: fixed; inset: 0; background: rgba(2, 4, 8, 0.72); backdrop-filter: blur(8px);
   display: flex; align-items: center; justify-content: center; z-index: 40;

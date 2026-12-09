@@ -30,6 +30,7 @@ from rhenium_stack.auth import (
     origin_is_allowed,
 )
 from rhenium_stack.lut_gemm import get_thermal_and_rss, run_lut_benchmark
+from rhenium_stack.memory_vault import MemoryVault
 from rhenium_stack.pqc_bridge import get_pqc_status
 from rhenium_stack.receipt import RECEIPT_PATH, generate_signed_receipt
 from rhenium_stack.snapshot import (
@@ -48,6 +49,40 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 app = FastAPI(title="RHENIUM v1.0 Optical Cockpit", docs_url=None, redoc_url=None)
 
 _STATE_CACHE: dict[str, Any] = {"verify": None, "bench": None, "receipt": None}
+_VAULT_INSTANCE: MemoryVault | None = None
+
+
+def get_vault() -> MemoryVault:
+    global _VAULT_INSTANCE
+    if _VAULT_INSTANCE is None:
+        _VAULT_INSTANCE = MemoryVault()
+    return _VAULT_INSTANCE
+
+
+class AccountRegisterBody(BaseModel):
+    username: str
+    display_name: str = ""
+    passcode: str
+
+
+class AccountLoginBody(BaseModel):
+    username: str
+    passcode: str
+
+
+class FoundationUpsertBody(BaseModel):
+    id: str | None = None
+    title: str
+    content: str
+    category: str = "directive"
+
+
+class ChatCreateBody(BaseModel):
+    title: str = "New Sovereign Session"
+
+
+class ChatMessageBody(BaseModel):
+    prompt: str
 
 
 class SnapshotCreateBody(BaseModel):
@@ -87,6 +122,11 @@ async def _security_headers(request: Request, call_next: Any) -> Any:
         "img-src 'self' data: blob:; connect-src 'self' ws: wss:; object-src 'none'; frame-ancestors 'none'"
     )
     return resp
+
+
+@app.get("/health")
+def get_health() -> dict[str, str]:
+    return {"status": "ok", "version": RHENIUM_VERSION}
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -275,6 +315,153 @@ def api_pair_info(
         "ttl_seconds": ttl,
         "pairing_svg": generate_pairing_svg(mobile_url, pin),
     }
+
+
+@app.get("/api/auth/me")
+def api_auth_me(
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    return {"account": get_vault().get_active_account()}
+
+
+@app.post("/api/auth/register")
+def api_auth_register(
+    body: AccountRegisterBody,
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    try:
+        return {"account": get_vault().create_account(body.username, body.display_name, body.passcode)}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/auth/login")
+def api_auth_login(
+    body: AccountLoginBody,
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    acct = get_vault().login_account(body.username, body.passcode)
+    if acct is None:
+        raise HTTPException(status_code=401, detail="Invalid username or passcode")
+    return {"account": acct}
+
+
+@app.post("/api/auth/logout")
+def api_auth_logout(
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, bool]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    get_vault().logout_account()
+    return {"logged_out": True}
+
+
+@app.get("/api/memory/foundation")
+def api_memory_foundation(
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    return {"rules": get_vault().list_foundation()}
+
+
+@app.post("/api/memory/foundation")
+def api_memory_foundation_upsert(
+    body: FoundationUpsertBody,
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    return {"rule": get_vault().upsert_foundation(body.title, body.content, body.category, body.id)}
+
+
+@app.delete("/api/memory/foundation/{rule_id}")
+def api_memory_foundation_delete(
+    rule_id: str,
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, bool]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    return {"deleted": get_vault().delete_foundation(rule_id)}
+
+
+@app.get("/api/memory/telemetry")
+def api_memory_telemetry(
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    return get_vault().get_memory_telemetry()
+
+
+@app.get("/api/memory/recall")
+def api_memory_recall(
+    request: Request,
+    q: str = Query(default=""),
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    return get_vault().recall(q)
+
+
+@app.get("/api/chats")
+def api_chats_list(
+    request: Request,
+    q: str = Query(default=""),
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    return {"conversations": get_vault().list_conversations(q)}
+
+
+@app.post("/api/chats")
+def api_chats_create(
+    body: ChatCreateBody,
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    return {"conversation": get_vault().create_conversation(body.title)}
+
+
+@app.get("/api/chats/{chat_id}/messages")
+def api_chat_messages(
+    chat_id: str,
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    return {"messages": get_vault().get_messages(chat_id)}
+
+
+@app.post("/api/chats/{chat_id}/message")
+def api_chat_send(
+    chat_id: str,
+    body: ChatMessageBody,
+    request: Request,
+    x_rhenium_token: str | None = Header(default=None),
+    x_rhenium_pin: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _require_auth(request, x_rhenium_token, x_rhenium_pin)
+    return get_vault().reply_with_memory(chat_id, body.prompt)
 
 
 @app.websocket("/ws")
