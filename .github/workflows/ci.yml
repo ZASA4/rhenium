@@ -52,7 +52,7 @@ jobs:
             rhen_pqc/rhen_pqc.cpp \
             -L build/third_party/liboqs/lib -Wl,-rpath,'$ORIGIN/third_party/liboqs/lib' -loqs \
             -o build/librhen_pqc.so
-          g++ -O3 -std=c++20 -I rhen_verify \
+          g++ -O3 -std=c++20 -I rhen_verify -I rhen_core/include \
             rhen_verify/rhen_verifier.cpp rhen_verify/main.cpp \
             -o build/rhen-verify
 
