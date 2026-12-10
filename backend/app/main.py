@@ -13,7 +13,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import chat, crypto_store, db, incognito, models, paths, personalizer, pqc_crypto, projects, security, stack_service, system, video
+from . import chat, crypto_store, db, incognito, models, paths, personalizer, pqc_crypto, projects, security, stack_service, system, video, video_director
+from rhenium_stack.memory_vault import MemoryVault
+from rhenium_stack.precision_gate import build_integrity_headers
+from rhenium_stack.skills_and_evolution import SkillsAndEvolutionEngine
+from rhenium_stack.web_and_file_ingestor import SSRFBlocked, fetch_url_content, ingest_file, web_search
 
 
 @asynccontextmanager
@@ -21,8 +25,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     paths.ensure_dirs()
     crypto_store.get_key()
     db.init_db()
+    vault = MemoryVault(vault_dir=paths.DATA_DIR)
+    SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR)
     yield
     incognito.wipe_all()
+    db.checkpoint()
+    vault.checkpoint_and_close()
 
 
 app = FastAPI(title="RHENIUM v1.0 Local Engine", version="1.0.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -79,6 +87,9 @@ class ChatStreamRequest(BaseModel):
     lang: str = "en"
     incognito: bool = False
     project_id: str | None = None
+    attachments: list[dict[str, Any]] = []
+    web_search: bool = False
+    conversation_id: str | None = None
 
 
 class TitleRequest(BaseModel):
@@ -132,11 +143,14 @@ class VideoGenerateRequest(BaseModel):
     scene_beats: list[SceneBeatInput] | None = None
     conversation_id: str | None = None
     take_number: int = 1
+    auto_bootstrap: bool = False
 
 
 class VideoRemixRequest(BaseModel):
     media_id: str
     seed: int | None = None
+    beat_index: int | None = None
+    auto_bootstrap: bool = False
 
 
 class VideoExtendRequest(BaseModel):
@@ -506,7 +520,204 @@ SSE_HEADERS = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel
 
 @app.post("/api/chat/stream")
 async def api_chat_stream(req: ChatStreamRequest) -> StreamingResponse:
-    return StreamingResponse(chat.stream_chat_events(req.model_dump()), media_type="text/event-stream", headers=SSE_HEADERS)
+    evo = SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR)
+    active_skills = [s["slug"] for s in evo.match_skills(req.prompt, limit=4)]
+    gate_hdrs = build_integrity_headers(req.prompt.encode("utf-8"), verify_status="VERIFIED")
+    headers = {
+        **SSE_HEADERS,
+        "X-Rhenium-Integrity": gate_hdrs["X-Rhenium-Integrity-SHA256"],
+        "X-Rhenium-Verify": gate_hdrs["X-Rhenium-Verify-Status"],
+        "X-Rhenium-Active-Skills": ",".join(active_skills) if active_skills else "none",
+    }
+    return StreamingResponse(chat.stream_chat_events(req.model_dump()), media_type="text/event-stream", headers=headers)
+
+
+# ---- Vault Memory, Skills, Playbooks, Safe Self-Evolution & Ingestors -----
+
+class IngestUrlRequest(BaseModel):
+    url: str
+
+
+class IngestSearchRequest(BaseModel):
+    query: str
+    max_results: int = 5
+
+
+class FoundationUpsertRequest(BaseModel):
+    title: str
+    content: str
+    category: str = "directive"
+    id: str | None = None
+
+
+class FoundationToggleRequest(BaseModel):
+    pinned: bool
+
+
+class VaultSkillRequest(BaseModel):
+    name: str
+    instructions: str
+    description: str = ""
+    triggers: str = ""
+    slug: str | None = None
+
+
+class VaultSkillUpdateRequest(BaseModel):
+    name: str | None = None
+    instructions: str | None = None
+    description: str | None = None
+    triggers: str | None = None
+    enabled: bool | None = None
+
+
+class EvolveProposeRequest(BaseModel):
+    target_file: str
+    proposed_code: str
+    rationale: str
+
+
+class EvolveConfirmRequest(BaseModel):
+    proposal_id: str
+    confirmed: bool = True
+
+
+@app.post("/api/ingest/url")
+async def api_ingest_url(req: IngestUrlRequest) -> dict[str, Any]:
+    try:
+        return await fetch_url_content(req.url)
+    except SSRFBlocked as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"URL fetch failed ({type(exc).__name__}).") from exc
+
+
+@app.post("/api/ingest/search")
+async def api_ingest_search(req: IngestSearchRequest) -> dict[str, Any]:
+    return await web_search(req.query, max_results=max(1, min(req.max_results, 10)))
+
+
+@app.post("/api/ingest/file")
+async def api_ingest_file(file: UploadFile = File(...)) -> dict[str, Any]:
+    paths.ensure_dirs()
+    suffix = re.sub(r"[^A-Za-z0-9.]", "", Path(file.filename or "file").suffix)[:10]
+    safe_name = f"{db.new_id('up')}{suffix}"
+    data = await file.read(25 * 1024 * 1024 + 1)
+    if len(data) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File too large.")
+    (paths.UPLOAD_DIR / safe_name).write_bytes(data)
+    try:
+        parsed = ingest_file(file.filename or "file", data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "file_name": safe_name,
+        "original_name": Path(file.filename or "file").name,
+        "content_type": file.content_type,
+        "size_bytes": len(data),
+        "url": f"/api/uploads/file/{safe_name}",
+        "ingested": {k: v for k, v in parsed.items() if k != "image_b64"},
+    }
+
+
+@app.get("/api/vault/owner")
+def api_vault_owner_get() -> dict[str, Any]:
+    return {"owner": MemoryVault(vault_dir=paths.DATA_DIR).get_owner_profile()}
+
+
+@app.put("/api/vault/owner")
+def api_vault_owner_put(patch: dict[str, Any]) -> dict[str, Any]:
+    return {"owner": MemoryVault(vault_dir=paths.DATA_DIR).update_owner_profile(patch)}
+
+
+@app.get("/api/vault/foundation")
+def api_vault_foundation_list() -> dict[str, Any]:
+    return {"rules": MemoryVault(vault_dir=paths.DATA_DIR).list_foundation()}
+
+
+@app.post("/api/vault/foundation")
+def api_vault_foundation_upsert(req: FoundationUpsertRequest) -> dict[str, Any]:
+    return MemoryVault(vault_dir=paths.DATA_DIR).upsert_foundation(req.title, req.content, req.category, req.id)
+
+
+@app.put("/api/vault/foundation/{rid}")
+def api_vault_foundation_toggle(rid: str, req: FoundationToggleRequest) -> dict[str, Any]:
+    ok = MemoryVault(vault_dir=paths.DATA_DIR).toggle_foundation(rid, req.pinned)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Rule not found.")
+    return {"ok": True, "id": rid, "pinned": req.pinned}
+
+
+@app.delete("/api/vault/foundation/{rid}")
+def api_vault_foundation_delete(rid: str) -> dict[str, Any]:
+    return {"ok": MemoryVault(vault_dir=paths.DATA_DIR).delete_foundation(rid), "id": rid}
+
+
+@app.get("/api/vault/learned")
+def api_vault_learned_list(include_superseded: bool = False) -> dict[str, Any]:
+    return {"memories": MemoryVault(vault_dir=paths.DATA_DIR).list_learned_memories(include_superseded)}
+
+
+@app.delete("/api/vault/learned/{mid}")
+def api_vault_learned_delete(mid: str) -> dict[str, Any]:
+    return {"ok": MemoryVault(vault_dir=paths.DATA_DIR).delete_learned_memory(mid), "id": mid}
+
+
+@app.get("/api/vault/skills")
+def api_vault_skills_list() -> dict[str, Any]:
+    return {"skills": SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR).list_skills()}
+
+
+@app.post("/api/vault/skills")
+def api_vault_skills_create(req: VaultSkillRequest) -> dict[str, Any]:
+    return SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR).create_skill(
+        req.name, req.instructions, req.description, req.triggers, req.slug
+    )
+
+
+@app.put("/api/vault/skills/{slug}")
+def api_vault_skills_update(slug: str, req: VaultSkillUpdateRequest) -> dict[str, Any]:
+    try:
+        return SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR).update_skill(
+            slug, name=req.name, instructions=req.instructions, description=req.description, triggers=req.triggers, enabled=req.enabled
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/vault/skills/{slug}")
+def api_vault_skills_delete(slug: str) -> dict[str, Any]:
+    return {"ok": SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR).delete_skill(slug), "slug": slug}
+
+
+@app.get("/api/vault/playbooks")
+def api_vault_playbooks_list() -> dict[str, Any]:
+    return {"playbooks": SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR).list_playbooks()}
+
+
+@app.post("/api/vault/evolve/propose")
+def api_vault_evolve_propose(req: EvolveProposeRequest) -> dict[str, Any]:
+    try:
+        return SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR).propose_self_evolution(
+            req.target_file, req.proposed_code, req.rationale, workspace_root=paths.WORKSPACE_ROOT
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/vault/evolve/confirm")
+def api_vault_evolve_confirm(req: EvolveConfirmRequest) -> dict[str, Any]:
+    try:
+        return SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR).confirm_self_evolution(req.proposal_id, req.confirmed)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/vault/evolve/rollback")
+def api_vault_evolve_rollback(req: EvolveConfirmRequest) -> dict[str, Any]:
+    try:
+        return SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR).rollback_self_evolution(req.proposal_id)
+    except (KeyError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/chat/title")
@@ -719,11 +930,50 @@ def api_video_generate(req: VideoGenerateRequest) -> dict[str, Any]:
         raise _unavailable(exc) from exc
 
 
+class DirectorPlanRequest(BaseModel):
+    prompt: str
+    duration_sec: float = 15.0
+    camera: str = "static"
+    seed: int = 4242
+
+
+@app.get("/api/video/director/engines")
+def api_video_director_engines() -> dict[str, Any]:
+    return {
+        "engines": list(video_director.DIRECTOR_ENGINES.values()),
+        "mlx_video_installed": video_director.mlx_video_installed(),
+        "framepack_enabled": True,
+    }
+
+
+@app.post("/api/video/director/plan")
+def api_video_director_plan(req: DirectorPlanRequest) -> dict[str, Any]:
+    return video_director.plan_autonomous_scene_beats(
+        req.prompt,
+        req.duration_sec,
+        base_camera=req.camera,
+        seed=req.seed,
+    )
+
+
 @app.post("/api/video/remix")
 def api_video_remix(req: VideoRemixRequest) -> dict[str, Any]:
     try:
         params = video.remix_params(req.media_id)
-        return video.create_video_job(**params, seed=req.seed, seed_lock=req.seed is not None)
+        if req.beat_index is not None and params.get("scene_beats"):
+            beats = list(params["scene_beats"])
+            if 0 <= req.beat_index < len(beats):
+                beats[req.beat_index] = {
+                    **beats[req.beat_index],
+                    "prompt": f"{beats[req.beat_index].get('prompt', '')} (remixed variation)".strip(),
+                }
+                params["scene_beats"] = beats
+        return video.create_video_job(
+            **params,
+            seed=req.seed,
+            seed_lock=req.seed is not None,
+            auto_bootstrap=req.auto_bootstrap,
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except video.GenerationUnavailable as exc:

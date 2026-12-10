@@ -1,14 +1,22 @@
-"""Filesystem anchors for RHENIUM v1.0. Everything resolves inside the RHENIUM/ workspace."""
+"""Filesystem anchors for RHENIUM v1.0. Persistent state lives in Application Support (overridable via RHENIUM_DATA_DIR)."""
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 WORKSPACE_ROOT = Path(os.environ.get("RHENIUM_WORKSPACE_ROOT", BACKEND_DIR.parent)).resolve()
 
-DATA_DIR = Path(os.environ.get("RHENIUM_DATA_DIR", BACKEND_DIR / "data")).resolve()
-MEDIA_DIR = DATA_DIR / "media_vault"
+
+def _default_data_dir() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Rhenium"
+    return Path.home() / ".local" / "share" / "rhenium"
+
+
+DATA_DIR = Path(os.environ.get("RHENIUM_DATA_DIR") or _default_data_dir()).resolve()
+MEDIA_DIR = DATA_DIR / "media_library"
 UPLOAD_DIR = DATA_DIR / "uploads"
 EXPORT_DIR = DATA_DIR / "exports"
 LOG_DIR = DATA_DIR / "logs"

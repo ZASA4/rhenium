@@ -14,6 +14,37 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("security_bypass", re.compile(r"\b(bypass\s+auth|disable\s+pqc|skip\s+verify)\b", re.IGNORECASE)),
 )
 
+CJK_RE = re.compile(r"[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]+")
+
+
+def has_cjk(text: str) -> bool:
+    """Returns True if text contains any CJK/Kana characters."""
+    return bool(CJK_RE.search(text or ""))
+
+
+def strip_unrequested_cjk(text: str, user_prompt: str = "") -> str:
+    """Strips unrequested CJK characters when the user's prompt contains no CJK."""
+    if not text or has_cjk(user_prompt):
+        return text
+    cleaned = CJK_RE.sub("", text)
+    # Collapse horizontal extra spaces created by stripping CJK without destroying newlines
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return "\n".join(line.strip(" ") for line in cleaned.splitlines()) if "\n" in text else cleaned.strip()
+
+
+def sanitize_title(title: str, fallback_user_prompt: str = "") -> str:
+    """Enforces pure Arabic/English titles by stripping unrequested CJK and falling back cleanly."""
+    clean = strip_unrequested_cjk(title or "", fallback_user_prompt).strip(" \"'`“”«».:؛;*#-")
+    clean = re.sub(r"\s+", " ", clean).strip()
+    if len(clean) >= 2:
+        return clean[:120]
+    fb = strip_unrequested_cjk(fallback_user_prompt or "", "").strip()
+    words = re.findall(r"[\w\u0600-\u06FF'-]+", fb)[:5]
+    if words:
+        return " ".join(words)[:120]
+    is_ar = bool(re.search(r"[\u0600-\u06FF]", fallback_user_prompt or ""))
+    return "محادثة جديدة" if is_ar else "New Chat"
+
 
 def verify_output_grounding(output_text: str, foundation_rules: list[dict[str, Any]]) -> dict[str, Any]:
     """Verifies backend output against Foundation Memory constraints for drift or contradictions."""

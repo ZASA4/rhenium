@@ -6,7 +6,8 @@ export type EffortLevel = "low" | "medium" | "high" | "max";
 export type VideoPreset = 1 | 2;
 export type VideoAspect = "16:9" | "9:16" | "1:1";
 export type VideoCamera = "static" | "zoom_in" | "pan_left" | "orbit";
-export type VideoModelId = "ltx-video-2b" | "wan2.1-t2v-1.3b";
+export type VideoModelId = "rhenium-instant-director" | "ltx-video-2b" | "wan2.1-t2v-1.3b";
+export type ImageModelId = "rhenium-instant-canvas" | "flux-1-schnell-local" | "sdxl-turbo-local";
 export type VideoExportPreset = "shorts_reels" | "youtube_1080p" | "square_1080";
 
 export interface SceneBeat {
@@ -128,7 +129,7 @@ export interface ChatMessage {
   createdAt: number;
   variants?: MessageVariant[];
   activeVariant?: number;
-  attachments?: { name: string; url: string; contentType?: string }[];
+  attachments?: { name: string; file_name?: string; url: string; contentType?: string }[];
   mediaIds?: string[];
   quotedText?: string;
   isStreaming?: boolean;
@@ -161,6 +162,8 @@ export interface MediaItem {
     model_id?: string;
     source?: string;
     is_neural?: boolean | null;
+    render_mode?: string;
+    tier_label?: string;
     aspect?: VideoAspect;
     camera?: VideoCamera;
     seed?: number;
@@ -279,6 +282,44 @@ export interface MemoryItem {
   content: string;
   source: string;
   created_at: number;
+}
+
+export interface FoundationRule {
+  id: string;
+  title: string;
+  content: string;
+  category: string;
+  pinned: number;
+  updated_at: string;
+}
+
+export interface LearnedMemoryItem {
+  id: string;
+  mem_key: string;
+  content: string;
+  category: string;
+  active: number;
+  updated_at: string;
+}
+
+export interface VaultSkillItem {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  triggers: string;
+  instructions: string;
+  enabled: number;
+  version: number;
+  updated_at: string;
+}
+
+export interface PlaybookItem {
+  topic: string;
+  title: string;
+  rules: string[];
+  version: number;
+  updated_at: string;
 }
 
 export interface PrivacyStatus {

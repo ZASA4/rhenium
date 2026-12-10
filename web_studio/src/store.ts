@@ -9,6 +9,7 @@ import type {
   ConversationSummary,
   EffortLevel,
   EngineMetricsResponse,
+  ImageModelId,
   Lang,
   MediaItem,
   MemoryItem,
@@ -92,6 +93,7 @@ interface RheniumStore {
   composerMode: ComposerMode;
   effort: EffortLevel;
   citedMode: boolean;
+  webSearchMode: boolean;
   activeProjectId: string | null;
   selectedModelId: string;
   quotedText: string;
@@ -101,6 +103,8 @@ interface RheniumStore {
 
   // Video composer options
   videoModelId: VideoModelId;
+  imageModelId: ImageModelId;
+  lastMediaPrompt: string;
   videoAspect: VideoAspect;
   videoCamera: VideoCamera;
   videoDuration: number;
@@ -165,6 +169,8 @@ interface RheniumStore {
   setComposerMode: (mode: ComposerMode) => void;
   setEffort: (effort: EffortLevel) => void;
   setCitedMode: (v: boolean) => void;
+  setWebSearchMode: (v: boolean) => void;
+  setImageModelId: (id: ImageModelId) => void;
   setActiveProjectId: (id: string | null) => void;
   setSelectedModelId: (id: string) => void;
   setQuotedText: (text: string) => void;
@@ -180,7 +186,9 @@ interface RheniumStore {
       sceneBeats: SceneBeat[];
     }>
   ) => void;
-  sendMessage: (prompt: string, attachments?: { name: string; url: string; contentType?: string }[]) => Promise<void>;
+  generateInstantVideo: (promptOverride?: string) => Promise<void>;
+  bootstrapAndGenerateVideo: (promptOverride?: string) => Promise<void>;
+  sendMessage: (prompt: string, attachments?: { name: string; file_name?: string; url: string; contentType?: string }[]) => Promise<void>;
   stopStreaming: () => void;
   pauseAndSteer: (messageId: string) => void;
   continueFromThoughtMap: (messageId: string, editedSteps: string[], constraints: string[]) => Promise<void>;
@@ -250,6 +258,7 @@ export const useStore = create<RheniumStore>((set, get) => ({
   composerMode: "chat",
   effort: "medium",
   citedMode: false,
+  webSearchMode: false,
   activeProjectId: null,
   selectedModelId: "rhenium:auto",
   quotedText: "",
@@ -257,7 +266,9 @@ export const useStore = create<RheniumStore>((set, get) => ({
   isStreaming: false,
   streamAbort: null,
 
-  videoModelId: "ltx-video-2b",
+  videoModelId: "rhenium-instant-director",
+  imageModelId: "rhenium-instant-canvas",
+  lastMediaPrompt: "",
   videoAspect: "16:9",
   videoCamera: "static",
   videoDuration: 4,
@@ -431,6 +442,8 @@ export const useStore = create<RheniumStore>((set, get) => ({
   setComposerMode: (composerMode) => set({ composerMode }),
   setEffort: (effort) => set({ effort }),
   setCitedMode: (citedMode) => set({ citedMode }),
+  setWebSearchMode: (webSearchMode) => set({ webSearchMode }),
+  setImageModelId: (imageModelId) => set({ imageModelId }),
   setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
   setSelectedModelId: (selectedModelId) => set({ selectedModelId }),
   setQuotedText: (quotedText) => set({ quotedText }),
@@ -474,6 +487,54 @@ export const useStore = create<RheniumStore>((set, get) => ({
     set({ contextPanel: { kind: "artifact", artifact } });
   },
 
+  generateInstantVideo: async (promptOverride) => {
+    const p = (promptOverride || get().lastMediaPrompt || get().composerDraft || "Cinematic scene").trim();
+    set({ videoModelId: "rhenium-instant-director", videoJobStatus: null });
+    const prevMode = get().composerMode;
+    set({ composerMode: "video" });
+    await get().sendMessage(p);
+    if (prevMode !== "video") set({ composerMode: prevMode });
+  },
+
+  bootstrapAndGenerateVideo: async (promptOverride) => {
+    const state = get();
+    const p = (promptOverride || state.lastMediaPrompt || state.composerDraft || "Cinematic scene").trim();
+    try {
+      const job = await apiJson<{ job_id: string; segment_count?: number; plan_label?: string }>("/api/video/generate", {
+        method: "POST",
+        body: JSON.stringify({
+          prompt: p,
+          model_id: state.videoModelId === "rhenium-instant-director" ? "ltx-video-2b" : state.videoModelId,
+          aspect: state.videoAspect,
+          camera: state.videoCamera,
+          seed: state.videoSeedLock ? state.videoSeed : null,
+          seed_lock: state.videoSeedLock,
+          duration_sec: state.videoDuration,
+          conversation_id: state.activeConversationId,
+          auto_bootstrap: true,
+        }),
+      });
+      set({
+        videoJobStatus: { jobId: job.job_id, progress: 5, stage: "Bootstrapping weights…", segmentCount: job.segment_count, planLabel: job.plan_label },
+        contextPanel: { kind: "video", jobId: job.job_id },
+      });
+      await streamGetSSE(`/api/video/stream/${job.job_id}`, {
+        onEvent: (ev, data) => {
+          if (ev === "progress") {
+            set({ videoJobStatus: { jobId: job.job_id, progress: Number(data.progress ?? 0), stage: String(data.stage ?? "") } });
+          } else if (ev === "done" && data.media) {
+            const med = data.media as MediaItem;
+            set((s) => ({ videoJobStatus: null, mediaItems: [med, ...s.mediaItems], contextPanel: { kind: "video", mediaId: med.id } }));
+          } else if (ev === "error") {
+            set({ videoJobStatus: { jobId: job.job_id, progress: 0, stage: "", error: String(data.message ?? "Bootstrap failed.") } });
+          }
+        },
+      });
+    } catch (err) {
+      set({ videoJobStatus: { jobId: "", progress: 0, stage: "", error: err instanceof ApiError ? err.message : "Bootstrap failed." } });
+    }
+  },
+
   sendMessage: async (rawPrompt, attachments = []) => {
     const prompt = rawPrompt.trim();
     if (!prompt) return;
@@ -494,7 +555,7 @@ export const useStore = create<RheniumStore>((set, get) => ({
 
     // Video or Image generation mode
     if (state.composerMode === "video" || state.composerMode === "image") {
-      set({ composerDraft: "", quotedText: "" });
+      set({ composerDraft: "", quotedText: "", lastMediaPrompt: fullPrompt });
       const endpoint = state.composerMode === "video" ? "/api/video/generate" : "/api/image/generate";
       const activeBeats =
         state.videoDuration >= 15 && state.videoSceneBeats.length > 0
@@ -520,7 +581,7 @@ export const useStore = create<RheniumStore>((set, get) => ({
             }
           : {
               prompt: fullPrompt,
-              model_id: "flux-1-schnell-local",
+              model_id: state.imageModelId,
               aspect: state.videoAspect,
               seed: state.videoSeedLock ? state.videoSeed : null,
               seed_lock: state.videoSeedLock,
@@ -668,6 +729,9 @@ export const useStore = create<RheniumStore>((set, get) => ({
           model_id: state.selectedModelId,
           effort: state.effort,
           cited_research: state.citedMode,
+          web_search: state.webSearchMode,
+          attachments,
+          conversation_id: cid,
           history,
           lang: state.lang,
           incognito: state.incognitoMode,

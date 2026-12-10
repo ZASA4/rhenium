@@ -173,7 +173,8 @@ export function LibraryView() {
                   </button>
                   <span className="absolute bottom-2 start-2 rounded-md bg-black/60 text-white px-1.5 py-0.5 text-[10.5px] inline-flex items-center gap-1">
                     {item.kind === "video" ? <FilmStrip size={11} /> : <ImageIcon size={11} />}
-                    <span>{item.kind === "video" ? "MP4" : "IMG"}</span>
+                    <span>{item.kind === "video" ? "MP4" : "PNG"}</span>
+                    {item.meta.tier_label ? <span className="opacity-75">· {item.meta.tier_label}</span> : null}
                   </span>
                 </div>
 
@@ -204,7 +205,7 @@ export function LibraryView() {
                       className="h-7 rounded-md border border-[var(--border-hairline)] hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1 cursor-pointer"
                     >
                       <DownloadSimple size={11} />
-                      <span>MP4</span>
+                      <span>{item.kind === "video" ? "MP4" : "PNG"}</span>
                     </button>
                     <button
                       type="button"

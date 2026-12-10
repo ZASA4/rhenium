@@ -19,7 +19,7 @@ from typing import Any
 
 def default_vault_dir() -> Path:
     """Returns sovereign local storage dir outside Git (~/.local/share/rhenium or ~/Library/Application Support/Rhenium)."""
-    override = os.environ.get("RHENIUM_VAULT_DIR")
+    override = os.environ.get("RHENIUM_VAULT_DIR") or os.environ.get("RHENIUM_DATA_DIR")
     if override:
         return Path(override).expanduser()
     if sys.platform == "darwin":
@@ -48,13 +48,22 @@ class MemoryVault:
         self.db_path = self.vault_dir / "vault.db"
         self._init_schema()
         self._seed_foundation_defaults()
+        self._seed_owner_profile()
+        self.sanitize_cjk_titles()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10.0)
+        conn = sqlite3.connect(self.db_path, timeout=15.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA synchronous=FULL")
         return conn
+
+    def checkpoint_and_close(self) -> None:
+        """Flushes WAL cleanly to disk before macOS Cmd+Q exit."""
+        if not self.db_path.is_file():
+            return
+        with self._connect() as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
@@ -111,6 +120,16 @@ class MemoryVault:
                 CREATE VIRTUAL TABLE IF NOT EXISTS cold_shards_fts USING fts5(
                     summary, shard_id UNINDEXED, tokenize='unicode61'
                 );
+                CREATE TABLE IF NOT EXISTS learned_memories (
+                    id TEXT PRIMARY KEY,
+                    mem_key TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'preference',
+                    superseded_by TEXT,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -129,6 +148,39 @@ class MemoryVault:
                         "INSERT INTO foundation_rules(id,title,content,category,pinned,updated_at) VALUES (?,?,?,?,1,?)",
                         (rid, title, content, cat, now),
                     )
+
+    def _seed_owner_profile(self) -> None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT v FROM vault_meta WHERE k = 'owner_profile'").fetchone()
+            if not row:
+                profile = {
+                    "name": "Zaid Al-Hashimi / زيد الهاشمي",
+                    "role": "Architect & Owner of RHENIUM v1.0",
+                    "hardware": "MacBook Pro 14\" M3 Pro (18GB Unified RAM, 1TB NVMe)",
+                    "languages": ["ar", "en"],
+                    "preferences": "Direct, high-precision bilingual AR/EN execution; zero paid external APIs.",
+                    "updated_at": datetime.now(UTC).isoformat(),
+                }
+                conn.execute("INSERT INTO vault_meta(k,v) VALUES ('owner_profile', ?)", (json.dumps(profile, ensure_ascii=False),))
+
+    # --- Layer 1: Owner Identity Profile ---
+    def get_owner_profile(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT v FROM vault_meta WHERE k = 'owner_profile'").fetchone()
+            if row:
+                return json.loads(row["v"])
+        self._seed_owner_profile()
+        return self.get_owner_profile()
+
+    def update_owner_profile(self, patch: dict[str, Any]) -> dict[str, Any]:
+        profile = self.get_owner_profile()
+        for k, v in patch.items():
+            if k in {"name", "role", "hardware", "languages", "preferences"} and v is not None:
+                profile[k] = v
+        profile["updated_at"] = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO vault_meta(k,v) VALUES ('owner_profile', ?)", (json.dumps(profile, ensure_ascii=False),))
+        return profile
 
     # --- Local Accounts ---
     def create_account(self, username: str, display_name: str, passcode: str) -> dict[str, Any]:
@@ -191,6 +243,100 @@ class MemoryVault:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM foundation_rules WHERE id = ?", (rule_id,))
             return cur.rowcount > 0
+
+    def toggle_foundation(self, rule_id: str, pinned: bool) -> bool:
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            cur = conn.execute("UPDATE foundation_rules SET pinned = ?, updated_at = ? WHERE id = ?", (int(pinned), now, rule_id))
+            return cur.rowcount > 0
+
+    # --- Layer 3: Auto-Learning & Correction Ledger ---
+    def list_learned_memories(self, include_superseded: bool = False) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            sql = "SELECT * FROM learned_memories " + ("" if include_superseded else "WHERE active = 1 ") + "ORDER BY updated_at DESC"
+            return [dict(r) for r in conn.execute(sql).fetchall()]
+
+    def add_learned_memory(self, content: str, category: str = "preference", mem_key: str | None = None) -> dict[str, Any]:
+        mid = f"lmem_{secrets.token_hex(6)}"
+        now = datetime.now(UTC).isoformat()
+        clean = content.strip()
+        key = (mem_key or "_".join(re.findall(r"[\w\u0600-\u06FF]+", clean.lower())[:4]) or mid)[:64]
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO learned_memories(id,mem_key,content,category,superseded_by,active,created_at,updated_at) VALUES (?,?,?,?,NULL,1,?,?)",
+                (mid, key, clean, category, now, now),
+            )
+        return {"id": mid, "mem_key": key, "content": clean, "category": category, "active": 1, "created_at": now, "updated_at": now}
+
+    def delete_learned_memory(self, mem_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM learned_memories WHERE id = ?", (mem_id,))
+            return cur.rowcount > 0
+
+    def learn_from_turn(self, user_text: str, *, private: bool = False) -> list[dict[str, Any]]:
+        """Deterministic bilingual (AR/EN) turn extractor with Correction Ledger superseding."""
+        if private:
+            return []
+        text = (user_text or "").strip()
+        if not text:
+            return []
+        events: list[dict[str, Any]] = []
+        f_match = re.match(r"^(?:/foundation\s+|احفظ\s+كأساس\s*[:：]?\s*)(.+)$", text, re.IGNORECASE | re.DOTALL)
+        if f_match:
+            rule_text = f_match.group(1).strip()
+            rule = self.upsert_foundation(rule_text[:48], rule_text, category="directive")
+            events.append({"kind": "foundation", "item": rule})
+            return events
+
+        corr_re = re.compile(r"^(?:صحح|عدّل|عدل|تعديل|correct\s*:|correction\s*:|actually,|instead\s+of)\s*(.+)$", re.IGNORECASE | re.DOTALL)
+        pref_re = re.compile(r"(?:تذكر\s+(?:أن|ان)?|احفظ\s+(?:أن|ان)?|شروطي|أفضل\s+|افضل\s+|remember\s+(?:that\s+)?|my\s+rule\s*[:：]?|always\s+use|i\s+prefer\s+)(.+)", re.IGNORECASE)
+
+        if corr_m := corr_re.match(text):
+            body = corr_m.group(1).strip()
+            new_mem = self.add_learned_memory(body, category="correction")
+            tokens = set(re.findall(r"[\w\u0600-\u06FF]{3,}", body.lower()))
+            with self._connect() as conn:
+                for row in conn.execute("SELECT id, content FROM learned_memories WHERE active = 1 AND id != ?", (new_mem["id"],)).fetchall():
+                    old_toks = set(re.findall(r"[\w\u0600-\u06FF]{3,}", row["content"].lower()))
+                    if tokens & old_toks:
+                        conn.execute("UPDATE learned_memories SET active = 0, superseded_by = ?, updated_at = ? WHERE id = ?",
+                                     (new_mem["id"], new_mem["updated_at"], row["id"]))
+            events.append({"kind": "correction", "item": new_mem})
+        elif pref_m := pref_re.search(text):
+            body = pref_m.group(1).strip()[:320]
+            mem = self.add_learned_memory(body, category="preference")
+            events.append({"kind": "learned", "item": mem})
+        return events
+
+    def sanitize_cjk_titles(self) -> int:
+        from rhenium_stack.precision_gate import has_cjk, sanitize_title
+
+        fixed = 0
+        with self._connect() as conn:
+            for r in conn.execute("SELECT id, title FROM conversations").fetchall():
+                if has_cjk(r["title"]):
+                    msg = conn.execute("SELECT content FROM messages WHERE conversation_id = ? AND role = 'user' ORDER BY id ASC LIMIT 1", (r["id"],)).fetchone()
+                    cleaned = sanitize_title(r["title"], msg["content"] if msg else "")
+                    conn.execute("UPDATE conversations SET title = ? WHERE id = ?", (cleaned, r["id"]))
+                    fixed += 1
+        return fixed
+
+    def build_memory_context_block(self, query: str, max_tokens: int = 1024) -> tuple[str, dict[str, Any]]:
+        """Assembles 4-layer living memory prompt block (Owner + Foundation + Learned + Cross-Session Recall)."""
+        owner = self.get_owner_profile()
+        recalled = self.recall(query, limit=4, max_tokens=max_tokens)
+        learned = self.list_learned_memories()[:8]
+        pinned = [f for f in recalled["foundation"] if f.get("pinned", 1)]
+        lines = [
+            f"Owner Identity: {owner['name']} — {owner['role']} ({owner['hardware']}). Preferences: {owner['preferences']}",
+        ]
+        if pinned:
+            lines.append("Foundation Memory (ذاكرة الأسس — Highest Priority):\n" + "\n".join(f"- [{f['category']}] {f['title']}: {f['content']}" for f in pinned))
+        if learned:
+            lines.append("Auto-Learned User Directives & Corrections:\n" + "\n".join(f"- [{m['category']}] {m['content']}" for m in learned))
+        if recalled["past_messages"]:
+            lines.append("Cross-Session Recall:\n" + "\n".join(f"- ({m['role']}) {m['snippet']}" for m in recalled["past_messages"]))
+        return "\n\n".join(lines), recalled
 
     # --- Conversations & 5M-Token Sharded Indexing ---
     def create_conversation(self, title: str = "New Sovereign Session") -> dict[str, Any]:

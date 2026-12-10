@@ -85,12 +85,26 @@ def dec(table: str, column: str, row_id: str, value: str) -> str:
 def connect() -> Iterator[sqlite3.Connection]:
     paths.ensure_dirs()
     with _lock:
-        conn = sqlite3.connect(paths.DB_PATH)
+        conn = sqlite3.connect(paths.DB_PATH, timeout=15.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=FULL")
         conn.execute("PRAGMA secure_delete = ON")
         try:
             yield conn
             conn.commit()
+        finally:
+            conn.close()
+
+
+def checkpoint() -> None:
+    """Flushes SQLite WAL to main DB file cleanly (e.g., on macOS Cmd+Q SIGTERM)."""
+    if not paths.DB_PATH.exists():
+        return
+    with _lock:
+        conn = sqlite3.connect(paths.DB_PATH, timeout=10.0)
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         finally:
             conn.close()
 
@@ -112,6 +126,29 @@ def init_db() -> None:
             c.execute("ALTER TABLE media ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
     migrate_plaintext()
     purge_procedural_media()
+    sanitize_corrupted_titles()
+
+
+def sanitize_corrupted_titles() -> int:
+    """Strips unrequested CJK characters from existing stored conversation titles."""
+    from rhenium_stack.precision_gate import has_cjk, sanitize_title
+
+    fixed = 0
+    for r in rows("SELECT id, title, tree_json FROM conversations"):
+        title = dec("conversations", "title", r["id"], r["title"])
+        if has_cjk(title):
+            fallback = ""
+            try:
+                tree = json.loads(dec("conversations", "tree_json", r["id"], r["tree_json"]) or "{}")
+                msgs = tree.get("messages") or []
+                first_user = next((m.get("content", "") for m in msgs if m.get("role") == "user"), "")
+                fallback = str(first_user)
+            except Exception:
+                fallback = ""
+            cleaned = sanitize_title(title, fallback)
+            set_conversation_title(r["id"], cleaned)
+            fixed += 1
+    return fixed
 
 
 def migrate_plaintext() -> int:

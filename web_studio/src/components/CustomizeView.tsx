@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   ArrowCounterClockwise,
   ArrowUp,
@@ -9,7 +9,9 @@ import {
   WarningCircle,
 } from "@phosphor-icons/react";
 import { t } from "../i18n";
+import { apiJson } from "../lib/api";
 import { useStore } from "../store";
+import type { FoundationRule, LearnedMemoryItem, PlaybookItem, VaultSkillItem } from "../types";
 
 export function CustomizeView() {
   const {
@@ -27,10 +29,54 @@ export function CustomizeView() {
   const [input, setInput] = useState("");
   const [newProfileName, setNewProfileName] = useState("");
   const [addingProfile, setAddingProfile] = useState(false);
+  const [foundationRules, setFoundationRules] = useState<FoundationRule[]>([]);
+  const [learnedMemories, setLearnedMemories] = useState<LearnedMemoryItem[]>([]);
+  const [vaultSkills, setVaultSkills] = useState<VaultSkillItem[]>([]);
+  const [playbooks, setPlaybooks] = useState<PlaybookItem[]>([]);
+  const [newRuleTitle, setNewRuleTitle] = useState("");
+  const [newRuleContent, setNewRuleContent] = useState("");
+  const [newSkillName, setNewSkillName] = useState("");
+  const [newSkillInstr, setNewSkillInstr] = useState("");
+
+  const refreshVaultState = useCallback(async () => {
+    const [fRes, lRes, sRes, pRes] = await Promise.all([
+      apiJson<{ rules: FoundationRule[] }>("/api/vault/foundation").catch(() => ({ rules: [] })),
+      apiJson<{ memories: LearnedMemoryItem[] }>("/api/vault/learned").catch(() => ({ memories: [] })),
+      apiJson<{ skills: VaultSkillItem[] }>("/api/vault/skills").catch(() => ({ skills: [] })),
+      apiJson<{ playbooks: PlaybookItem[] }>("/api/vault/playbooks").catch(() => ({ playbooks: [] })),
+    ]);
+    setFoundationRules(fRes.rules);
+    setLearnedMemories(lRes.memories);
+    setVaultSkills(sRes.skills);
+    setPlaybooks(pRes.playbooks);
+  }, []);
 
   useEffect(() => {
     void refreshPersonalize();
-  }, [refreshPersonalize]);
+    void refreshVaultState();
+  }, [refreshPersonalize, refreshVaultState]);
+
+  const handleAddFoundation = async () => {
+    if (!newRuleTitle.trim() || !newRuleContent.trim()) return;
+    await apiJson("/api/vault/foundation", {
+      method: "POST",
+      body: JSON.stringify({ title: newRuleTitle.trim(), content: newRuleContent.trim(), category: "directive" }),
+    }).catch(() => {});
+    setNewRuleTitle("");
+    setNewRuleContent("");
+    await refreshVaultState();
+  };
+
+  const handleAddSkill = async () => {
+    if (!newSkillName.trim() || !newSkillInstr.trim()) return;
+    await apiJson("/api/vault/skills", {
+      method: "POST",
+      body: JSON.stringify({ name: newSkillName.trim(), instructions: newSkillInstr.trim(), triggers: newSkillName.trim() }),
+    }).catch(() => {});
+    setNewSkillName("");
+    setNewSkillInstr("");
+    await refreshVaultState();
+  };
 
   const handleSend = async () => {
     const text = input.trim();
@@ -293,6 +339,159 @@ export function CustomizeView() {
           </div>
           <div className="text-[12.5px] font-medium">
             {prof?.active_persona ?? t(lang, "noPersona")}
+          </div>
+        </div>
+
+        {/* Foundation Memory ("ذاكرة الأسس") */}
+        <div className="space-y-2 pt-3 border-t border-[var(--border-hairline)]">
+          <div className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+            {lang === "ar" ? "ذاكرة الأسس" : "Foundation Memory"}
+          </div>
+          <div className="space-y-1.5">
+            {foundationRules.map((r) => (
+              <div key={r.id} className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg)] p-2 text-[12px] space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium truncate">{r.title}</span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void apiJson(`/api/vault/foundation/${r.id}`, { method: "PUT", body: JSON.stringify({ pinned: !r.pinned }) }).then(refreshVaultState)}
+                      className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--secondary)] cursor-pointer"
+                    >
+                      {r.pinned ? (lang === "ar" ? "مثبت" : "Pinned") : (lang === "ar" ? "معطل" : "Off")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void apiJson(`/api/vault/foundation/${r.id}`, { method: "DELETE" }).then(refreshVaultState)}
+                      className="p-0.5 text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                    >
+                      <Trash size={12} />
+                    </button>
+                  </div>
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)] line-clamp-2 bidi-auto">{r.content}</div>
+              </div>
+            ))}
+          </div>
+          <div className="space-y-1">
+            <input
+              type="text"
+              value={newRuleTitle}
+              onChange={(e) => setNewRuleTitle(e.target.value)}
+              placeholder={lang === "ar" ? "عنوان القاعدة..." : "Rule title..."}
+              className="w-full h-7 rounded-md border border-[var(--border-hairline)] bg-[var(--bg)] px-2 text-[11.5px] focus:outline-none"
+            />
+            <div className="flex gap-1">
+              <input
+                type="text"
+                value={newRuleContent}
+                onChange={(e) => setNewRuleContent(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && void handleAddFoundation()}
+                placeholder={lang === "ar" ? "نص الأساس..." : "Directive..."}
+                className="flex-1 h-7 rounded-md border border-[var(--border-hairline)] bg-[var(--bg)] px-2 text-[11.5px] focus:outline-none"
+              />
+              <button type="button" onClick={() => void handleAddFoundation()} className="h-7 px-2 rounded-md bg-[var(--primary)] text-[var(--primary-fg)] text-[11px] cursor-pointer">
+                +
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Auto-Learned Memories */}
+        <div className="space-y-2 pt-3 border-t border-[var(--border-hairline)]">
+          <div className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+            {lang === "ar" ? "الذاكرة المكتسبة تلقائياً" : "Auto-Learned Memories"}
+          </div>
+          {learnedMemories.length === 0 ? (
+            <div className="text-[11.5px] text-[var(--text-muted)]">{lang === "ar" ? "لا توجد تفضيلات مكتسبة بعد." : "No learned preferences yet."}</div>
+          ) : (
+            <div className="space-y-1.5">
+              {learnedMemories.slice(0, 6).map((m) => (
+                <div key={m.id} className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg)] p-2 text-[11.5px] flex items-start justify-between gap-2">
+                  <span className="line-clamp-2 bidi-auto">{m.content}</span>
+                  <button
+                    type="button"
+                    onClick={() => void apiJson(`/api/vault/learned/${m.id}`, { method: "DELETE" }).then(refreshVaultState)}
+                    className="p-0.5 text-[var(--text-muted)] hover:text-red-500 cursor-pointer shrink-0"
+                  >
+                    <Trash size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Custom Skills ("المهارات") */}
+        <div className="space-y-2 pt-3 border-t border-[var(--border-hairline)]">
+          <div className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+            {lang === "ar" ? "المهارات (Skills)" : "Custom Skills"}
+          </div>
+          <div className="space-y-1.5">
+            {vaultSkills.map((sk) => (
+              <div key={sk.id} className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg)] p-2 text-[12px] space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium truncate">{sk.name} · v{sk.version}</span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void apiJson(`/api/vault/skills/${sk.slug}`, { method: "PUT", body: JSON.stringify({ enabled: !sk.enabled }) }).then(refreshVaultState)}
+                      className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--secondary)] cursor-pointer"
+                    >
+                      {sk.enabled ? "On" : "Off"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void apiJson(`/api/vault/skills/${sk.slug}`, { method: "DELETE" }).then(refreshVaultState)}
+                      className="p-0.5 text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                    >
+                      <Trash size={12} />
+                    </button>
+                  </div>
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)] line-clamp-2 bidi-auto">{sk.instructions}</div>
+              </div>
+            ))}
+          </div>
+          <div className="space-y-1">
+            <input
+              type="text"
+              value={newSkillName}
+              onChange={(e) => setNewSkillName(e.target.value)}
+              placeholder={lang === "ar" ? "اسم المهارة..." : "Skill name..."}
+              className="w-full h-7 rounded-md border border-[var(--border-hairline)] bg-[var(--bg)] px-2 text-[11.5px] focus:outline-none"
+            />
+            <div className="flex gap-1">
+              <input
+                type="text"
+                value={newSkillInstr}
+                onChange={(e) => setNewSkillInstr(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && void handleAddSkill()}
+                placeholder={lang === "ar" ? "تعليمات المهارة..." : "Skill instructions..."}
+                className="flex-1 h-7 rounded-md border border-[var(--border-hairline)] bg-[var(--bg)] px-2 text-[11.5px] focus:outline-none"
+              />
+              <button type="button" onClick={() => void handleAddSkill()} className="h-7 px-2 rounded-md bg-[var(--primary)] text-[var(--primary-fg)] text-[11px] cursor-pointer">
+                +
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Topic Evolution Playbooks */}
+        <div className="space-y-2 pt-3 border-t border-[var(--border-hairline)]">
+          <div className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+            {lang === "ar" ? "منهجيات التطور التلقائي" : "Evolution Playbooks"}
+          </div>
+          <div className="space-y-1.5">
+            {playbooks.map((pb) => (
+              <div key={pb.topic} className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg)] p-2 text-[11.5px]">
+                <div className="flex items-center justify-between font-medium">
+                  <span>{pb.title}</span>
+                  <span className="font-mono text-[10.5px] text-[var(--text-muted)]">v{pb.version}</span>
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)] mt-0.5 line-clamp-2">{pb.rules[pb.rules.length - 1] ?? ""}</div>
+              </div>
+            ))}
           </div>
         </div>
       </aside>

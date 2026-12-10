@@ -46,7 +46,8 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
     videoJobStatus,
     importMediaFile,
     exportVideo,
-    openSettings,
+    generateInstantVideo,
+    bootstrapAndGenerateVideo,
     setContextPanel,
   } = useStore();
 
@@ -249,24 +250,23 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
               <>
                 <div className="flex items-center gap-2 text-[13px] font-medium" style={{ color: "var(--vs-accent)" }}>
                   <WarningCircle size={16} />
-                  <span>{t(lang, "openWeightsNeeded")}</span>
+                  <span>{videoJobStatus.error}</span>
                 </div>
-                <p className="text-[12.5px] opacity-80 m-0">{videoJobStatus.error}</p>
-                <div className="flex gap-2 pt-1">
+                <div className="flex flex-wrap gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => openSettings("models")}
+                    onClick={() => void bootstrapAndGenerateVideo()}
                     className="px-3 py-1.5 rounded-lg text-[12px] font-semibold cursor-pointer"
                     style={{ backgroundColor: "var(--vs-primary)", color: "#060709" }}
                   >
-                    {t(lang, "openModelManager")}
+                    {lang === "ar" ? "تنزيل والتوليد تلقائياً" : "Download & Generate Automatically"}
                   </button>
                   <button
                     type="button"
-                    onClick={() => fileRef.current?.click()}
-                    className="px-3 py-1.5 rounded-lg text-[12px] border border-white/15 cursor-pointer"
+                    onClick={() => void generateInstantVideo()}
+                    className="px-3 py-1.5 rounded-lg text-[12px] border border-white/20 hover:bg-white/5 cursor-pointer"
                   >
-                    {t(lang, "importMedia")}
+                    {lang === "ar" ? "توليد معاينة فورية الآن" : "Generate Instant Preview Now"}
                   </button>
                 </div>
               </>
@@ -320,24 +320,22 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
             className="w-full max-w-sm rounded-2xl p-6 text-center space-y-3 border border-white/10"
             style={{ backgroundColor: "var(--vs-secondary)" }}
           >
-            <div className="text-[14px] font-semibold">{t(lang, "openWeightsNeeded")}</div>
-            <p className="text-[12.5px] opacity-75 m-0">{t(lang, "openWeightsHint")}</p>
+            <div className="text-[14px] font-semibold">
+              {lang === "ar" ? "استوديو الفيديو المباشر" : "Direct Text-to-Video Studio"}
+            </div>
+            <p className="text-[12.5px] opacity-75 m-0">
+              {lang === "ar"
+                ? "اكتب وصف المشهد في مربع الإدخال واضغط إرسال لتوليد الفيديو مباشرةً."
+                : "Describe your scene in the composer and press Send to generate video directly."}
+            </p>
             <div className="flex items-center justify-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => openSettings("models")}
-                className="px-3 py-1.5 rounded-lg text-[12.5px] font-semibold cursor-pointer"
-                style={{ backgroundColor: "var(--vs-primary)", color: "#060709" }}
-              >
-                {t(lang, "openModelManager")}
-              </button>
-              <button
-                type="button"
                 onClick={() => fileRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] border border-white/15 hover:bg-white/5 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] border border-white/15 hover:bg-white/5 cursor-pointer"
               >
-                <UploadSimple size={14} />
-                <span>{t(lang, "importMedia")}</span>
+                <UploadSimple size={13} />
+                <span>{lang === "ar" ? "+ إرفاق مرجع اختياري" : "+ Attach Reference"}</span>
               </button>
             </div>
           </div>
@@ -436,7 +434,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                 className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-white/15 text-[12px] hover:bg-white/5 cursor-pointer"
               >
                 <UploadSimple size={13} />
-                <span>{t(lang, "importMedia")}</span>
+                <span>{lang === "ar" ? "+ مرجع" : "+ Attach Reference"}</span>
               </button>
             </div>
 

@@ -14,6 +14,7 @@ import {
   FilmSlate,
   FilmStrip,
   FolderSimple,
+  Globe,
   Image as ImageIcon,
   LockSimple,
   LockSimpleOpen,
@@ -31,7 +32,7 @@ import { t } from "../i18n";
 import { apiJson } from "../lib/api";
 import { detectDominantDirection } from "../lib/bidi";
 import { useStore } from "../store";
-import type { ComposerMode, EffortLevel, SceneBeat, VideoAspect, VideoCamera, VideoModelId } from "../types";
+import type { ComposerMode, EffortLevel, ImageModelId, SceneBeat, VideoAspect, VideoCamera, VideoModelId } from "../types";
 
 interface Props {
   centered?: boolean;
@@ -47,8 +48,15 @@ const DURATION_PRESETS: { sec: number; label: string }[] = [
 ];
 
 const VIDEO_MODELS: { id: VideoModelId; label: string; ram: string }[] = [
+  { id: "rhenium-instant-director", label: "RHENIUM Instant Director", ram: "0.2 GB" },
   { id: "ltx-video-2b", label: "LTX-Video 2B", ram: "8 GB" },
   { id: "wan2.1-t2v-1.3b", label: "Wan2.1-T2V-1.3B", ram: "8 GB" },
+];
+
+const IMAGE_MODELS: { id: ImageModelId; label: string; ram: string }[] = [
+  { id: "rhenium-instant-canvas", label: "RHENIUM Instant Canvas", ram: "0.1 GB" },
+  { id: "flux-1-schnell-local", label: "FLUX.1-schnell", ram: "12 GB" },
+  { id: "sdxl-turbo-local", label: "SDXL-Turbo", ram: "6.5 GB" },
 ];
 
 function fmtClock(sec: number): string {
@@ -90,6 +98,10 @@ export function PromptComposer({ centered = false }: Props) {
     setEffort,
     citedMode,
     setCitedMode,
+    webSearchMode,
+    setWebSearchMode,
+    imageModelId,
+    setImageModelId,
     activeProjectId,
     setActiveProjectId,
     projects,
@@ -119,7 +131,7 @@ export function PromptComposer({ centered = false }: Props) {
     openSettings,
   } = useStore();
 
-  const [attachments, setAttachments] = useState<{ name: string; url: string; contentType?: string }[]>([]);
+  const [attachments, setAttachments] = useState<{ name: string; file_name?: string; url: string; contentType?: string }[]>([]);
   const [listening, setListening] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
@@ -145,9 +157,19 @@ export function PromptComposer({ centered = false }: Props) {
     const map = new Map((modelsInfo?.models ?? []).map((m) => [m.id, m]));
     return VIDEO_MODELS.map((vm) => ({
       ...vm,
-      installed: Boolean(map.get(vm.id)?.weights_installed),
+      installed: vm.id === "rhenium-instant-director" || Boolean(map.get(vm.id)?.weights_installed),
     }));
   }, [modelsInfo]);
+
+  const catalogImageModels = useMemo(() => {
+    const map = new Map((modelsInfo?.models ?? []).map((m) => [m.id, m]));
+    return IMAGE_MODELS.map((im) => ({
+      ...im,
+      installed: im.id === "rhenium-instant-canvas" || Boolean(map.get(im.id)?.weights_installed),
+    }));
+  }, [modelsInfo]);
+
+  const activeImageModel = catalogImageModels.find((m) => m.id === imageModelId) ?? catalogImageModels[0];
 
   const activeVideoModel = catalogVideoModels.find((m) => m.id === videoModelId) ?? catalogVideoModels[0];
 
@@ -241,11 +263,11 @@ export function PromptComposer({ centered = false }: Props) {
       const fd = new FormData();
       fd.append("file", file);
       try {
-        const res = await apiJson<{ original_name: string; url: string; content_type?: string }>("/api/uploads", {
+        const res = await apiJson<{ file_name: string; original_name: string; url: string; content_type?: string }>("/api/ingest/file", {
           method: "POST",
           body: fd,
         });
-        setAttachments((prev) => [...prev, { name: res.original_name, url: res.url, contentType: res.content_type }]);
+        setAttachments((prev) => [...prev, { name: res.original_name, file_name: res.file_name, url: res.url, contentType: res.content_type }]);
       } catch {
         // ignore failed upload
       }
@@ -357,9 +379,22 @@ export function PromptComposer({ centered = false }: Props) {
           </div>
         )}
 
-        {/* Active context chips (Project / Cited / Attachments) */}
-        {(activeProject || citedMode || attachments.length > 0) && (
+        {/* Active context chips (Project / Cited / Web Search / Attachments) */}
+        {(activeProject || citedMode || webSearchMode || attachments.length > 0) && (
           <div className="px-3.5 pt-2.5 flex flex-wrap items-center gap-1.5">
+            {webSearchMode && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--secondary)] px-2.5 py-0.5 text-[11.5px] font-medium">
+                <Globe size={12} />
+                <span>{lang === "ar" ? "بحث الويب" : "Web Search"}</span>
+                <button
+                  type="button"
+                  onClick={() => setWebSearchMode(false)}
+                  className="ms-0.5 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            )}
             {activeProject && (
               <span className="inline-flex items-center gap-1 rounded-full bg-[var(--secondary)] px-2.5 py-0.5 text-[11.5px] font-medium">
                 <FolderSimple size={12} />
@@ -750,6 +785,7 @@ export function PromptComposer({ centered = false }: Props) {
               ref={fileInputRef}
               type="file"
               multiple
+              accept=".txt,.md,.csv,.json,.yaml,.yml,.toml,.py,.cpp,.c,.h,.hpp,.ts,.tsx,.js,.jsx,.swift,.rs,.go,.sql,.sh,.docx,.pdf,.png,.jpg,.jpeg,.webp"
               className="hidden"
               onChange={(e) => void handleFileUpload(e.target.files)}
             />
@@ -807,6 +843,20 @@ export function PromptComposer({ centered = false }: Props) {
                       <span className="text-[11px] text-[var(--text-muted)]">{citedMode ? "On" : "Off"}</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWebSearchMode(!webSearchMode);
+                      setToolsOpen(false);
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg hover:bg-[var(--surface-subtle)] text-start cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Globe size={15} />
+                      <span>{lang === "ar" ? "بحث الويب المباشر" : "Web Search"}</span>
+                    </span>
+                    <span className="text-[11px] text-[var(--text-muted)]">{webSearchMode ? "On" : "Off"}</span>
+                  </button>
                   {!hiddenTools.has("project_context") && projects.length > 0 && (
                     <div className="mt-1 pt-1 border-t border-[var(--border-hairline)]">
                       <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
@@ -918,6 +968,44 @@ export function PromptComposer({ centered = false }: Props) {
                         {t(lang, "openModelManager")} →
                       </DropdownMenu.Item>
                     </div>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
+            )}
+
+            {composerMode === "image" && (
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[12px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                  >
+                    <span className="truncate max-w-[165px]">{activeImageModel.label}</span>
+                    <CaretDown size={11} className="shrink-0" />
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    side="top"
+                    align="end"
+                    sideOffset={8}
+                    className="z-50 w-60 rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-1.5 shadow-xl text-[12.5px]"
+                  >
+                    {catalogImageModels.map((im) => (
+                      <DropdownMenu.Item
+                        key={im.id}
+                        onSelect={() => setImageModelId(im.id)}
+                        className="flex items-center justify-between px-2.5 py-1.5 rounded-lg outline-none hover:bg-[var(--surface-subtle)] cursor-pointer"
+                      >
+                        <div>
+                          <div className="font-medium text-[var(--text)]">{im.label}</div>
+                          <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                            {im.installed ? t(lang, "installed") : t(lang, "notInstalled")} · ~{im.ram}
+                          </div>
+                        </div>
+                        {imageModelId === im.id && <Check size={13} weight="bold" />}
+                      </DropdownMenu.Item>
+                    ))}
                   </DropdownMenu.Content>
                 </DropdownMenu.Portal>
               </DropdownMenu.Root>
