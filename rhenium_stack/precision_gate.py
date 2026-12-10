@@ -15,6 +15,14 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 CJK_RE = re.compile(r"[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]+")
+_LEADING_CJK_RE = re.compile(r"^[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]+[ \t]*")
+_ARABIC_LATIN_COGNATES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"س[Aa][Ll][Aa][Mm]"), "سلام"),
+    (re.compile(r"ك[Aa][Ll][Aa][Mm]"), "كلام"),
+    (re.compile(r"ع[Aa][Ll][Aa][Mm]"), "عالم"),
+    (re.compile(r"ق[Aa][Ll][Aa][Mm]"), "قلم"),
+)
+_MID_ARABIC_LATIN_RE = re.compile(r"(?<=[\u0621-\u064A])[a-z]{1,5}(?=[\u0621-\u064A])")
 
 
 def has_cjk(text: str) -> bool:
@@ -23,13 +31,22 @@ def has_cjk(text: str) -> bool:
 
 
 def strip_unrequested_cjk(text: str, user_prompt: str = "") -> str:
-    """Strips unrequested CJK characters when the user's prompt contains no CJK."""
-    if not text or has_cjk(user_prompt):
+    """Strips unrequested CJK characters while strictly preserving all whitespace on streamed chunks."""
+    if not text or has_cjk(user_prompt) or not has_cjk(text):
         return text
-    cleaned = CJK_RE.sub("", text)
-    # Collapse horizontal extra spaces created by stripping CJK without destroying newlines
-    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
-    return "\n".join(line.strip(" ") for line in cleaned.splitlines()) if "\n" in text else cleaned.strip()
+    cleaned = _LEADING_CJK_RE.sub("", text)
+    cleaned = CJK_RE.sub("", cleaned)
+    return re.sub(r"[ \t]{2,}", " ", cleaned)
+
+
+def clean_arabic_latin_bleed(text: str) -> str:
+    """Fixes malformed mid-word Latin bleed inside Arabic words without altering spaces, URLs, or code."""
+    if not text or not re.search(r"[\u0621-\u064A]", text):
+        return text
+    out = text
+    for pat, repl in _ARABIC_LATIN_COGNATES:
+        out = pat.sub(repl, out)
+    return _MID_ARABIC_LATIN_RE.sub("", out)
 
 
 def sanitize_title(title: str, fallback_user_prompt: str = "") -> str:

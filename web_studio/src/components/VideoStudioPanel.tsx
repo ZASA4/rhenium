@@ -15,11 +15,12 @@ import {
   SpeakerSlash,
   UploadSimple,
   WarningCircle,
+  Waveform,
 } from "@phosphor-icons/react";
 import { t } from "../i18n";
 import { apiJson, mediaUrl, ApiError } from "../lib/api";
 import { useStore } from "../store";
-import type { VideoExportPreset } from "../types";
+import type { MediaItem, VideoExportPreset } from "../types";
 
 function formatTimecode(sec: number, fps = 24): string {
   const safe = Math.max(0, sec || 0);
@@ -41,11 +42,15 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
   const {
     lang,
     mediaItems,
+    modelsInfo,
+    downloads,
     videoPreset,
     setVideoPreset,
     videoJobStatus,
     importMediaFile,
     exportVideo,
+    refreshMedia,
+    startWeightDownload,
     generateInstantVideo,
     bootstrapAndGenerateVideo,
     setContextPanel,
@@ -68,6 +73,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
   const [exportRes, setExportRes] = useState<"480p" | "720p" | "1080p">("1080p");
   const [exportFps, setExportFps] = useState<number>(24);
   const [exporting, setExporting] = useState(false);
+  const [isolating, setIsolating] = useState(false);
   const [lastExportBytes, setLastExportBytes] = useState<number | undefined>(undefined);
 
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -130,6 +136,26 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
       setStatusMsg("Extension queued.");
     } catch (err) {
       setStatusMsg(err instanceof ApiError ? err.message : "Extend requires installed open weights.");
+    }
+  };
+
+  const handleRemoveMusic = async () => {
+    if (!item || item.kind !== "video" || isolating) return;
+    setIsolating(true);
+    setStatusMsg(lang === "ar" ? "جاري حذف الموسيقى وعزل الصوت (-c:v copy)…" : "Removing music & isolating vocals (-c:v copy)…");
+    try {
+      const res = await apiJson<{ media: MediaItem; tier_label: string }>("/api/media/remove-music", {
+        method: "POST",
+        body: JSON.stringify({ media_id: item.id, prefer_neural: true }),
+      });
+      await refreshMedia();
+      setSelectedId(res.media.id);
+      setContextPanel({ kind: "video", mediaId: res.media.id });
+      setStatusMsg(`${res.tier_label} · ${res.media.file_name}`);
+    } catch (err) {
+      setStatusMsg(err instanceof ApiError ? err.message : "Music removal failed.");
+    } finally {
+      setIsolating(false);
     }
   };
 
@@ -309,11 +335,28 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
               />
             </div>
           ) : (
-            <img
-              src={mediaUrl(item.url)}
-              alt={item.prompt}
-              className="max-h-[420px] rounded-xl border border-white/10 object-contain"
-            />
+            <div className="flex flex-col items-center gap-3">
+              <img
+                src={mediaUrl(item.url)}
+                alt={item.prompt}
+                className="max-h-[420px] rounded-xl border border-white/10 object-contain"
+              />
+              {!modelsInfo?.models.some((m) => m.id === "sdxl-turbo-local" && m.weights_installed) && (
+                <button
+                  type="button"
+                  disabled={Boolean(downloads["sdxl-turbo-local"])}
+                  onClick={() => void startWeightDownload("sdxl-turbo-local")}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-[12px] font-medium border border-white/20 hover:bg-white/10 cursor-pointer disabled:opacity-60"
+                >
+                  <DownloadSimple size={13} />
+                  <span>
+                    {downloads["sdxl-turbo-local"]
+                      ? `SDXL-Turbo (${downloads["sdxl-turbo-local"].percent ?? 0}%)`
+                      : "Download Neural Image Weights (SDXL-Turbo)"}
+                  </span>
+                </button>
+              )}
+            </div>
           )
         ) : (
           <div
@@ -435,6 +478,15 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
               >
                 <UploadSimple size={13} />
                 <span>{lang === "ar" ? "+ مرجع" : "+ Attach Reference"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isolating}
+                onClick={() => void handleRemoveMusic()}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-white/15 text-[12px] hover:bg-white/5 cursor-pointer disabled:opacity-50"
+              >
+                <Waveform size={13} />
+                <span>{isolating ? (lang === "ar" ? "عزل..." : "Isolating…") : (lang === "ar" ? "حذف الموسيقى" : "Remove Music")}</span>
               </button>
             </div>
 

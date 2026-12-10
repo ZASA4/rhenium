@@ -62,6 +62,68 @@ _QUANT_RE = re.compile(r"^(?:(\d+)-?bit|q\d\w*|fp16|bf16|int\d+)$", re.I)
 # Curated 2026 Open Local Model Hub specifically sized & verified for 18GB Apple M3 Pro
 CURATED_2026_HUB: list[dict[str, Any]] = [
     {
+        "hub_id": "qwen2.5-14b-instruct",
+        "ollama_tag": "qwen2.5:14b-instruct-q4_K_M",
+        "fallback_tag": "qwen2.5:14b",
+        "name": "Qwen2.5 · 14B Instruct (Best Arabic)",
+        "provider": "Ollama",
+        "ram_gb": 9.0,
+        "context_window": "128K ctx",
+        "fit_18gb": "optimal",
+        "fit_label": "Optimal on 18GB (9.0 GB)",
+        "arabic_fluency": "native",
+        "arabic_badge": "Best Arabic ★",
+        "role": "reasoning",
+        "license": "Apache-2.0",
+        "description": "Verified Q4_K_M Arabic & bilingual flagship · fast, accurate, zero-echo on M3 Pro",
+    },
+    {
+        "hub_id": "qwen2.5-7b-instruct",
+        "ollama_tag": "qwen2.5:7b-instruct-q4_K_M",
+        "fallback_tag": "qwen2.5:7b",
+        "name": "Qwen2.5 · 7B Instruct",
+        "provider": "Ollama",
+        "ram_gb": 4.7,
+        "context_window": "128K ctx",
+        "fit_18gb": "optimal",
+        "fit_label": "Optimal on 18GB (4.7 GB)",
+        "arabic_fluency": "native",
+        "arabic_badge": "Native Arabic ★",
+        "role": "general",
+        "license": "Apache-2.0",
+        "description": "Ultra-fast Arabic & general daily driver in 4.7 GB Unified Memory",
+    },
+    {
+        "hub_id": "deepseek-coder-v2-16b",
+        "ollama_tag": "deepseek-coder-v2:16b",
+        "name": "DeepSeek-Coder-V2 · 16B",
+        "provider": "Ollama",
+        "ram_gb": 8.9,
+        "context_window": "128K ctx",
+        "fit_18gb": "optimal",
+        "fit_label": "Optimal on 18GB (8.9 GB)",
+        "arabic_fluency": "basic",
+        "arabic_badge": "Code Specialist",
+        "role": "code",
+        "license": "MIT",
+        "description": "MoE coding powerhouse for C++, Python, TypeScript & multi-file refactoring",
+    },
+    {
+        "hub_id": "qwen2.5-coder-7b",
+        "ollama_tag": "qwen2.5-coder:7b",
+        "name": "Qwen2.5-Coder · 7B",
+        "provider": "Ollama",
+        "ram_gb": 4.7,
+        "context_window": "128K ctx",
+        "fit_18gb": "optimal",
+        "fit_label": "Optimal on 18GB (4.7 GB)",
+        "arabic_fluency": "strong",
+        "arabic_badge": "Code Specialist",
+        "role": "code",
+        "license": "Apache-2.0",
+        "description": "Compact fast code generation & debugging model on Apple Silicon",
+    },
+    {
         "hub_id": "bonsai-2-27b",
         "ollama_tag": "bonsai2:27b",
         "fallback_tag": "qwen3:8b",
@@ -458,7 +520,7 @@ def _auto_router_entry(any_live_llm: bool) -> dict[str, Any]:
 
 def _media_engines() -> list[dict[str, Any]]:
     from . import video
-    return video.catalog_status()
+    return [*video.catalog_status(), *video.extra_catalog_status()]
 
 
 def curated_hub_with_install_state(ollama_models: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -528,48 +590,75 @@ async def stream_ollama_pull(ollama_tag: str) -> AsyncIterator[str]:
     def sse(event: str, data: dict[str, Any]) -> str:
         return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
+    hub_entry = next((e for e in CURATED_2026_HUB if e.get("ollama_tag") == ollama_tag), None)
+    fallback_tag = str(hub_entry.get("fallback_tag") or "").strip() if hub_entry else ""
+    tags_to_try = [ollama_tag] + ([fallback_tag] if fallback_tag and fallback_tag != ollama_tag else [])
+
     try:
         # Ensure local Ollama daemon is running before pulling
         online, _ = _probe_ollama()
         if not online:
             await asyncio.to_thread(start_or_refresh_local_models, 3.0)
 
+        last_error = ""
         async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=5.0)) as client:
-            async with client.stream(
-                "POST",
-                f"{OLLAMA_BASE}/api/pull",
-                json={"model": ollama_tag, "stream": True},
-            ) as resp:
-                if resp.status_code != 200:
-                    yield sse("error", {"tag": ollama_tag, "message": f"Ollama pull returned HTTP {resp.status_code}."})
+            for attempt_idx, pull_tag in enumerate(tags_to_try):
+                if attempt_idx > 0:
+                    yield sse("progress", {
+                        "tag": ollama_tag,
+                        "status": f"Fallback to verified tag {pull_tag}…",
+                        "completed": 0,
+                        "total": 0,
+                        "percent": 0.0,
+                    })
+                started = time.monotonic()
+                had_error = False
+                async with client.stream(
+                    "POST",
+                    f"{OLLAMA_BASE}/api/pull",
+                    json={"model": pull_tag, "stream": True},
+                ) as resp:
+                    if resp.status_code != 200:
+                        last_error = f"Ollama pull returned HTTP {resp.status_code} for {pull_tag}."
+                        had_error = True
+                    else:
+                        async for line in resp.aiter_lines():
+                            if cancel_ev.is_set():
+                                yield sse("cancelled", {"tag": ollama_tag, "message": "Model download cancelled."})
+                                return
+                            if not line:
+                                continue
+                            try:
+                                chunk = json.loads(line)
+                            except ValueError:
+                                continue
+                            if chunk.get("error"):
+                                last_error = str(chunk["error"])
+                                had_error = True
+                                break
+                            total = int(chunk.get("total") or 0)
+                            completed = int(chunk.get("completed") or 0)
+                            pct = round((completed / total) * 100.0, 1) if total > 0 else None
+                            elapsed = max(0.05, time.monotonic() - started)
+                            speed_mbps = round((completed * 8.0) / (elapsed * 1_000_000.0), 2) if completed > 0 else None
+                            yield sse(
+                                "progress",
+                                {
+                                    "tag": ollama_tag,
+                                    "active_tag": pull_tag,
+                                    "status": str(chunk.get("status") or "downloading"),
+                                    "completed": completed,
+                                    "total": total,
+                                    "downloaded_mb": round(completed / (1024 * 1024), 2) if completed else 0.0,
+                                    "total_mb": round(total / (1024 * 1024), 2) if total else None,
+                                    "speed_mbps": speed_mbps,
+                                    "percent": pct,
+                                },
+                            )
+                if not had_error:
+                    yield sse("done", {"tag": ollama_tag, "pulled_tag": pull_tag, "ok": True})
                     return
-                async for line in resp.aiter_lines():
-                    if cancel_ev.is_set():
-                        yield sse("cancelled", {"tag": ollama_tag, "message": "Model download cancelled."})
-                        return
-                    if not line:
-                        continue
-                    try:
-                        chunk = json.loads(line)
-                    except ValueError:
-                        continue
-                    if chunk.get("error"):
-                        yield sse("error", {"tag": ollama_tag, "message": str(chunk["error"])})
-                        return
-                    total = int(chunk.get("total") or 0)
-                    completed = int(chunk.get("completed") or 0)
-                    pct = round((completed / total) * 100.0, 1) if total > 0 else None
-                    yield sse(
-                        "progress",
-                        {
-                            "tag": ollama_tag,
-                            "status": str(chunk.get("status") or "downloading"),
-                            "completed": completed,
-                            "total": total,
-                            "percent": pct,
-                        },
-                    )
-        yield sse("done", {"tag": ollama_tag, "ok": True})
+        yield sse("error", {"tag": ollama_tag, "message": last_error or "Ollama pull failed."})
     except Exception:
         yield sse("error", {"tag": ollama_tag, "message": "Could not reach local Ollama daemon on 127.0.0.1:11434."})
     finally:

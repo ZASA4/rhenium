@@ -649,7 +649,13 @@ export function SettingsModal() {
                               <div className="space-y-1">
                                 <div className="flex justify-between text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
                                   <span>{pull.error ? pull.error : pull.status}</span>
-                                  <span>{pull.percent != null ? `${pull.percent.toFixed(1)}%` : ""}</span>
+                                  <span>
+                                    {pull.downloadedMb != null && pull.totalMb
+                                      ? `${pull.downloadedMb.toFixed(1)}/${pull.totalMb.toFixed(1)} MB · `
+                                      : ""}
+                                    {pull.speedMbps ? `${pull.speedMbps} Mbps · ` : ""}
+                                    {pull.percent != null ? `${pull.percent.toFixed(1)}%` : ""}
+                                  </span>
                                 </div>
                                 <div className="h-1.5 rounded-full bg-[var(--secondary)] overflow-hidden">
                                   <div
@@ -805,8 +811,14 @@ export function SettingsModal() {
                           {dl && (
                             <div className="space-y-1">
                               <div className="flex justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
-                                <span>{dl.file || t(lang, "downloading")}</span>
-                                <span>{dl.percent != null ? `${dl.percent}%` : ""}</span>
+                                <span>{dl.error ? dl.error : (dl.file || t(lang, "downloading"))}</span>
+                                <span>
+                                  {dl.downloadedMb != null && dl.totalMb
+                                    ? `${dl.downloadedMb.toFixed(1)}/${dl.totalMb.toFixed(1)} MB · `
+                                    : ""}
+                                  {dl.speedMbps ? `${dl.speedMbps} Mbps · ` : ""}
+                                  {dl.percent != null ? `${dl.percent}%` : ""}
+                                </span>
                               </div>
                               <div className="h-1.5 rounded-full bg-[var(--secondary)] overflow-hidden">
                                 <div

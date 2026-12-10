@@ -3,16 +3,36 @@ import {
   DownloadSimple,
   FilmStrip,
   Image as ImageIcon,
+  LinkSimple,
   Play,
   Shuffle,
   Star,
   Trash,
   UploadSimple,
+  Waveform,
 } from "@phosphor-icons/react";
 import { t } from "../i18n";
-import { apiJson, mediaUrl } from "../lib/api";
+import { apiJson, mediaUrl, streamPostSSE, ApiError } from "../lib/api";
 import { useStore } from "../store";
 import type { MediaItem } from "../types";
+
+interface ProbeQuality {
+  format_id: string;
+  label: string;
+  height: number;
+  filesize_bytes?: number | null;
+  filesize_label: string;
+  kind: string;
+}
+
+interface ProbeResponse {
+  ok: boolean;
+  url: string;
+  title: string;
+  duration_sec?: number | null;
+  extractor?: string;
+  qualities: ProbeQuality[];
+}
 
 export function LibraryView() {
   const {
@@ -28,6 +48,15 @@ export function LibraryView() {
   } = useStore();
 
   const [filter, setFilter] = useState<"all" | "video" | "image" | "favorites">("all");
+  const [urlInput, setUrlInput] = useState("");
+  const [safariCookies, setSafariCookies] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [probeData, setProbeData] = useState<ProbeResponse | null>(null);
+  const [selectedFormat, setSelectedFormat] = useState("best");
+  const [dlActive, setDlActive] = useState(false);
+  const [dlPct, setDlPct] = useState<number | null>(null);
+  const [dlNote, setDlNote] = useState("");
+  const [isolatingId, setIsolatingId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -68,6 +97,80 @@ export function LibraryView() {
       method: "POST",
       body: JSON.stringify({ media_id: item.id }),
     }).catch(() => {});
+  };
+
+  const handleProbeUrl = async () => {
+    const clean = urlInput.trim();
+    if (!clean || probing) return;
+    setProbing(true);
+    setDlNote("");
+    try {
+      const res = await apiJson<ProbeResponse>("/api/media/probe", {
+        method: "POST",
+        body: JSON.stringify({ url: clean, use_safari_cookies: safariCookies }),
+      });
+      setProbeData(res);
+      const first = res.qualities[0]?.format_id ?? "best";
+      setSelectedFormat(first);
+    } catch (err) {
+      setProbeData(null);
+      setDlNote(err instanceof ApiError ? err.message : "Failed to probe URL.");
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const handleDownloadUrl = async () => {
+    const clean = (probeData?.url || urlInput).trim();
+    if (!clean || dlActive) return;
+    setDlActive(true);
+    setDlPct(0);
+    setDlNote(lang === "ar" ? "جاري التنزيل مباشرة إلى المكتبة..." : "Streaming download to Library…");
+    try {
+      await streamPostSSE(
+        "/api/media/download",
+        { url: clean, format_id: selectedFormat, use_safari_cookies: safariCookies },
+        {
+          onEvent: (ev, data) => {
+            if (ev === "progress") {
+              setDlPct(data.percent != null ? Number(data.percent) : null);
+              if (data.status === "remuxing") {
+                setDlNote(lang === "ar" ? "جاري تحضير MP4..." : "Remuxing playable MP4…");
+              }
+            } else if (ev === "done") {
+              setDlNote(lang === "ar" ? "تم الحفظ في المكتبة." : "Saved to Library.");
+              setUrlInput("");
+              setProbeData(null);
+              void refreshMedia();
+            } else if (ev === "error") {
+              setDlNote(String(data.message ?? "Download failed."));
+            }
+          },
+        }
+      );
+    } catch (err) {
+      setDlNote(err instanceof ApiError ? err.message : "Download failed.");
+    } finally {
+      setDlActive(false);
+    }
+  };
+
+  const handleRemoveMusic = async (item: MediaItem) => {
+    if (item.kind !== "video" || isolatingId) return;
+    setIsolatingId(item.id);
+    setDlNote(lang === "ar" ? "جاري حذف الموسيقى وعزل الصوت..." : "Removing music & isolating vocals…");
+    try {
+      const res = await apiJson<{ media: MediaItem; tier_label: string }>("/api/media/remove-music", {
+        method: "POST",
+        body: JSON.stringify({ media_id: item.id, prefer_neural: true }),
+      });
+      await refreshMedia();
+      setDlNote(`${res.tier_label}: ${res.media.file_name}`);
+    } catch (err) {
+      setDlNote(err instanceof ApiError ? err.message : "Vocal isolation failed.");
+    } finally {
+      setIsolatingId(null);
+    }
   };
 
   return (
@@ -119,6 +222,75 @@ export function LibraryView() {
               e.target.value = "";
             }}
           />
+        </div>
+
+        {/* Universal Low-RAM Media URL Downloader */}
+        <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex-1 min-w-[220px] flex items-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg)] px-3 h-9">
+              <LinkSimple size={14} className="text-[var(--text-muted)] shrink-0" />
+              <input
+                type="url"
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder={lang === "ar" ? "الصق أي رابط فيديو (YouTube, X, Instagram, TikTok, MP4...)" : "Paste any media URL (YouTube, X, Instagram, TikTok, MP4…)"}
+                className="w-full bg-transparent text-[12.5px] outline-none text-[var(--text)]"
+              />
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)] cursor-pointer select-none px-1">
+              <input
+                type="checkbox"
+                checked={safariCookies}
+                onChange={(e) => setSafariCookies(e.target.checked)}
+                className="rounded"
+              />
+              <span>{lang === "ar" ? "كوكيز Safari" : "Safari Cookies"}</span>
+            </label>
+            <button
+              type="button"
+              disabled={probing || dlActive || !urlInput.trim()}
+              onClick={() => void handleProbeUrl()}
+              className="h-9 px-3.5 rounded-xl border border-[var(--border-strong)] text-[12px] font-medium hover:bg-[var(--surface-subtle)] disabled:opacity-50 cursor-pointer"
+            >
+              {probing ? (lang === "ar" ? "فحص..." : "Probing…") : (lang === "ar" ? "جلب الجودات" : "Probe Qualities")}
+            </button>
+            <button
+              type="button"
+              disabled={dlActive || !urlInput.trim()}
+              onClick={() => void handleDownloadUrl()}
+              className="h-9 px-3.5 rounded-xl bg-[var(--primary)] text-[var(--primary-fg)] text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            >
+              <DownloadSimple size={14} />
+              <span>{dlActive ? (dlPct != null ? `${dlPct}%` : "…") : (lang === "ar" ? "تنزيل" : "Download")}</span>
+            </button>
+          </div>
+
+          {probeData && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[12px]">
+              <span className="font-medium truncate max-w-md bidi-auto">{probeData.title}</span>
+              <select
+                value={selectedFormat}
+                onChange={(e) => setSelectedFormat(e.target.value)}
+                className="h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] px-2.5 text-[12px] text-[var(--text)]"
+              >
+                {probeData.qualities.map((q) => (
+                  <option key={q.format_id} value={q.format_id}>
+                    {q.label} {q.filesize_label !== "—" ? `(${q.filesize_label})` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {dlActive && (
+            <div className="h-1.5 rounded-full bg-[var(--secondary)] overflow-hidden">
+              <div className="h-full bg-[var(--primary)] transition-all" style={{ width: `${dlPct ?? 12}%` }} />
+            </div>
+          )}
+
+          {dlNote && (
+            <div className="text-[11.5px] font-mono text-[var(--text-muted)] tabular-nums">{dlNote}</div>
+          )}
         </div>
 
         {filtered.length === 0 ? (
@@ -216,6 +388,21 @@ export function LibraryView() {
                       <span>{t(lang, "delete")}</span>
                     </button>
                   </div>
+                  {item.kind === "video" && (
+                    <button
+                      type="button"
+                      disabled={isolatingId === item.id}
+                      onClick={() => void handleRemoveMusic(item)}
+                      className="w-full h-7 rounded-md border border-[var(--border-hairline)] hover:bg-[var(--surface-subtle)] text-[11.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Waveform size={12} />
+                      <span>
+                        {isolatingId === item.id
+                          ? (lang === "ar" ? "جاري عزل الصوت..." : "Isolating Vocals…")
+                          : (lang === "ar" ? "حذف الموسيقى / Remove Music" : "Remove Music / حذف الموسيقى")}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

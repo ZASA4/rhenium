@@ -23,7 +23,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build clang g++ libssl-dev
+          sudo apt-get install -y cmake ninja-build clang g++ libssl-dev ffmpeg
 
       - name: Cache liboqs 0.12.0 build
         id: cache-liboqs
@@ -59,7 +59,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python3 -m pip install --upgrade pip
-          pip install fastapi uvicorn pydantic cryptography numpy pytest ruff httpx websockets psutil python-multipart pypdf
+          pip install fastapi uvicorn pydantic cryptography numpy pytest ruff httpx websockets psutil python-multipart pypdf yt-dlp huggingface_hub arabic-reshaper python-bidi Pillow
 
       - name: Run unified cross-platform verification gate
         run: |

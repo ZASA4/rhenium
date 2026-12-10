@@ -69,7 +69,11 @@ interface DownloadProgress {
   percent: number | null;
   bytes: number;
   totalBytes: number;
+  downloadedMb?: number;
+  totalMb?: number | null;
+  speedMbps?: number | null;
   file?: string;
+  error?: string;
 }
 
 interface RheniumStore {
@@ -126,7 +130,7 @@ interface RheniumStore {
   modelStatusNote: string | null;
   mediaItems: MediaItem[];
   downloads: Record<string, DownloadProgress>;
-  ollamaPulls: Record<string, { status: string; percent: number | null; error?: string }>;
+  ollamaPulls: Record<string, { status: string; percent: number | null; downloadedMb?: number; totalMb?: number | null; speedMbps?: number | null; error?: string }>;
 
   // Personalizer (/dev)
   personalize: PersonalizeView | null;
@@ -1118,6 +1122,9 @@ export const useStore = create<RheniumStore>((set, get) => ({
                   [tag]: {
                     status: String(data.status ?? "Downloading…"),
                     percent: data.percent != null ? Number(data.percent) : null,
+                    downloadedMb: data.downloaded_mb != null ? Number(data.downloaded_mb) : undefined,
+                    totalMb: data.total_mb != null ? Number(data.total_mb) : null,
+                    speedMbps: data.speed_mbps != null ? Number(data.speed_mbps) : null,
                   },
                 },
               }));
@@ -1252,11 +1259,27 @@ export const useStore = create<RheniumStore>((set, get) => ({
                   percent: data.percent != null ? Number(data.percent) : null,
                   bytes: Number(data.bytes ?? 0),
                   totalBytes: Number(data.total_bytes ?? 0),
+                  downloadedMb: data.downloaded_mb != null ? Number(data.downloaded_mb) : undefined,
+                  totalMb: data.total_mb != null ? Number(data.total_mb) : null,
+                  speedMbps: data.speed_mbps != null ? Number(data.speed_mbps) : null,
                   file: String(data.file ?? ""),
                 },
               },
             }));
-          } else if (ev === "done" || ev === "cancelled" || ev === "error") {
+          } else if (ev === "error") {
+            set((s) => ({
+              downloads: {
+                ...s.downloads,
+                [modelId]: {
+                  percent: null,
+                  bytes: 0,
+                  totalBytes: 0,
+                  error: String(data.message ?? "Download failed"),
+                },
+              },
+            }));
+            void get().refreshModels();
+          } else if (ev === "done" || ev === "cancelled") {
             set((s) => {
               const next = { ...s.downloads };
               delete next[modelId];

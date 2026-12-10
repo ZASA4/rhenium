@@ -1,9 +1,11 @@
 """RHENIUM v1.0 — FastAPI local engine. Binds to 127.0.0.1 only; every /api/* call needs the per-launch token."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -14,9 +16,11 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import chat, crypto_store, db, incognito, models, paths, personalizer, pqc_crypto, projects, security, stack_service, system, video, video_director
+from rhenium_stack.media_downloader import download_media_url, probe_media_url
 from rhenium_stack.memory_vault import MemoryVault
 from rhenium_stack.precision_gate import build_integrity_headers
 from rhenium_stack.skills_and_evolution import SkillsAndEvolutionEngine
+from rhenium_stack.vocal_isolator import demucs_available, remove_music_from_video
 from rhenium_stack.web_and_file_ingestor import SSRFBlocked, fetch_url_content, ingest_file, web_search
 
 
@@ -893,7 +897,9 @@ def api_upload_file_get(name: str) -> FileResponse:
 def api_media_models() -> dict[str, Any]:
     return {
         "models": video.catalog_status(),
+        "extra_models": video.extra_catalog_status(),
         "runtime_installed": video.runtime_available(),
+        "demucs_available": demucs_available(),
         "duration_presets": list(video.DURATION_PRESETS),
         "max_duration_sec": video.MAX_DURATION_SEC,
         "export_presets": list(video.EXPORT_PRESETS.values()),
@@ -1049,6 +1055,131 @@ def api_media_favorite(mid: str, req: FavoriteRequest) -> dict[str, Any]:
     if not db.set_media_favorite(mid, req.favorite):
         raise HTTPException(status_code=404, detail="Not found")
     return {"ok": True}
+
+
+class MediaProbeRequest(BaseModel):
+    url: str
+    use_safari_cookies: bool = False
+
+
+class MediaDownloadRequest(BaseModel):
+    url: str
+    format_id: str = "best"
+    use_safari_cookies: bool = False
+
+
+class RemoveMusicRequest(BaseModel):
+    media_id: str
+    prefer_neural: bool = True
+
+
+@app.post("/api/media/probe")
+async def api_media_probe(req: MediaProbeRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(probe_media_url, req.url, use_safari_cookies=req.use_safari_cookies)
+    except SSRFBlocked as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Probe failed ({type(exc).__name__}).") from exc
+
+
+@app.post("/api/media/download")
+async def api_media_download_url(req: MediaDownloadRequest) -> StreamingResponse:
+    async def events() -> AsyncIterator[str]:
+        q: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def on_prog(info: dict[str, Any]) -> None:
+            loop.call_soon_threadsafe(q.put_nowait, ("progress", info))
+
+        def worker() -> dict[str, Any]:
+            paths.ensure_dirs()
+            dl_dir = paths.MEDIA_DIR / "downloads"
+            return download_media_url(
+                req.url,
+                format_id=req.format_id,
+                output_dir=dl_dir,
+                use_safari_cookies=req.use_safari_cookies,
+                progress_cb=on_prog,
+            )
+
+        task = asyncio.create_task(asyncio.to_thread(worker))
+        while not task.done() or not q.empty():
+            try:
+                item = await asyncio.wait_for(q.get(), timeout=0.35)
+                if item is not None:
+                    ev_name, ev_data = item
+                    yield f"event: {ev_name}\ndata: {json.dumps(ev_data, ensure_ascii=False)}\n\n"
+            except asyncio.TimeoutError:
+                continue
+        try:
+            res = task.result()
+            src_file = Path(res["file_path"])
+            lib_name = src_file.name
+            dest_lib = paths.MEDIA_DIR / lib_name
+            if src_file.resolve() != dest_lib.resolve():
+                shutil.copy2(src_file, dest_lib)
+            kind = "video" if res["kind"] == "video" else "image"
+            media = db.add_media(
+                kind if res["kind"] == "video" else "video",
+                lib_name,
+                res.get("title") or req.url,
+                {
+                    "source": "downloaded",
+                    "source_url": req.url,
+                    "media_subkind": res["kind"],
+                    "format_id": res["format_id"],
+                    "duration_sec": res.get("duration_sec"),
+                    "size_bytes": res.get("size_bytes"),
+                },
+            )
+            yield f"event: done\ndata: {json.dumps({'ok': True, 'media': media, 'file_name': lib_name}, ensure_ascii=False)}\n\n"
+        except SSRFBlocked as exc:
+            yield f"event: error\ndata: {json.dumps({'code': 'ssrf_blocked', 'message': str(exc)}, ensure_ascii=False)}\n\n"
+        except Exception as exc:
+            yield f"event: error\ndata: {json.dumps({'code': 'download_failed', 'message': f'{type(exc).__name__}: {exc}'}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@app.post("/api/media/remove-music")
+async def api_media_remove_music(req: RemoveMusicRequest) -> dict[str, Any]:
+    src = db.media_item(req.media_id)
+    if not src or src["kind"] != "video":
+        raise HTTPException(status_code=404, detail="Source video not found.")
+    src_path = paths.MEDIA_DIR / src["file_name"]
+    if not src_path.is_file():
+        raise HTTPException(status_code=404, detail="Source video file missing.")
+    out_name = f"{src_path.stem}_no_music.mp4"
+    out_path = paths.MEDIA_DIR / out_name
+    try:
+        res = await asyncio.to_thread(remove_music_from_video, src_path, out_path, prefer_neural=req.prefer_neural)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Music removal failed ({type(exc).__name__}).") from exc
+    media = db.add_media(
+        "video",
+        out_name,
+        f"{src['prompt']} (No Music)",
+        {
+            **src.get("meta", {}),
+            "source": "vocal_isolated",
+            "derived_from": src["id"],
+            "tier": res["tier"],
+            "tier_label": res["tier_label"],
+            "video_stream_copied": res["video_stream_copied"],
+            "duration_sec": res.get("duration_sec") or src.get("meta", {}).get("duration_sec"),
+            "size_bytes": res["size_bytes"],
+        },
+        src.get("conversation_id"),
+    )
+    return {
+        "ok": True,
+        "media": media,
+        "tier": res["tier"],
+        "tier_label": res["tier_label"],
+        "video_stream_copied": res["video_stream_copied"],
+        "demucs_available": res["demucs_available"],
+    }
 
 
 @app.delete("/api/media/vault/{mid}")

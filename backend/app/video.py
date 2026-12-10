@@ -13,13 +13,17 @@ import asyncio
 import importlib.util
 import json
 import math
+import os
 import random
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import textwrap
 import threading
 import time
+import wave
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
@@ -41,7 +45,8 @@ CATALOG: dict[str, dict[str, Any]] = {
 EXTRA_ENGINES: dict[str, dict[str, Any]] = {
     "rhenium-instant-director": {"name": "RHENIUM Instant Director", "kind": "video", "repo": "local", "allow": "", "pipeline": "instant", "i2v": "instant", "ram_gb": 0.2, "instant": True},
     "rhenium-instant-canvas": {"name": "RHENIUM Instant Canvas", "kind": "image", "repo": "local", "allow": "", "pipeline": "instant", "i2v": None, "ram_gb": 0.1, "instant": True},
-    "sdxl-turbo-local": {"name": "SDXL-Turbo", "kind": "image", "repo": "stabilityai/sdxl-turbo", "allow": r"^(model_index\.json|scheduler/|text_encoder|tokenizer|unet/|vae/)", "pipeline": "AutoPipelineForText2Image", "i2v": None, "ram_gb": 6.5},
+    "sdxl-turbo-local": {"name": "SDXL-Turbo", "kind": "image", "repo": "stabilityai/sdxl-turbo", "allow": r"^(model_index\.json|scheduler/|text_encoder|tokenizer|unet/|vae/)", "pipeline": "AutoPipelineForText2Image", "i2v": None, "ram_gb": 6.5, "open_licenses": ("apache", "mit", "openrail", "creativeml")},
+    "htdemucs-vocal": {"name": "Demucs Neural Studio (htdemucs)", "kind": "audio", "repo": "facebook/htdemucs", "allow": r".*", "pipeline": "demucs", "i2v": None, "ram_gb": 1.5, "open_licenses": ("apache", "mit", "bsd")},
 }
 
 
@@ -108,30 +113,44 @@ def runtime_available() -> bool:
     return all(importlib.util.find_spec(m) is not None for m in ("torch", "diffusers")) or video_director.mlx_video_installed()
 
 
-def catalog_status() -> list[dict[str, Any]]:
-    out = []
-    for mid, spec in CATALOG.items():
-        if spec.get("instant"):
-            out.append({
-                "id": mid, "name": spec["name"], "family": spec["kind"], "category": spec["kind"],
-                "provider": "RHENIUM Local", "ram_gb": spec["ram_gb"], "status": "neural-ready", "weights_installed": True,
-                "runtime_installed": True, "downloading": False, "license": "Apache 2.0",
-                "description": "Instant Procedural Preview — zero-wait local generation directly from prompt.",
-                "capabilities": ["t2v", "camera", "seed_lock"] if spec["kind"] == "video" else ["t2i", "seed_lock"],
-            })
-            continue
-        installed = weights_installed(mid)
-        status = "neural-ready" if installed and runtime_available() else "runtime-missing" if installed else "not-installed"
-        out.append({
+def _status_entry(mid: str, spec: dict[str, Any]) -> dict[str, Any]:
+    if spec.get("instant"):
+        return {
             "id": mid, "name": spec["name"], "family": spec["kind"], "category": spec["kind"],
-            "provider": "Open weights", "ram_gb": spec["ram_gb"], "status": status, "weights_installed": installed,
-            "runtime_installed": runtime_available(), "downloading": mid in _DOWNLOADING,
-            "license": "Apache 2.0 (verified against the model card at download time)",
-            "description": {"neural-ready": "Ready for local generation.", "runtime-missing": "Weights installed; the local mlx-video or diffusers runtime is not installed.",
-                            "not-installed": "Weights not downloaded yet. Download in Local Models or auto-bootstrap on Send."}[status],
-            "capabilities": ["t2v", "i2v", "camera", "seed_lock", "framepack"] if spec["kind"] == "video" else ["t2i", "seed_lock"],
-        })
-    return out
+            "provider": "RHENIUM Local", "ram_gb": spec["ram_gb"], "status": "neural-ready", "weights_installed": True,
+            "runtime_installed": True, "downloading": False, "license": "Apache 2.0",
+            "repo": spec["repo"],
+            "description": "Documentary Video Renderer — real H.264/AAC MP4 scenes." if spec["kind"] == "video" else "Typographic Visual Card — crisp Arabic/English card preview.",
+            "capabilities": ["t2v", "camera", "seed_lock"] if spec["kind"] == "video" else ["t2i", "seed_lock"],
+        }
+    installed = weights_installed(mid)
+    rt_ok = True if spec["kind"] == "audio" else runtime_available()
+    status = "neural-ready" if installed and rt_ok else "runtime-missing" if installed else "not-installed"
+    return {
+        "id": mid, "name": spec["name"], "family": spec["kind"], "category": spec["kind"],
+        "provider": "HuggingFace Hub", "ram_gb": spec["ram_gb"], "status": status, "weights_installed": installed,
+        "runtime_installed": rt_ok, "downloading": mid in _DOWNLOADING,
+        "repo": spec["repo"],
+        "license": "Open Weights (verified against model card at download time)",
+        "description": {
+            "neural-ready": "Ready for local generation.",
+            "runtime-missing": "Weights installed; install local mlx-video or diffusers runtime to execute.",
+            "not-installed": f"Download official weights from HuggingFace ({spec['repo']}).",
+        }[status],
+        "capabilities": (
+            ["t2v", "i2v", "camera", "seed_lock", "framepack"] if spec["kind"] == "video"
+            else ["vocal_isolation"] if spec["kind"] == "audio"
+            else ["t2i", "seed_lock"]
+        ),
+    }
+
+
+def catalog_status() -> list[dict[str, Any]]:
+    return [_status_entry(mid, spec) for mid, spec in CATALOG.items()]
+
+
+def extra_catalog_status() -> list[dict[str, Any]]:
+    return [_status_entry(mid, spec) for mid, spec in EXTRA_ENGINES.items() if not spec.get("instant")]
 
 
 # ---------------------------------------------------------------- weights manager (SSE)
@@ -148,8 +167,8 @@ def _sse(event: str, payload: dict[str, Any]) -> str:
 
 
 async def download_weights(model_id: str, client_factory: Callable[[], httpx.AsyncClient] | None = None) -> AsyncIterator[str]:
-    spec = CATALOG.get(model_id)
-    if not spec:
+    spec = _get_spec(model_id)
+    if not spec or spec.get("instant"):
         yield _sse("error", {"code": "unknown_model"})
         return
     if model_id in _DOWNLOADING:
@@ -163,16 +182,21 @@ async def download_weights(model_id: str, client_factory: Callable[[], httpx.Asy
         client = client_factory() if client_factory else httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0), follow_redirects=True)
         async with client:
             info = (await client.get(f"{HF_BASE}/api/models/{spec['repo']}?blobs=true")).raise_for_status().json()
-            license_id = str((info.get("cardData") or {}).get("license") or "unknown")
+            raw_lic = (info.get("cardData") or {}).get("license") or "unknown"
+            if isinstance(raw_lic, list):
+                raw_lic = raw_lic[0] if raw_lic else "unknown"
+            license_id = str(raw_lic)
+            allowed_licenses = tuple(spec.get("open_licenses") or ("apache",))
             allow = re.compile(spec["allow"])
             files = [(s["rfilename"], int(s.get("size") or 0)) for s in info.get("siblings", []) if allow.search(s["rfilename"])]
             total = sum(sz for _, sz in files)
-            yield _sse("plan", {"model_id": model_id, "license": license_id, "files": len(files), "total_bytes": total})
-            if not license_id.lower().startswith("apache"):
+            yield _sse("plan", {"model_id": model_id, "repo": spec["repo"], "license": license_id, "files": len(files), "total_bytes": total})
+            if not any(license_id.lower().startswith(pfx) for pfx in allowed_licenses):
                 yield _sse("error", {"code": "license_not_apache", "license": license_id,
-                                     "message": "This repository is not published under Apache 2.0, so it was not downloaded."})
+                                     "message": f"Repository license ({license_id}) does not match expected open license policy."})
                 return
             done_bytes = 0
+            dl_started = time.monotonic()
             for rel, size in files:
                 dest = (target / rel).resolve()
                 if target.resolve() not in dest.parents:
@@ -193,10 +217,21 @@ async def download_weights(model_id: str, client_factory: Callable[[], httpx.Asy
                                 return
                             fh.write(chunk)
                             done_bytes += len(chunk)
-                            if time.monotonic() - last > 0.25:
-                                last = time.monotonic()
-                                yield _sse("progress", {"model_id": model_id, "bytes": done_bytes, "total_bytes": total,
-                                                        "percent": round(100 * done_bytes / total, 1) if total else None, "file": Path(rel).name})
+                            now = time.monotonic()
+                            if now - last > 0.25:
+                                last = now
+                                elapsed = max(0.05, now - dl_started)
+                                speed_mbps = round((done_bytes * 8.0) / (elapsed * 1_000_000.0), 2)
+                                yield _sse("progress", {
+                                    "model_id": model_id,
+                                    "bytes": done_bytes,
+                                    "total_bytes": total,
+                                    "downloaded_mb": round(done_bytes / (1024 * 1024), 2),
+                                    "total_mb": round(total / (1024 * 1024), 2) if total else None,
+                                    "speed_mbps": speed_mbps,
+                                    "percent": round(100 * done_bytes / total, 1) if total else None,
+                                    "file": Path(rel).name,
+                                })
                 part.replace(dest)
             (target / MARKER).write_text(json.dumps({"license": license_id, "repo": spec["repo"], "bytes": done_bytes, "at": time.time()}))
             yield _sse("done", {"model_id": model_id, "bytes": done_bytes, "license": license_id})
@@ -208,7 +243,8 @@ async def download_weights(model_id: str, client_factory: Callable[[], httpx.Asy
 
 
 def remove_weights(model_id: str) -> bool:
-    if model_id not in CATALOG or model_id in _DOWNLOADING:
+    spec = _get_spec(model_id)
+    if not spec or spec.get("instant") or model_id in _DOWNLOADING:
         return False
     d = weights_dir(model_id)
     if d.is_dir():
@@ -586,104 +622,321 @@ def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = 
     return {k: v for k, v in _JOBS[job_id].items() if k not in {"media"}}
 
 
-def _encode_png_bytes(rgb: Any) -> bytes:
-    """Pure numpy+zlib+struct PNG encoder (zero Pillow dependency)."""
-    import struct
-    import zlib
+def validate_playable_mp4(path: Path) -> dict[str, Any]:
+    """Verifies via ffprobe that an MP4 has duration > 0 and a valid H.264/yuv420p video stream."""
+    if not path.is_file() or path.stat().st_size == 0:
+        raise GenerationUnavailable("invalid_mp4", "Generated MP4 file is empty or missing.")
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        raise GenerationUnavailable("ffprobe_missing", "ffprobe is required to verify generated video streams.")
+    proc = subprocess.run(
+        [ffprobe, "-v", "error", "-show_entries", "stream=codec_type,codec_name,pix_fmt,width,height:format=duration", "-of", "json", str(path)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        raise GenerationUnavailable("invalid_mp4", "ffprobe rejected the generated MP4.")
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except ValueError as exc:
+        raise GenerationUnavailable("invalid_mp4", "Unreadable ffprobe metadata.") from exc
+    streams = data.get("streams") or []
+    vstream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    duration = float((data.get("format") or {}).get("duration") or 0.0)
+    if not vstream or vstream.get("codec_name") != "h264" or duration <= 0.0:
+        raise GenerationUnavailable("invalid_mp4", "Generated MP4 failed H.264 / non-zero duration verification.")
+    return {
+        "codec_name": vstream.get("codec_name"),
+        "pix_fmt": vstream.get("pix_fmt"),
+        "width": vstream.get("width"),
+        "height": vstream.get("height"),
+        "duration_sec": round(duration, 2),
+    }
 
-    h, w, _ = rgb.shape
-    raw = b"".join(b"\x00" + rgb[y].tobytes() for y in range(h))
 
-    def chunk(tag: bytes, data: bytes) -> bytes:
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-
-    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, level=6)) + chunk(b"IEND", b"")
+def _has_arabic(text: str) -> bool:
+    return bool(re.search(r"[\u0600-\u06FF]", text or ""))
 
 
-def _prompt_palette(prompt: str, seed: int) -> tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]]:
-    h = abs(hash((prompt, seed)))
-    c1 = (24 + (h % 80), 40 + ((h >> 6) % 90), 80 + ((h >> 12) % 140))
-    c2 = (140 + ((h >> 18) % 110), 90 + ((h >> 22) % 120), 60 + ((h >> 26) % 140))
-    c3 = (187, 242, 70) if "neon" in prompt.lower() else (245, 158, 11)
-    return c1, c2, c3
+def _shape_rtl_lines(text: str, width: int = 38, max_lines: int = 6) -> list[str]:
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    if not clean:
+        return ["RHENIUM Studio"]
+    wrapped = textwrap.wrap(clean, width=width)[:max_lines]
+    if not _has_arabic(clean):
+        return wrapped
+    try:
+        import arabic_reshaper
+        from bidi.algorithm import get_display
+
+        return [get_display(arabic_reshaper.reshape(line)) for line in wrapped]
+    except Exception:
+        return wrapped
+
+
+def _load_font(size: int, bold: bool = False) -> Any:
+    from PIL import ImageFont
+
+    candidates = [
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf" if bold else "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/System/Library/Fonts/GeezaPro.ttc",
+        "/System/Library/Fonts/SFArabic.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+    ]
+    for fp in candidates:
+        if Path(fp).is_file():
+            try:
+                return ImageFont.truetype(fp, size=size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def _draw_editorial_card(
+    *,
+    width: int,
+    height: int,
+    title: str,
+    subtitle: str,
+    badge: str,
+    footer: str,
+    seed: int,
+    scene_progress: float | None = None,
+) -> Any:
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (width, height), (11, 14, 20))
+    draw = ImageDraw.Draw(img)
+
+    accent = (187, 242, 70) if (seed % 2 == 0) else (245, 158, 11)
+    grid_color = (26, 32, 44)
+    step = max(40, width // 16)
+    for gx in range(0, width, step):
+        draw.line([(gx, 0), (gx, height)], fill=grid_color, width=1)
+    for gy in range(0, height, step):
+        draw.line([(0, gy), (width, gy)], fill=grid_color, width=1)
+
+    pad = max(28, width // 22)
+    draw.rounded_rectangle(
+        [pad // 2, pad // 2, width - pad // 2, height - pad // 2],
+        radius=18,
+        outline=(44, 52, 68),
+        width=2,
+    )
+    draw.rectangle([pad, pad, pad + 6, pad + 34], fill=accent)
+
+    font_badge = _load_font(max(16, width // 46), bold=True)
+    font_title = _load_font(max(24, width // 26), bold=True)
+    font_body = _load_font(max(18, width // 36), bold=False)
+    font_meta = _load_font(max(14, width // 54), bold=False)
+
+    draw.text((pad + 18, pad + 4), badge, fill=accent, font=font_badge)
+
+    y = pad + 58
+    for line in _shape_rtl_lines(title, width=max(24, width // 26), max_lines=4):
+        draw.text((pad, y), line, fill=(242, 244, 247), font=font_title)
+        y += max(34, width // 20)
+
+    if subtitle:
+        y += 10
+        for line in _shape_rtl_lines(subtitle, width=max(28, width // 20), max_lines=4):
+            draw.text((pad, y), line, fill=(182, 190, 204), font=font_body)
+            y += max(26, width // 28)
+
+    if scene_progress is not None:
+        bar_y = height - pad - 44
+        bar_w = width - pad * 2
+        draw.rounded_rectangle([pad, bar_y, pad + bar_w, bar_y + 8], radius=4, fill=(32, 38, 50))
+        fill_w = max(12, int(bar_w * max(0.0, min(1.0, scene_progress))))
+        draw.rounded_rectangle([pad, bar_y, pad + fill_w, bar_y + 8], radius=4, fill=accent)
+
+    for idx, fline in enumerate(_shape_rtl_lines(footer, width=64, max_lines=1)):
+        draw.text((pad, height - pad - 24 + idx * 18), fline, fill=(138, 148, 166), font=font_meta)
+    return img
 
 
 def _render_instant_image(job: dict[str, Any], out_path: Path, progress: Callable[[int, str], None]) -> None:
-    import numpy as np
+    if job["aspect"] == "16:9":
+        w, h = 1280, 720
+    elif job["aspect"] == "9:16":
+        w, h = 720, 1280
+    else:
+        w, h = 1024, 1024
 
-    w, h = ASPECT_DIMENSIONS[job["aspect"]]
-    progress(25, "Instant Canvas: composing gradient & light field")
-    c1, c2, c3 = _prompt_palette(job["prompt"], int(job["seed"]))
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    nx, ny = xx / max(1, w - 1), yy / max(1, h - 1)
-    cx, cy = 0.5 + 0.18 * math.sin(job["seed"] % 99), 0.45 + 0.12 * math.cos(job["seed"] % 77)
-    glow = np.exp(-(((nx - cx) ** 2 + (ny - cy) ** 2) * 9.0))
-    wave = 0.5 + 0.5 * np.sin(nx * 6.2 + ny * 3.1 + (job["seed"] % 17))
-    rgb = np.zeros((h, w, 3), dtype=np.uint8)
-    for ch in range(3):
-        base = c1[ch] * (1.0 - ny) + c2[ch] * ny * (0.75 + 0.25 * wave)
-        val = np.clip(base * (1.0 - glow * 0.6) + c3[ch] * glow * 0.85, 0, 255)
-        rgb[:, :, ch] = val.astype(np.uint8)
-    progress(85, "Instant Canvas: writing PNG")
-    out_path.write_bytes(_encode_png_bytes(rgb))
+    progress(25, "Rendering crisp Arabic/English editorial visual card")
+    weights_hint = "Neural weights ready" if weights_installed("sdxl-turbo-local") or weights_installed("flux-1-schnell-local") else "Install SDXL-Turbo / FLUX.1-schnell in Model Manager for neural diffusion"
+    img = _draw_editorial_card(
+        width=w,
+        height=h,
+        title=job["prompt"],
+        subtitle="RHENIUM Sovereign Typographic Visual Card",
+        badge="RHENIUM STUDIO · VISUAL CARD",
+        footer=f"Aspect {job['aspect']} · Seed {job['seed']} · {weights_hint}",
+        seed=int(job["seed"]),
+    )
+    progress(85, "Saving high-resolution PNG")
+    img.save(out_path, format="PNG")
 
 
-def _minimal_mp4_fallback() -> bytes:
-    """Minimal valid ISO-BMFF ftyp+moov+mdat header for environments without ffmpeg."""
-    ftyp = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41"
-    mvhd = b"\x00\x00\x00\x6cmvhd" + b"\x00" * 100
-    moov = b"\x00\x00\x00\x74moov" + mvhd
-    mdat = b"\x00\x00\x00\x10mdat" + b"\x00" * 8
-    return ftyp + moov + mdat
+def _write_silence_wav(out_wav: Path, duration_sec: float, sample_rate: int = 44100) -> None:
+    total_frames = max(1, int(round(duration_sec * sample_rate)))
+    chunk = b"\x00\x00\x00\x00" * 4096
+    with wave.open(str(out_wav), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        written = 0
+        while written < total_frames:
+            n = min(4096, total_frames - written)
+            wf.writeframesraw(chunk[: n * 4])
+            written += n
+
+
+def _create_narration_or_silence_wav(prompt: str, duration_sec: float, out_wav: Path, ffmpeg: str) -> None:
+    if sys.platform == "darwin" and os.environ.get("RHENIUM_HEADLESS") != "1":
+        say_bin = shutil.which("say")
+        if say_bin:
+            aiff_path = out_wav.with_suffix(".aiff")
+            cmd = [say_bin]
+            if _has_arabic(prompt):
+                cmd.extend(["-v", "Maged"])
+            cmd.extend(["-o", str(aiff_path), prompt[:320]])
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+                if proc.returncode == 0 and aiff_path.is_file() and aiff_path.stat().st_size > 0:
+                    conv = subprocess.run(
+                        [
+                            ffmpeg, "-y", "-i", str(aiff_path),
+                            "-af", f"apad=whole_dur={duration_sec:.2f}",
+                            "-t", f"{duration_sec:.2f}",
+                            "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(out_wav),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    aiff_path.unlink(missing_ok=True)
+                    if conv.returncode == 0 and out_wav.is_file() and out_wav.stat().st_size > 44:
+                        return
+            except Exception:
+                aiff_path.unlink(missing_ok=True)
+    _write_silence_wav(out_wav, duration_sec)
+
+
+def _zoompan_expr(camera: str, frames: int, w: int, h: int, fps: int) -> str:
+    n = max(12, frames)
+    if camera == "pan_left":
+        return f"zoompan=z='1.12':x='iw*0.10*(1-on/{n})':y='ih/2-(ih/zoom/2)':d={n}:s={w}x{h}:fps={fps}"
+    if camera == "orbit":
+        return f"zoompan=z='1.10+0.04*sin(on*0.08)':x='iw/2-(iw/zoom/2)+iw*0.04*cos(on*0.08)':y='ih/2-(ih/zoom/2)':d={n}:s={w}x{h}:fps={fps}"
+    if camera == "static":
+        return f"zoompan=z='1.02':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={n}:s={w}x{h}:fps={fps}"
+    return f"zoompan=z='min(zoom+0.0012,1.18)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={n}:s={w}x{h}:fps={fps}"
 
 
 def _render_instant_video(job: dict[str, Any], out_path: Path, progress: Callable[[int, str], None]) -> None:
-    import numpy as np
-
-    w, h = ASPECT_DIMENSIONS[job["aspect"]]
-    fps = min(24, max(12, int(job.get("fps") or 24)))
-    dur = min(15.0, max(2.0, float(job.get("duration_sec") or 4.0)))
-    total_frames = max(16, int(round(dur * fps)))
-    c1, c2, c3 = _prompt_palette(job["prompt"], int(job["seed"]))
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        progress(70, "Instant Director: writing portable MP4 container")
-        out_path.write_bytes(_minimal_mp4_fallback())
-        return
+        raise GenerationUnavailable("ffmpeg_missing", "ffmpeg is required to render H.264 MP4 video.")
 
-    progress(15, "Instant Director: synthesizing frames")
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    nx, ny = xx / max(1, w - 1), yy / max(1, h - 1)
-    cam = job.get("camera", "static")
-    cmd = [ffmpeg, "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps), "-i", "pipe:0",
-           "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    assert proc.stdin is not None
-    try:
-        for i in range(total_frames):
-            t_norm = i / max(1, total_frames - 1)
-            pan = 0.25 * t_norm if cam == "pan_left" else (0.18 * math.sin(t_norm * math.pi * 2) if cam == "orbit" else 0.0)
-            zoom = 1.0 + (0.35 * t_norm if cam == "zoom_in" else 0.0)
-            cx = (0.5 + pan) % 1.0
-            cy = 0.45 + 0.1 * math.cos(t_norm * math.pi * 2)
-            glow = np.exp(-(((nx - cx) ** 2 + (ny - cy) ** 2) * (7.5 * zoom)))
-            horizon = np.exp(-(((ny - (0.62 + 0.04 * math.sin(t_norm * 4.0))) ** 2) * 60.0))
-            frame = np.zeros((h, w, 3), dtype=np.uint8)
-            for ch in range(3):
-                base = c1[ch] * (1.0 - ny) + c2[ch] * ny
-                val = np.clip(base * (1.0 - glow * 0.55) + c3[ch] * (glow * 0.75 + horizon * 0.35), 0, 255)
-                frame[:, :, ch] = val.astype(np.uint8)
-            proc.stdin.write(frame.tobytes())
-            if i % max(1, total_frames // 5) == 0:
-                progress(15 + int(70 * t_norm), f"Instant Director: encoding {i + 1}/{total_frames} frames")
-        proc.stdin.close()
-        proc.wait(timeout=60)
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-    if proc.returncode != 0 or not out_path.is_file():
-        out_path.write_bytes(_minimal_mp4_fallback())
+    if job["aspect"] == "16:9":
+        w, h = 1280, 720
+    elif job["aspect"] == "9:16":
+        w, h = 720, 1280
+    else:
+        w, h = 768, 768
+    fps = min(30, max(12, int(job.get("fps") or 24)))
+    dur = max(2.0, min(float(job.get("duration_sec") or 4.0), MAX_DURATION_SEC))
+
+    beats = list(job.get("scene_beats") or [])
+    if not beats:
+        beats = video_director.plan_autonomous_scene_beats(
+            job["prompt"], dur, base_camera=job.get("camera", "static"), seed=int(job["seed"])
+        )["scene_beats"]
+
+    progress(12, f"Documentary Renderer: preparing {len(beats)} timed scenes ({_fmt_duration_label(dur)})")
+    with tempfile.TemporaryDirectory(prefix="rhen_doc_") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        seg_mp4s: list[Path] = []
+        total_beats = len(beats)
+        for idx, beat in enumerate(beats):
+            b_start = float(beat.get("start_sec", 0.0))
+            b_end = float(beat.get("end_sec", dur))
+            b_dur = max(0.8, b_end - b_start)
+            b_frames = max(12, int(round(b_dur * fps)))
+            cam = str(beat.get("camera") or job.get("camera") or "zoom_in")
+            card_png = tmp_root / f"beat_{idx:03d}.png"
+            seg_mp4 = tmp_root / f"beat_{idx:03d}.mp4"
+
+            card = _draw_editorial_card(
+                width=w,
+                height=h,
+                title=job["prompt"],
+                subtitle=str(beat.get("prompt") or f"Scene {idx + 1}"),
+                badge=f"SCENE {idx + 1}/{total_beats} · {b_start:04.1f}s – {b_end:04.1f}s",
+                footer=f"RHENIUM Documentary Engine · Camera: {cam} · Total: {_fmt_duration_label(dur)}",
+                seed=int(job["seed"]) + idx,
+                scene_progress=(idx + 1) / max(1, total_beats),
+            )
+            card.save(card_png, format="PNG")
+
+            zp = _zoompan_expr(cam, b_frames, w, h, fps)
+            proc = subprocess.run(
+                [
+                    ffmpeg, "-y", "-loop", "1", "-i", str(card_png),
+                    "-vf", zp, "-t", f"{b_dur:.3f}", "-r", str(fps),
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-profile:v", "baseline", "-level", "3.0", str(seg_mp4),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if proc.returncode != 0 or not seg_mp4.is_file():
+                raise GenerationUnavailable("render_failed", f"FFmpeg failed encoding scene {idx + 1}.")
+            seg_mp4s.append(seg_mp4)
+            progress(15 + int(60 * (idx + 1) / max(1, total_beats)), f"Rendered scene {idx + 1}/{total_beats}")
+
+        stitched = tmp_root / "stitched_video.mp4"
+        if len(seg_mp4s) == 1:
+            shutil.copy2(seg_mp4s[0], stitched)
+        else:
+            list_file = tmp_root / "concat.txt"
+            list_file.write_text("\n".join(f"file '{p.resolve()}'" for p in seg_mp4s), encoding="utf-8")
+            c_proc = subprocess.run(
+                [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c:v", "copy", str(stitched)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if c_proc.returncode != 0 or not stitched.is_file():
+                raise GenerationUnavailable("stitch_failed", "Could not concatenate documentary scenes.")
+
+        progress(82, "Synthesizing audio track & Safari-safe H.264/AAC mux")
+        wav_path = tmp_root / "narration.wav"
+        _create_narration_or_silence_wav(job["prompt"], dur, wav_path, ffmpeg)
+
+        mux = subprocess.run(
+            [
+                ffmpeg, "-y", "-i", str(stitched), "-i", str(wav_path),
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p",
+                "-profile:v", "baseline", "-level", "3.0",
+                "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+                "-t", f"{dur:.3f}", str(out_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if mux.returncode != 0 or not out_path.is_file():
+            raise GenerationUnavailable("mux_failed", "Failed to mux H.264/AAC documentary MP4.")
+
+    validate_playable_mp4(out_path)
+    progress(95, "Verified playable H.264 MP4")
 
 
 def _run_pipeline(job: dict[str, Any], out_path: Path, progress: Callable[[int, str], None]) -> None:  # pragma: no cover - needs torch/diffusers + weights
@@ -890,15 +1143,18 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
     except Exception:
         pqc_cred = None
     is_instant = bool(spec.get("instant"))
+    actual_probe = probe(out_path) if spec["kind"] == "video" else {}
+    actual_w = int(actual_probe.get("width") or w)
+    actual_h = int(actual_probe.get("height") or h)
     meta = {
         "model_id": job["model_id"], "requested_engine_id": job.get("requested_engine_id", job["model_id"]),
         "is_neural": None if is_instant else True,
-        "render_mode": ("instant_director" if spec["kind"] == "video" else "instant_canvas") if is_instant else "neural",
-        "tier_label": "Instant Procedural Preview" if is_instant else "Local Open Weights",
+        "render_mode": ("documentary_director" if spec["kind"] == "video" else "typographic_card") if is_instant else "neural",
+        "tier_label": ("Documentary Video Renderer" if spec["kind"] == "video" else "Typographic Card Preview") if is_instant else "Local Open Weights",
         "source": "generated", "aspect": job["aspect"],
         "camera": job["camera"], "seed": job["seed"], "seed_locked": job["seed_lock"],
-        "duration_sec": job["duration_sec"], "fps": job["fps"], "motion": job["motion"],
-        "width": w, "height": h, "take_number": job["take_number"], "start_frame": job["start_frame"],
+        "duration_sec": actual_probe.get("duration_sec") or job["duration_sec"], "fps": job["fps"], "motion": job["motion"],
+        "width": actual_w, "height": actual_h, "take_number": job["take_number"], "start_frame": job["start_frame"],
         "segment_count": job.get("segment_count", 1), "plan_label": job.get("plan_label"),
         "scene_beats": job.get("scene_beats") or [],
         "framepack": job.get("framepack"),

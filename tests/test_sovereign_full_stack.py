@@ -233,7 +233,7 @@ def test_direct_text_to_video_and_image_without_import(client, data_dir: Path) -
     img_item = next(i for i in vault_items if i["kind"] == "image")
     assert vid_item["file_name"].endswith(".mp4")
     assert img_item["file_name"].endswith(".png")
-    assert vid_item["meta"]["tier_label"] == "Instant Procedural Preview"
+    assert vid_item["meta"]["tier_label"] == "Documentary Video Renderer"
     assert (data_dir / "media_library" / vid_item["file_name"]).stat().st_size > 0
     assert (data_dir / "media_library" / img_item["file_name"]).stat().st_size > 0
 
