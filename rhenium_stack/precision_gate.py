@@ -30,13 +30,31 @@ def has_cjk(text: str) -> bool:
     return bool(CJK_RE.search(text or ""))
 
 
+def clean_orphaned_punctuation(text: str) -> str:
+    """Collapses orphaned punctuation artifacts (e.g., `، ،`, `. .`, empty quotes/parens) while preserving Arabic spacing."""
+    if not text:
+        return text
+    out = text
+    out = re.sub(r"[«\"“”]\s*[»\"“”]", "", out)
+    out = re.sub(r"\(\s*\)", "", out)
+    out = re.sub(r"\[\s*\]", "", out)
+    out = re.sub(r"([،؛,:])\s*(?:[،؛,:])+", r"\1", out)
+    out = re.sub(r"\.(?:\s+\.)+", ".", out)
+    out = re.sub(r"(?<!\.)\.{2}(?!\.)", ".", out)
+    out = re.sub(r"^[ \t]*[،؛:][ \t]+", "", out, flags=re.MULTILINE)
+    out = re.sub(r"[ \t]+([،؛,.؟!:])", r"\1", out)
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    return out
+
+
 def strip_unrequested_cjk(text: str, user_prompt: str = "") -> str:
     """Strips unrequested CJK characters while strictly preserving all whitespace on streamed chunks."""
     if not text or has_cjk(user_prompt) or not has_cjk(text):
         return text
     cleaned = _LEADING_CJK_RE.sub("", text)
     cleaned = CJK_RE.sub("", cleaned)
-    return re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return clean_orphaned_punctuation(cleaned)
 
 
 def clean_arabic_latin_bleed(text: str) -> str:
@@ -49,18 +67,42 @@ def clean_arabic_latin_bleed(text: str) -> str:
     return _MID_ARABIC_LATIN_RE.sub("", out)
 
 
+def _is_predominantly_arabic(text: str) -> bool:
+    letters = [c for c in (text or "") if c.isalpha()]
+    return bool(letters) and sum("\u0600" <= c <= "\u06FF" for c in letters) / len(letters) >= 0.30
+
+
+def _clean_arabic_fallback(prompt: str) -> str:
+    no_urls = re.sub(r"https?://\S+", " ", prompt or "")
+    stripped = strip_unrequested_cjk(no_urls, "")
+    stripped = re.sub(
+        r"^(?:(?:من فضلك|لو سمحت|ممكن|أبغى|ابغى|أريد|اريد|هات|احفظ|حمل|حمّل|نزل|نزّل|تنزيل)(?:\s+(?:لي|هذا|هذه))?(?:\s+(?:الفيديو|المقطع))?\s+)+",
+        "",
+        stripped.strip(),
+    )
+    words = re.findall(r"[\w\u0600-\u06FF'-]+", stripped)
+    ar_words = [w for w in words if re.search(r"[\u0600-\u06FF]", w)]
+    chosen = ar_words[:5] if ar_words else words[:5]
+    return " ".join(chosen)[:120] if chosen else "محادثة جديدة"
+
+
 def sanitize_title(title: str, fallback_user_prompt: str = "") -> str:
-    """Enforces pure Arabic/English titles by stripping unrequested CJK and falling back cleanly."""
-    clean = strip_unrequested_cjk(title or "", fallback_user_prompt).strip(" \"'`“”«».:؛;*#-")
+    """Enforces pure Arabic/English titles by stripping unrequested CJK, orphaned punctuation, and Latin gibberish."""
+    clean = strip_unrequested_cjk(title or "", fallback_user_prompt)
+    clean = clean_orphaned_punctuation(clean).strip(" \"'`“”«».:؛;*#-")
     clean = re.sub(r"\s+", " ", clean).strip()
+    fb_is_ar = _is_predominantly_arabic(fallback_user_prompt)
+    if fb_is_ar and not re.search(r"[\u0600-\u06FF]", clean):
+        return _clean_arabic_fallback(fallback_user_prompt)
     if len(clean) >= 2:
         return clean[:120]
-    fb = strip_unrequested_cjk(fallback_user_prompt or "", "").strip()
+    if fb_is_ar:
+        return _clean_arabic_fallback(fallback_user_prompt)
+    fb = re.sub(r"https?://\S+", " ", strip_unrequested_cjk(fallback_user_prompt or "", "")).strip()
     words = re.findall(r"[\w\u0600-\u06FF'-]+", fb)[:5]
     if words:
         return " ".join(words)[:120]
-    is_ar = bool(re.search(r"[\u0600-\u06FF]", fallback_user_prompt or ""))
-    return "محادثة جديدة" if is_ar else "New Chat"
+    return "New Chat"
 
 
 def verify_output_grounding(output_text: str, foundation_rules: list[dict[str, Any]]) -> dict[str, Any]:

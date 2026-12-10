@@ -11,6 +11,7 @@ import json
 import sqlite3
 import threading
 import time
+import urllib.parse
 import uuid
 from contextlib import contextmanager
 from typing import Any, Iterator
@@ -356,7 +357,7 @@ def _media_public(r: dict[str, Any]) -> dict[str, Any]:
     meta = json.loads(dec("media", "meta_json", r["id"], r["meta_json"]) or "{}")
     return {
         "id": r["id"], "kind": r["kind"], "file_name": r["file_name"],
-        "url": f"/api/media/file/{r['file_name']}",
+        "url": f"/api/media/file/{urllib.parse.quote(r['file_name'], safe='._-')}",
         "prompt": dec("media", "prompt", r["id"], r["prompt"]), "meta": meta,
         "favorite": bool(r.get("favorite", 0)), "conversation_id": r.get("conversation_id"),
         "created_at": r["created_at"],

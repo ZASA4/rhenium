@@ -12,6 +12,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from rhenium_stack.ffmpeg_env import get_ffmpeg_bin, get_ffprobe_bin
+
 _LOG = logging.getLogger(__name__)
 
 
@@ -21,7 +23,7 @@ def demucs_available() -> bool:
 
 
 def _probe_video(path: Path) -> dict[str, Any]:
-    ffprobe = shutil.which("ffprobe")
+    ffprobe = get_ffprobe_bin()
     if not ffprobe or not path.is_file():
         return {}
     proc = subprocess.run(
@@ -50,7 +52,7 @@ def _probe_video(path: Path) -> dict[str, Any]:
 
 
 def _run_demucs_isolation(input_video: Path, output_video: Path, progress_cb: Callable[[int, str], None] | None = None) -> dict[str, Any]:
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = get_ffmpeg_bin()
     if not ffmpeg:
         raise RuntimeError("ffmpeg is required for vocal isolation.")
     with tempfile.TemporaryDirectory(prefix="rhen_demucs_") as tmp:
@@ -112,7 +114,7 @@ def _run_demucs_isolation(input_video: Path, output_video: Path, progress_cb: Ca
 
 
 def _run_ffmpeg_spectral_isolation(input_video: Path, output_video: Path, progress_cb: Callable[[int, str], None] | None = None) -> dict[str, Any]:
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = get_ffmpeg_bin()
     if not ffmpeg:
         raise RuntimeError("ffmpeg is required for vocal isolation.")
     if progress_cb:

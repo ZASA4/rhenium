@@ -1,12 +1,15 @@
 """Universal Low-RAM Video/Media Downloader powered by yt-dlp + ffmpeg."""
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from rhenium_stack.ffmpeg_env import get_ffmpeg_bin
 from rhenium_stack.web_and_file_ingestor import SSRFBlocked, validate_public_url  # noqa: F401
 
 
@@ -110,9 +113,67 @@ def _ytdlp_opts(use_safari_cookies: bool = False) -> dict[str, Any]:
         "buffersize": 1024 * 64,
         "http_chunk_size": 1024 * 1024,
     }
+    ffmpeg = get_ffmpeg_bin()
+    if ffmpeg:
+        opts["ffmpeg_location"] = str(Path(ffmpeg).parent)
     if use_safari_cookies:
         opts["cookiesfrombrowser"] = ("safari",)
     return opts
+
+
+def sanitize_media_filename(
+    title: str,
+    ext: str = ".mp4",
+    dest_dir: Path | None = None,
+    max_len: int = 96,
+) -> str:
+    """Preserves real Arabic/English title cleanly while stripping only filesystem-unsafe chars."""
+    clean_ext = ext if ext.startswith(".") else f".{ext}"
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", (title or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ._-")
+    if not cleaned:
+        cleaned = "Rhenium Media"
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].rstrip(" ._-")
+    candidate = f"{cleaned}{clean_ext}"
+    if dest_dir is None:
+        return candidate
+    idx = 2
+    while (dest_dir / candidate).exists() and idx < 200:
+        suffix = f" ({idx})"
+        base = cleaned[: max(8, max_len - len(suffix))].rstrip(" ._-")
+        candidate = f"{base}{suffix}{clean_ext}"
+        idx += 1
+    return candidate
+
+
+def parse_quality_selection(
+    text: str,
+    qualities: list[dict[str, Any]] | None = None,
+) -> str | None:
+    """Parses natural Arabic/English quality reply (e.g. '1080p', 'أعلى دقة', 'صوت فقط') into format_id."""
+    low = (text or "").strip().lower()
+    if not low:
+        return None
+    if any(k in low for k in ("mp3", "صوت mp3")):
+        return "audio_mp3"
+    if any(k in low for k in ("m4a", "صوت فقط", "فقط صوت", "audio only", "audio")):
+        return "audio_m4a"
+    if any(k in low for k in ("4k", "2160")):
+        return "h:2160"
+    m_height = re.search(r"\b(144|240|360|480|720|1080|1440|2160)\s*p?\b", low)
+    if m_height:
+        return f"h:{int(m_height.group(1))}"
+    if any(k in low for k in ("أعلى دقة", "اعلى دقة", "أعلى جودة", "اعلى جودة", "أفضل جودة", "افضل جودة", "best", "highest", "full hd")):
+        return "best"
+    if any(k in low for k in ("أقل دقة", "اقل دقة", "أقل جودة", "اقل جودة", "smallest", "lowest")):
+        if qualities:
+            vids = [q for q in qualities if q.get("kind") == "video" and int(q.get("height") or 0) > 0]
+            if vids:
+                vids.sort(key=lambda q: int(q.get("height") or 0))
+                return str(vids[0]["format_id"])
+        return "h:360"
+    return None
 
 
 def probe_media_url(url: str, *, use_safari_cookies: bool = False) -> dict[str, Any]:
@@ -152,7 +213,7 @@ def _selector_for_format(format_id: str) -> tuple[str, bool, str | None]:
 
 
 def _remux_safari_mp4(src: Path, dst: Path) -> Path:
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = get_ffmpeg_bin()
     if not ffmpeg:
         if src != dst:
             shutil.copy2(src, dst)
@@ -210,35 +271,40 @@ def download_media_url(
         elif status == "finished":
             progress_cb({"status": "remuxing", "percent": 98.0})
 
-    opts: dict[str, Any] = {
-        **_ytdlp_opts(use_safari_cookies),
-        "format": selector,
-        "outtmpl": str(dest_dir / "%(title).80B-%(id)s.%(ext)s"),
-        "restrictfilenames": True,
-        "progress_hooks": [_hook],
-    }
-    if audio_only and audio_codec:
-        opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": audio_codec, "preferredquality": "192"}]
-    else:
-        opts["merge_output_format"] = "mp4"
+    with tempfile.TemporaryDirectory(prefix="rhen_dl_", dir=str(dest_dir)) as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        opts: dict[str, Any] = {
+            **_ytdlp_opts(use_safari_cookies),
+            "format": selector,
+            "outtmpl": str(tmp_root / "media.%(ext)s"),
+            "progress_hooks": [_hook],
+        }
+        if audio_only and audio_codec:
+            opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": audio_codec, "preferredquality": "192"}]
+        else:
+            opts["merge_output_format"] = "mp4"
 
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(safe_url, download=True)
-        raw_path = Path(ydl.prepare_filename(info))
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(safe_url, download=True)
+            raw_path = Path(ydl.prepare_filename(info))
 
-    final_path = raw_path
-    if audio_only and audio_codec:
-        alt = raw_path.with_suffix(f".{audio_codec}")
-        if alt.is_file():
-            final_path = alt
-    else:
-        mp4_cand = raw_path.with_suffix(".mp4")
-        if mp4_cand.is_file():
-            raw_path = mp4_cand
-        remuxed = raw_path.with_name(f"{raw_path.stem}_playable.mp4")
-        final_path = _remux_safari_mp4(raw_path, remuxed)
-        if final_path != raw_path:
-            raw_path.unlink(missing_ok=True)
+        real_title = str((info.get("title") if isinstance(info, dict) else None) or "Rhenium Media").strip()
+        if audio_only and audio_codec:
+            alt = raw_path.with_suffix(f".{audio_codec}")
+            src_media = alt if alt.is_file() else raw_path
+            target_ext = f".{audio_codec}"
+            final_name = sanitize_media_filename(real_title, ext=target_ext, dest_dir=dest_dir)
+            final_path = dest_dir / final_name
+            shutil.move(str(src_media), str(final_path))
+        else:
+            mp4_cand = raw_path.with_suffix(".mp4")
+            if mp4_cand.is_file():
+                raw_path = mp4_cand
+            remuxed_tmp = tmp_root / "playable.mp4"
+            playable = _remux_safari_mp4(raw_path, remuxed_tmp)
+            final_name = sanitize_media_filename(real_title, ext=".mp4", dest_dir=dest_dir)
+            final_path = dest_dir / final_name
+            shutil.move(str(playable), str(final_path))
 
     if not final_path.is_file() or final_path.stat().st_size == 0:
         raise FileNotFoundError("Downloaded media file was not created on disk.")
@@ -246,7 +312,7 @@ def download_media_url(
     return {
         "ok": True,
         "url": safe_url,
-        "title": str(info.get("title") or final_path.stem),
+        "title": real_title,
         "duration_sec": float(info["duration"]) if isinstance(info, dict) and info.get("duration") else None,
         "file_path": str(final_path),
         "file_name": final_path.name,

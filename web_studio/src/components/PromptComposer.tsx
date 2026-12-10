@@ -48,15 +48,15 @@ const DURATION_PRESETS: { sec: number; label: string }[] = [
 ];
 
 const VIDEO_MODELS: { id: VideoModelId; label: string; ram: string }[] = [
-  { id: "rhenium-instant-director", label: "RHENIUM Instant Director", ram: "0.2 GB" },
+  { id: "rhenium-cinema-stack", label: "RHENIUM Cinema Stack", ram: "6.5 GB" },
   { id: "ltx-video-2b", label: "LTX-Video 2B", ram: "8 GB" },
   { id: "wan2.1-t2v-1.3b", label: "Wan2.1-T2V-1.3B", ram: "8 GB" },
 ];
 
 const IMAGE_MODELS: { id: ImageModelId; label: string; ram: string }[] = [
-  { id: "rhenium-instant-canvas", label: "RHENIUM Instant Canvas", ram: "0.1 GB" },
+  { id: "sdxl-turbo-local", label: "SDXL-Turbo (Photoreal)", ram: "6.5 GB" },
   { id: "flux-1-schnell-local", label: "FLUX.1-schnell", ram: "12 GB" },
-  { id: "sdxl-turbo-local", label: "SDXL-Turbo", ram: "6.5 GB" },
+  { id: "instruct-pix2pix-local", label: "InstructPix2Pix (Photo Edit)", ram: "5.5 GB" },
 ];
 
 function fmtClock(sec: number): string {
@@ -157,7 +157,7 @@ export function PromptComposer({ centered = false }: Props) {
     const map = new Map((modelsInfo?.models ?? []).map((m) => [m.id, m]));
     return VIDEO_MODELS.map((vm) => ({
       ...vm,
-      installed: vm.id === "rhenium-instant-director" || Boolean(map.get(vm.id)?.weights_installed),
+      installed: Boolean(map.get(vm.id)?.weights_installed),
     }));
   }, [modelsInfo]);
 
@@ -165,7 +165,7 @@ export function PromptComposer({ centered = false }: Props) {
     const map = new Map((modelsInfo?.models ?? []).map((m) => [m.id, m]));
     return IMAGE_MODELS.map((im) => ({
       ...im,
-      installed: im.id === "rhenium-instant-canvas" || Boolean(map.get(im.id)?.weights_installed),
+      installed: Boolean(map.get(im.id)?.weights_installed),
     }));
   }, [modelsInfo]);
 
@@ -419,6 +419,12 @@ export function PromptComposer({ centered = false }: Props) {
                 >
                   <X size={11} />
                 </button>
+              </span>
+            )}
+            {composerMode === "image" && attachments.some((a) => a.contentType?.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(a.name)) && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#15171E] text-[#BBF246] border border-[#BBF246]/40 px-2.5 py-0.5 text-[11.5px] font-medium">
+                <Sparkle size={11} />
+                <span>{lang === "ar" ? "تعديل الصورة (Img2Img / InstructPix2Pix)" : "Photo Edit (Img2Img / InstructPix2Pix)"}</span>
               </span>
             )}
             {attachments.map((att, idx) => (

@@ -49,7 +49,9 @@ def test_no_procedural_generator_code():
         assert banned not in src
 
 
-def test_generation_is_honest_when_weights_missing(client):
+def test_generation_is_honest_when_weights_missing(client, monkeypatch, tmp_path):
+    from backend.app import video
+    monkeypatch.setattr(video, "weights_root", lambda: tmp_path / "empty_weights")
     r = client.post("/api/video/generate", json={"prompt": "a quiet street at dawn"})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "weights_missing"
     assert "Download" in r.json()["detail"]["message"]
@@ -59,7 +61,9 @@ def test_generation_is_honest_when_weights_missing(client):
     assert client.get("/api/media/vault").json()["items"] == [] or True
 
 
-def test_model_catalog_reports_real_state(client):
+def test_model_catalog_reports_real_state(client, monkeypatch, tmp_path):
+    from backend.app import video
+    monkeypatch.setattr(video, "weights_root", lambda: tmp_path / "empty_weights")
     models = {m["id"]: m for m in client.get("/api/media/models").json()["models"]}
     assert set(models) == {"ltx-video-2b", "wan2.1-t2v-1.3b", "flux-1-schnell-local"}
     for m in models.values():

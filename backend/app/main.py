@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import shutil
 from contextlib import asynccontextmanager
@@ -171,10 +172,12 @@ class VideoExportRequest(BaseModel):
 
 class ImageGenerateRequest(BaseModel):
     prompt: str
-    model_id: str = "flux-1-schnell-local"
+    model_id: str = "sdxl-turbo-local"
     aspect: str = "1:1"
     seed: int | None = None
     seed_lock: bool = False
+    reference_image: str | None = None
+    auto_bootstrap: bool = False
     conversation_id: str | None = None
 
 
@@ -362,13 +365,51 @@ def _media_present(mid: str) -> tuple[bool, bool]:
     return True, (paths.MEDIA_DIR / item["file_name"]).exists()
 
 
-def _erase_media(mid: str) -> bool:
+def _erase_media_zero_trace(mid: str) -> dict[str, Any] | None:
+    """True Zero-Trace Delete: resolves realpath inside MEDIA_DIR, unlinks file + sidecars, clears DB & vault traces."""
     item = db.media_item(mid)
     if not item:
-        return False
-    (paths.MEDIA_DIR / item["file_name"]).unlink(missing_ok=True)
+        return None
+    media_root = os.path.realpath(paths.MEDIA_DIR)
+    raw_name = Path(str(item["file_name"])).name
+    target_real = os.path.realpath(os.path.join(media_root, raw_name))
+    if os.path.commonpath([media_root, target_real]) != media_root or target_real == media_root:
+        raise PermissionError("Refusing path outside media_library.")
+
+    target_path = Path(target_real)
+    stem = target_path.stem
+    sidecars = [
+        target_path,
+        Path(media_root) / "downloads" / raw_name,
+        target_path.with_suffix(".jpg"),
+        target_path.with_suffix(".webp"),
+        target_path.with_suffix(".png"),
+        target_path.with_suffix(".json"),
+        target_path.with_suffix(".part"),
+        target_path.with_name(f"{target_path.name}.pqc.json"),
+        target_path.with_name(f"{stem}.meta.json"),
+        target_path.with_name(f"{stem}.thumb.jpg"),
+    ]
+    for sc in sidecars:
+        sc_real = os.path.realpath(sc)
+        if os.path.commonpath([media_root, sc_real]) == media_root and Path(sc_real).is_file():
+            Path(sc_real).unlink(missing_ok=True)
+
     db.delete_media(mid)
-    return True
+    try:
+        vault = MemoryVault(vault_dir=paths.DATA_DIR)
+        vault.conn.execute("DELETE FROM learned_memories WHERE mem_key = ? OR content LIKE ?", (mid, f"%{raw_name}%"))
+        vault.conn.commit()
+    except Exception:
+        pass
+
+    if target_path.exists():
+        raise OSError("Failed to verify disk removal.")
+    return {"ok": True, "id": mid, "file_name": raw_name, "verified_deleted": True}
+
+
+def _erase_media(mid: str) -> bool:
+    return _erase_media_zero_trace(mid) is not None
 
 
 @app.post("/api/privacy/erase")
@@ -866,14 +907,18 @@ def api_project_insights(pid: str, policy_check: bool = True) -> dict[str, Any]:
 
 # ---- Media engine / Library ----------------------------------------------
 
-_SAFE_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
+_SAFE_NAME = re.compile(r"^[^/\\\x00]{1,180}$")
 
 
 def _serve(directory: Path, name: str) -> FileResponse:
-    if not _SAFE_NAME.match(name) or name.startswith("."):
+    if not _SAFE_NAME.match(name) or name.startswith(".") or ".." in name:
         raise HTTPException(status_code=403, detail="Forbidden")
-    f = (directory / name).resolve()
-    if directory.resolve() not in f.parents or not f.is_file():
+    real_dir = os.path.realpath(directory)
+    real_file = os.path.realpath(os.path.join(real_dir, name))
+    if os.path.commonpath([real_dir, real_file]) != real_dir or real_file == real_dir:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    f = Path(real_file)
+    if not f.is_file():
         raise HTTPException(status_code=404, detail="Not found")
     return FileResponse(f)
 
@@ -1024,8 +1069,16 @@ def api_video_export(req: VideoExportRequest) -> dict[str, Any]:
 @app.post("/api/image/generate")
 def api_image_generate(req: ImageGenerateRequest) -> dict[str, Any]:
     try:
-        return video.create_video_job(req.prompt, model_id=req.model_id, aspect=req.aspect, seed=req.seed, seed_lock=req.seed_lock,
-                                      conversation_id=req.conversation_id)
+        return video.create_video_job(
+            req.prompt,
+            model_id=req.model_id,
+            aspect=req.aspect,
+            seed=req.seed,
+            seed_lock=req.seed_lock,
+            start_frame=req.reference_image,
+            conversation_id=req.conversation_id,
+            auto_bootstrap=req.auto_bootstrap,
+        )
     except video.GenerationUnavailable as exc:
         raise _unavailable(exc) from exc
 
@@ -1119,9 +1172,8 @@ async def api_media_download_url(req: MediaDownloadRequest) -> StreamingResponse
             dest_lib = paths.MEDIA_DIR / lib_name
             if src_file.resolve() != dest_lib.resolve():
                 shutil.copy2(src_file, dest_lib)
-            kind = "video" if res["kind"] == "video" else "image"
             media = db.add_media(
-                kind if res["kind"] == "video" else "video",
+                "video",
                 lib_name,
                 res.get("title") or req.url,
                 {
@@ -1184,8 +1236,19 @@ async def api_media_remove_music(req: RemoveMusicRequest) -> dict[str, Any]:
 
 @app.delete("/api/media/vault/{mid}")
 def api_delete_media(mid: str) -> dict[str, Any]:
-    _erase_media(mid)
-    return {"ok": True, "id": mid}
+    res = _erase_media_zero_trace(mid)
+    return res or {"ok": True, "id": mid, "verified_deleted": True}
+
+
+@app.delete("/api/library/{item_id}")
+def api_delete_library_item(item_id: str) -> dict[str, Any]:
+    try:
+        res = _erase_media_zero_trace(item_id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if not res:
+        raise HTTPException(status_code=404, detail="Library item not found.")
+    return res
 
 
 @app.post("/api/uploads")

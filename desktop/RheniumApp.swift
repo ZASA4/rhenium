@@ -75,6 +75,8 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         proc.currentDirectoryURL = URL(fileURLWithPath: root)
 
         var env = ProcessInfo.processInfo.environment
+        let existingPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + existingPath
         env["RHENIUM_TOKEN"] = sessionToken
         env["RHENIUM_PORT"] = "\(port)"
         env["PYTHONUNBUFFERED"] = "1"

@@ -270,8 +270,8 @@ export const useStore = create<RheniumStore>((set, get) => ({
   isStreaming: false,
   streamAbort: null,
 
-  videoModelId: "rhenium-instant-director",
-  imageModelId: "rhenium-instant-canvas",
+  videoModelId: "rhenium-cinema-stack",
+  imageModelId: "sdxl-turbo-local",
   lastMediaPrompt: "",
   videoAspect: "16:9",
   videoCamera: "static",
@@ -493,7 +493,7 @@ export const useStore = create<RheniumStore>((set, get) => ({
 
   generateInstantVideo: async (promptOverride) => {
     const p = (promptOverride || get().lastMediaPrompt || get().composerDraft || "Cinematic scene").trim();
-    set({ videoModelId: "rhenium-instant-director", videoJobStatus: null });
+    set({ videoModelId: "rhenium-cinema-stack", videoJobStatus: null });
     const prevMode = get().composerMode;
     set({ composerMode: "video" });
     await get().sendMessage(p);
@@ -508,7 +508,7 @@ export const useStore = create<RheniumStore>((set, get) => ({
         method: "POST",
         body: JSON.stringify({
           prompt: p,
-          model_id: state.videoModelId === "rhenium-instant-director" ? "ltx-video-2b" : state.videoModelId,
+          model_id: state.videoModelId === "rhenium-cinema-stack" ? "ltx-video-2b" : state.videoModelId,
           aspect: state.videoAspect,
           camera: state.videoCamera,
           seed: state.videoSeedLock ? state.videoSeed : null,
@@ -561,6 +561,10 @@ export const useStore = create<RheniumStore>((set, get) => ({
     if (state.composerMode === "video" || state.composerMode === "image") {
       set({ composerDraft: "", quotedText: "", lastMediaPrompt: fullPrompt });
       const endpoint = state.composerMode === "video" ? "/api/video/generate" : "/api/image/generate";
+      const imageAttachment = attachments.find(
+        (a) => a.contentType?.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(a.name)
+      );
+      const refFileName = imageAttachment?.file_name || (imageAttachment?.url ? imageAttachment.url.split("/").pop() : undefined);
       const activeBeats =
         state.videoDuration >= 15 && state.videoSceneBeats.length > 0
           ? state.videoSceneBeats.map((b) => ({
@@ -577,18 +581,22 @@ export const useStore = create<RheniumStore>((set, get) => ({
               model_id: state.videoModelId,
               aspect: state.videoAspect,
               camera: state.videoCamera,
+              start_frame: refFileName ?? null,
               seed: state.videoSeedLock ? state.videoSeed : null,
               seed_lock: state.videoSeedLock,
               duration_sec: state.videoDuration,
               scene_beats: activeBeats,
               conversation_id: state.activeConversationId,
+              auto_bootstrap: true,
             }
           : {
               prompt: fullPrompt,
-              model_id: state.imageModelId,
+              model_id: refFileName && state.imageModelId === "instruct-pix2pix-local" ? "instruct-pix2pix-local" : state.imageModelId,
               aspect: state.videoAspect,
               seed: state.videoSeedLock ? state.videoSeed : null,
               seed_lock: state.videoSeedLock,
+              reference_image: refFileName ?? null,
+              auto_bootstrap: true,
               conversation_id: state.activeConversationId,
             };
       try {
@@ -772,6 +780,20 @@ export const useStore = create<RheniumStore>((set, get) => ({
             } else if (ev === "content_delta") {
               const delta = String(data.delta ?? "");
               updateActiveVariant((v) => ({ ...v, content: v.content + delta }), { isThinking: false });
+            } else if (ev === "download_options") {
+              updateActiveVariant((v) => ({
+                ...v,
+                downloadOptions: {
+                  url: String(data.url ?? ""),
+                  title: String(data.title ?? ""),
+                  duration_sec: data.duration_sec != null ? Number(data.duration_sec) : null,
+                  qualities: (data.qualities as MessageVariant["downloadOptions"] extends { qualities: infer Q } ? Q : never) ?? [],
+                },
+              }));
+            } else if (ev === "media_saved" && data.media) {
+              const med = data.media as MediaItem;
+              updateActiveVariant((v) => ({ ...v, savedMedia: med }));
+              set((s) => ({ mediaItems: [med, ...s.mediaItems.filter((m) => m.id !== med.id)] }));
             } else if (ev === "offline") {
               updateActiveVariant(
                 (v) => ({
@@ -1222,8 +1244,11 @@ export const useStore = create<RheniumStore>((set, get) => ({
   },
 
   deleteMediaItem: async (id) => {
-    await apiJson(`/api/media/vault/${id}`, { method: "DELETE" });
-    set((s) => ({ mediaItems: s.mediaItems.filter((m) => m.id !== id) }));
+    await apiJson(`/api/library/${id}`, { method: "DELETE" });
+    set((s) => ({
+      mediaItems: s.mediaItems.filter((m) => m.id !== id),
+      contextPanel: s.contextPanel?.kind === "video" && s.contextPanel.mediaId === id ? null : s.contextPanel,
+    }));
   },
 
   exportVideo: async (id, opts = {}) => {

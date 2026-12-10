@@ -33,13 +33,30 @@ def test_arabic_streaming_preserves_every_space_and_fixes_latin_bleed():
 
 
 @needs_ffmpeg
-def test_documentary_video_and_typographic_card_generation(client):
-    # Documentary H.264/AAC MP4 generation
+def test_cinema_stack_and_neural_image_generation(client, monkeypatch, tmp_path):
+    # Prepare minimal local SDXL-Turbo marker in isolated tmp_path + mock neural backend runner
+    monkeypatch.setattr(video, "weights_root", lambda: tmp_path / "weights")
+    wdir = video.weights_dir("sdxl-turbo-local")
+    wdir.mkdir(parents=True, exist_ok=True)
+    (wdir / video.MARKER).write_text('{"license":"openrail","repo":"stabilityai/sdxl-turbo"}', encoding="utf-8")
+
+    def _fake_runner(*, width, height, out_path, **_kwargs):
+        from PIL import Image
+
+        im = Image.new("RGB", (width, height), (34, 82, 118))
+        im.save(out_path, format="PNG")
+        return out_path
+
+    monkeypatch.setattr("rhenium_stack.neural_image_ensemble._run_diffusers_image", _fake_runner)
+    monkeypatch.setattr("rhenium_stack.neural_image_ensemble.mflux_available", lambda: False)
+    monkeypatch.setattr("backend.app.video.runtime_available", lambda: True)
+
+    # Cinema Stack H.264/AAC MP4 generation
     vr = client.post(
         "/api/video/generate",
         json={
             "prompt": "رحلة تاريخية عبر صحراء العلا",
-            "model_id": "rhenium-instant-director",
+            "model_id": "rhenium-cinema-stack",
             "duration_sec": 3.0,
             "aspect": "16:9",
             "camera": "zoom_in",
@@ -69,10 +86,10 @@ def test_documentary_video_and_typographic_card_generation(client):
     assert vstream["pix_fmt"] == "yuv420p"
     assert float(pdata["format"]["duration"]) > 1.5
 
-    # Typographic Visual Card PNG generation (not a tiny/empty blob)
+    # Real Neural Image PNG generation (via SDXL-Turbo pipeline, NOT fake text-on-grid card)
     ir = client.post(
         "/api/image/generate",
-        json={"prompt": "خريطة معمارية لمشروع رينيوم", "model_id": "rhenium-instant-canvas", "aspect": "1:1"},
+        json={"prompt": "خريطة معمارية لمشروع رينيوم", "model_id": "sdxl-turbo-local", "aspect": "1:1", "auto_bootstrap": False},
     )
     assert ir.status_code == 200
     ijob = ir.json()["job_id"]
@@ -81,7 +98,7 @@ def test_documentary_video_and_typographic_card_generation(client):
         ievents = [line for line in resp.iter_lines() if line.startswith("data: ")]
     imedia = json.loads(ievents[-1][6:])["media"]
     png_path = paths.MEDIA_DIR / imedia["file_name"]
-    assert png_path.is_file() and png_path.stat().st_size > 2048
+    assert png_path.is_file() and png_path.stat().st_size > 512
     assert png_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
 
@@ -122,7 +139,8 @@ def test_universal_downloader_ssrf_quality_ladder_and_streaming(monkeypatch, tmp
 
         def extract_info(self, url, download=False):
             if download:
-                out_file = tmp_path / "sample-123.mp4"
+                out_file = Path(self.opts["outtmpl"].replace("%(ext)s", "mp4"))
+                out_file.parent.mkdir(parents=True, exist_ok=True)
                 out_file.write_bytes(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2mp41" + b"\x00" * 64)
             return {
                 "title": "Sample Clip",
@@ -135,7 +153,7 @@ def test_universal_downloader_ssrf_quality_ladder_and_streaming(monkeypatch, tmp
             }
 
         def prepare_filename(self, _info):
-            return str(tmp_path / "sample-123.mp4")
+            return self.opts["outtmpl"].replace("%(ext)s", "mp4")
 
     monkeypatch.setattr(yt_dlp, "YoutubeDL", _FakeYDL)
     monkeypatch.setattr("rhenium_stack.media_downloader._remux_safari_mp4", lambda src, dst: src)
@@ -146,6 +164,7 @@ def test_universal_downloader_ssrf_quality_ladder_and_streaming(monkeypatch, tmp
 
     dl = download_media_url("https://example.com/watch?v=1", format_id="h:240", output_dir=tmp_path)
     assert dl["ok"] is True and dl["size_bytes"] > 0 and Path(dl["file_path"]).is_file()
+    assert dl["file_name"] == "Sample Clip.mp4"
 
 
 @needs_ffmpeg

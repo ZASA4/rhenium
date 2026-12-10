@@ -211,17 +211,34 @@ def test_file_code_docx_and_image_ingestion(client) -> None:
     assert r.json()["ingested"]["kind"] == "text"
 
 
-def test_direct_text_to_video_and_image_without_import(client, data_dir: Path) -> None:
-    # Direct Text-to-Video with rhenium-instant-director (NO imported media!)
-    vr = client.post("/api/video/generate", json={"prompt": "Golden desert sunrise over Riyadh", "model_id": "rhenium-instant-director", "duration_sec": 2.0, "aspect": "16:9"})
+def test_direct_text_to_video_and_image_without_import(client, data_dir: Path, monkeypatch, tmp_path: Path) -> None:
+    from backend.app import video
+
+    monkeypatch.setattr(video, "weights_root", lambda: tmp_path / "weights")
+    wdir = video.weights_dir("sdxl-turbo-local")
+    wdir.mkdir(parents=True, exist_ok=True)
+    (wdir / video.MARKER).write_text('{"license":"openrail","repo":"stabilityai/sdxl-turbo"}', encoding="utf-8")
+
+    def _fake_runner(*, width, height, out_path, **_kwargs):
+        from PIL import Image
+
+        Image.new("RGB", (width, height), (42, 95, 130)).save(out_path, format="PNG")
+        return out_path
+
+    monkeypatch.setattr("rhenium_stack.neural_image_ensemble._run_diffusers_image", _fake_runner)
+    monkeypatch.setattr("rhenium_stack.neural_image_ensemble.mflux_available", lambda: False)
+    monkeypatch.setattr("backend.app.video.runtime_available", lambda: True)
+
+    # Direct Text-to-Video with rhenium-cinema-stack (NO imported media!)
+    vr = client.post("/api/video/generate", json={"prompt": "Golden desert sunrise over Riyadh", "model_id": "rhenium-cinema-stack", "duration_sec": 2.0, "aspect": "16:9"})
     assert vr.status_code == 200
     job_id = vr.json()["job_id"]
     with client.stream("GET", f"/api/video/stream/{job_id}") as stream:
         body = "".join(stream.iter_text())
     assert "event: done" in body
 
-    # Direct Text-to-Image with rhenium-instant-canvas
-    ir = client.post("/api/image/generate", json={"prompt": "Minimalist geometric badge", "model_id": "rhenium-instant-canvas", "aspect": "1:1"})
+    # Direct Text-to-Image with sdxl-turbo-local (real neural pipeline)
+    ir = client.post("/api/image/generate", json={"prompt": "Minimalist geometric badge", "model_id": "sdxl-turbo-local", "aspect": "1:1", "auto_bootstrap": False})
     assert ir.status_code == 200
     ijob = ir.json()["job_id"]
     with client.stream("GET", f"/api/video/stream/{ijob}") as stream:
@@ -233,7 +250,7 @@ def test_direct_text_to_video_and_image_without_import(client, data_dir: Path) -
     img_item = next(i for i in vault_items if i["kind"] == "image")
     assert vid_item["file_name"].endswith(".mp4")
     assert img_item["file_name"].endswith(".png")
-    assert vid_item["meta"]["tier_label"] == "Documentary Video Renderer"
+    assert vid_item["meta"]["tier_label"] == "RHENIUM Cinema Stack"
     assert (data_dir / "media_library" / vid_item["file_name"]).stat().st_size > 0
     assert (data_dir / "media_library" / img_item["file_name"]).stat().st_size > 0
 

@@ -6,8 +6,8 @@ export type EffortLevel = "low" | "medium" | "high" | "max";
 export type VideoPreset = 1 | 2;
 export type VideoAspect = "16:9" | "9:16" | "1:1";
 export type VideoCamera = "static" | "zoom_in" | "pan_left" | "orbit";
-export type VideoModelId = "rhenium-instant-director" | "ltx-video-2b" | "wan2.1-t2v-1.3b";
-export type ImageModelId = "rhenium-instant-canvas" | "flux-1-schnell-local" | "sdxl-turbo-local";
+export type VideoModelId = "rhenium-cinema-stack" | "ltx-video-2b" | "wan2.1-t2v-1.3b";
+export type ImageModelId = "sdxl-turbo-local" | "flux-1-schnell-local" | "instruct-pix2pix-local";
 export type VideoExportPreset = "shorts_reels" | "youtube_1080p" | "square_1080";
 
 export interface SceneBeat {
@@ -102,6 +102,15 @@ export interface ArtifactItem {
   previousCode?: string;
 }
 
+export interface DownloadQualityOption {
+  format_id: string;
+  label: string;
+  height: number;
+  filesize_bytes?: number | null;
+  filesize_label: string;
+  kind: string;
+}
+
 export interface MessageVariant {
   branchId: string;
   parentBranchId?: string | null;
@@ -115,6 +124,13 @@ export interface MessageVariant {
   modelName?: string;
   steered?: boolean;
   citations?: Citation[];
+  downloadOptions?: {
+    url: string;
+    title: string;
+    duration_sec?: number | null;
+    qualities: DownloadQualityOption[];
+  };
+  savedMedia?: MediaItem;
   offlineInfo?: {
     reason: string;
     message: string;

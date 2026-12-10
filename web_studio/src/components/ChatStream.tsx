@@ -25,6 +25,7 @@ import {
   WarningCircle,
 } from "@phosphor-icons/react";
 import { t } from "../i18n";
+import { apiJson } from "../lib/api";
 import { detectDominantDirection, segmentBidiRuns } from "../lib/bidi";
 import { useStore } from "../store";
 import type { ArtifactItem, ChatMessage } from "../types";
@@ -259,8 +260,11 @@ export function ChatStream() {
     messages,
     modelsInfo,
     incognitoMode,
-    pauseAndSteer,
+    isStreaming,
+    sendMessage,
+    refreshMedia,
     setContextPanel,
+    pauseAndSteer,
     selectMessageVariant,
     regenerateMessage,
     editAndResendUserMessage,
@@ -276,6 +280,8 @@ export function ChatStream() {
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [quotePopup, setQuotePopup] = useState<{ text: string; x: number; y: number } | null>(null);
+  const [isolatingMediaId, setIsolatingMediaId] = useState<string | null>(null);
+  const [isolateNote, setIsolateNote] = useState<Record<string, string>>({});
 
   const liveModels = useMemo(
     () => (modelsInfo?.chat_models ?? []).filter((m) => m.status === "live"),
@@ -588,6 +594,68 @@ export function ChatStream() {
                     )
                   ) : (
                     <Streamdown isAnimating={Boolean(msg.isStreaming)}>{content}</Streamdown>
+                  )}
+                </div>
+              )}
+
+              {/* Interactive Video Downloader Quality Picker Pills */}
+              {!msg.isStreaming && variant?.downloadOptions && variant.downloadOptions.qualities.length > 0 && (
+                <div dir={dir} className="flex flex-wrap items-center gap-1.5 pt-1">
+                  {variant.downloadOptions.qualities.map((q) => (
+                    <button
+                      key={q.format_id}
+                      type="button"
+                      disabled={isStreaming}
+                      onClick={() => void sendMessage(q.label)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--surface-elevated)] hover:bg-[var(--secondary)] px-3 py-1 text-[12px] font-medium text-[var(--text)] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <DownloadSimple size={12} />
+                      <span>{q.label}</span>
+                      {q.filesize_label && q.filesize_label !== "—" && (
+                        <span className="text-[11px] text-[var(--text-muted)] tabular-nums">({q.filesize_label})</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* 1-Click Remove Music / Open in Studio after chat video download */}
+              {!msg.isStreaming && variant?.savedMedia && variant.savedMedia.kind === "video" && (
+                <div dir={dir} className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={isolatingMediaId === variant.savedMedia.id}
+                    onClick={async () => {
+                      const mid = variant.savedMedia!.id;
+                      setIsolatingMediaId(mid);
+                      try {
+                        const res = await apiJson<{ media: { file_name: string; id: string }; tier_label: string }>("/api/media/remove-music", {
+                          method: "POST",
+                          body: JSON.stringify({ media_id: mid, prefer_neural: true }),
+                        });
+                        await refreshMedia();
+                        setIsolateNote((prev) => ({ ...prev, [mid]: `${res.tier_label} · ${res.media.file_name}` }));
+                      } finally {
+                        setIsolatingMediaId(null);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--surface-elevated)] hover:bg-[var(--secondary)] px-3 py-1 text-[12px] font-medium text-[var(--text)] cursor-pointer disabled:opacity-50"
+                  >
+                    <span>
+                      {isolatingMediaId === variant.savedMedia.id
+                        ? (dir === "rtl" ? "جاري حذف الموسيقى..." : "Removing music…")
+                        : (dir === "rtl" ? "حذف الموسيقى" : "Remove Music")}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setContextPanel({ kind: "video", mediaId: variant.savedMedia!.id })}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--secondary)] px-3 py-1 text-[12px] font-medium text-[var(--text)] cursor-pointer"
+                  >
+                    <span>{dir === "rtl" ? "فتح في الاستوديو" : "Open in Studio"}</span>
+                  </button>
+                  {isolateNote[variant.savedMedia.id] && (
+                    <span className="text-[11.5px] font-mono text-[var(--text-muted)]">{isolateNote[variant.savedMedia.id]}</span>
                   )}
                 </div>
               )}

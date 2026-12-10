@@ -266,19 +266,27 @@ export function LibraryView() {
           </div>
 
           {probeData && (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[12px]">
-              <span className="font-medium truncate max-w-md bidi-auto">{probeData.title}</span>
-              <select
-                value={selectedFormat}
-                onChange={(e) => setSelectedFormat(e.target.value)}
-                className="h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] px-2.5 text-[12px] text-[var(--text)]"
-              >
-                {probeData.qualities.map((q) => (
-                  <option key={q.format_id} value={q.format_id}>
-                    {q.label} {q.filesize_label !== "—" ? `(${q.filesize_label})` : ""}
-                  </option>
-                ))}
-              </select>
+            <div className="space-y-2 pt-1 text-[12px]">
+              <div className="font-medium truncate bidi-auto">{probeData.title}</div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {probeData.qualities.map((q) => {
+                  const active = selectedFormat === q.format_id;
+                  return (
+                    <button
+                      key={q.format_id}
+                      type="button"
+                      onClick={() => setSelectedFormat(q.format_id)}
+                      className={`h-7 px-2.5 rounded-full border text-[11.5px] font-medium transition-colors cursor-pointer tabular-nums ${
+                        active
+                          ? "bg-[var(--primary)] text-[var(--primary-fg)] border-transparent"
+                          : "border-[var(--border-hairline)] bg-[var(--bg)] text-[var(--text)] hover:bg-[var(--surface-subtle)]"
+                      }`}
+                    >
+                      {q.label} {q.filesize_label !== "—" ? `(${q.filesize_label})` : ""}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
 
@@ -382,10 +390,11 @@ export function LibraryView() {
                     <button
                       type="button"
                       onClick={() => void deleteMediaItem(item.id)}
+                      title={lang === "ar" ? "حذف نهائي" : "Delete Permanently"}
                       className="h-7 rounded-md border border-[var(--border-hairline)] hover:text-red-500 hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1 cursor-pointer"
                     >
                       <Trash size={11} />
-                      <span>{t(lang, "delete")}</span>
+                      <span>{lang === "ar" ? "حذف نهائي" : "Delete"}</span>
                     </button>
                   </div>
                   {item.kind === "video" && (

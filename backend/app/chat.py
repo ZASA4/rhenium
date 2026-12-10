@@ -26,9 +26,18 @@ import httpx
 
 from . import db, paths, personalizer, projects, stack_service
 from .models import OLLAMA_BASE, classify_model_traits, format_model_name, list_all_models
-from rhenium_stack.media_downloader import download_media_url
+from rhenium_stack.media_downloader import (
+    download_media_url,
+    parse_quality_selection,
+    probe_media_url,
+)
 from rhenium_stack.memory_vault import MemoryVault
-from rhenium_stack.precision_gate import clean_arabic_latin_bleed, sanitize_title, strip_unrequested_cjk
+from rhenium_stack.precision_gate import (
+    clean_arabic_latin_bleed,
+    clean_orphaned_punctuation,
+    sanitize_title,
+    strip_unrequested_cjk,
+)
 from rhenium_stack.skills_and_evolution import SkillsAndEvolutionEngine
 from rhenium_stack.vocal_isolator import remove_music_from_video
 from rhenium_stack.web_and_file_ingestor import SSRFBlocked, fetch_url_content, ingest_file, web_search
@@ -70,8 +79,12 @@ def _conversational_score(model: dict[str, Any], arabic: bool) -> int:
         # Hard penalty so coder models NEVER win Arabic/general chat unless zero non-coder models exist
         return -500 if arabic else -250
     score = 100
-    if "qwen3.8" in mid:
+    if "qwen2.5" in mid and "14b" in mid:
+        score += 96
+    elif "qwen3.8" in mid:
         score += 95
+    elif "qwen3" in mid and "14b" in mid:
+        score += 93
     elif "qwen3" in mid:
         score += 90
     elif "bonsai" in mid:
@@ -393,6 +406,81 @@ async def _stream_mlx_live(repo_id: str, prompt_text: str) -> AsyncIterator[tupl
     await proc.wait()
 
 
+_PENDING_DOWNLOADS: dict[str, dict[str, Any]] = {}
+_DOWNLOAD_INTENT_RE = re.compile(
+    r"(?:^/download\b|حمل|حمّل|نزل|نزّل|تنزيل|هات\s+الفيديو|احفظ\s+الفيديو|\bdownload\b)",
+    re.I,
+)
+_URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"')\]`]+")
+
+
+def _clean_stream_chunk(text: str, user_prompt: str) -> str:
+    return clean_orphaned_punctuation(clean_arabic_latin_bleed(strip_unrequested_cjk(text, user_prompt)))
+
+
+def _format_quality_prompt(probe_res: dict[str, Any], arabic: bool) -> str:
+    title = str(probe_res.get("title") or "الفيديو")
+    qualities = list(probe_res.get("qualities") or [])
+    opts_lines = []
+    for q in qualities:
+        sz = f" ({q['filesize_label']})" if q.get("filesize_label") and q["filesize_label"] != "—" else ""
+        opts_lines.append(f"- **{q['label']}**{sz}")
+    joined = "\n".join(opts_lines)
+    if arabic:
+        return (
+            f"بأي دقة تود تحميل الفيديو: **{title}**؟\n\n"
+            f"{joined}\n\n"
+            "اختر الدقة من الأزرار بالأسفل أو اكتب الدقة المطلوبة (مثلاً: `1080p` أو `360p` أو `أعلى دقة` أو `صوت فقط`)."
+        )
+    return (
+        f"Which quality would you like to download for: **{title}**?\n\n"
+        f"{joined}\n\n"
+        "Click a quality pill below or reply with your choice (e.g. `1080p`, `360p`, `Best Available`, or `Audio Only`)."
+    )
+
+
+async def _execute_chat_download(
+    target_url: str,
+    format_id: str,
+    *,
+    arabic: bool,
+    conversation_id: str,
+    use_safari_cookies: bool = False,
+) -> tuple[str, dict[str, Any] | None]:
+    paths.ensure_dirs()
+    dl_res = await asyncio.to_thread(
+        download_media_url,
+        target_url,
+        format_id=format_id,
+        output_dir=paths.MEDIA_DIR,
+        use_safari_cookies=use_safari_cookies,
+    )
+    out_file = Path(dl_res["file_path"])
+    lib_name = out_file.name
+    media_kind = "video" if dl_res["kind"] == "video" else "video"
+    media = db.add_media(
+        media_kind,
+        lib_name,
+        dl_res.get("title") or target_url,
+        {
+            "source": "downloaded",
+            "source_url": target_url,
+            "media_subkind": dl_res["kind"],
+            "size_bytes": dl_res.get("size_bytes"),
+            "duration_sec": dl_res.get("duration_sec"),
+            "format_id": dl_res.get("format_id"),
+        },
+        conversation_id or None,
+    )
+    msg = (
+        f"تم تنزيل الفيديو وحفظه في المكتبة باسمه الحقيقي: **{media['prompt']}** (`{lib_name}`).\n"
+        "يمكنك الآن استخدام زر **حذف الموسيقى** بالأسفل لعزل الصوت بدون إعادة ترميز الفيديو."
+        if arabic
+        else f"Downloaded and saved to Library by real title: **{media['prompt']}** (`{lib_name}`)."
+    )
+    return msg, media
+
+
 async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
     prompt = str(payload.get("prompt", "")).strip()
     requested_model_id = str(payload.get("model_id", "")).strip()
@@ -429,45 +517,80 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
         yield _sse("done", {"model_id": "rhenium:vault", "model_name": "RHENIUM Skills Engine", "elapsed_ms": 1, "source": "vault", "branch_id": branch_id})
         return
 
-    dl_cmd = re.match(r"^(?:/download|حمل\s+هذا\s+الفيديو|حمّل\s+هذا\s+الفيديو)\s+(https?://\S+)", prompt, re.I)
-    if dl_cmd:
-        target_url = dl_cmd.group(1).strip()
+    conv_key = conversation_id or "__default__"
+    pending = _PENDING_DOWNLOADS.get(conv_key)
+    use_safari_cookies = bool(payload.get("use_safari_cookies", False))
+    urls_in_prompt = _URL_IN_TEXT_RE.findall(prompt)
+
+    # Step B (Reply to pending quality question without repeating URL)
+    if pending and not urls_in_prompt:
+        chosen_fmt = parse_quality_selection(prompt, pending.get("qualities"))
+        if chosen_fmt is not None:
+            _PENDING_DOWNLOADS.pop(conv_key, None)
+            arabic_dl = _is_arabic(prompt) or bool(pending.get("arabic"))
+            yield _sse("thinking_start", {"model_id": "rhenium:media", "effort": effort, "steered": False, "branch_id": branch_id, "model_name": "RHENIUM Media Downloader"})
+            yield _sse("thinking_end", {"elapsed_ms": 1})
+            saved_media: dict[str, Any] | None = None
+            try:
+                msg, saved_media = await _execute_chat_download(
+                    pending["url"],
+                    chosen_fmt,
+                    arabic=arabic_dl,
+                    conversation_id=conversation_id,
+                    use_safari_cookies=bool(pending.get("use_safari_cookies", False)),
+                )
+            except Exception as exc:
+                msg = (
+                    f"تعذر تنزيل الرابط ({type(exc).__name__}: {exc})"
+                    if arabic_dl
+                    else f"Download failed ({type(exc).__name__}: {exc})"
+                )
+            if saved_media:
+                yield _sse("media_saved", {"media": saved_media})
+            yield _sse("content_delta", {"delta": msg})
+            yield _sse("done", {"model_id": "rhenium:media", "model_name": "RHENIUM Media Downloader", "elapsed_ms": 10, "source": "media", "branch_id": branch_id})
+            return
+
+    # Step A / Direct Download Interceptor (BEFORE calling Ollama — zero LLM refusal)
+    if urls_in_prompt and _DOWNLOAD_INTENT_RE.search(prompt):
+        target_url = urls_in_prompt[0].strip()
+        arabic_dl = _is_arabic(prompt)
+        upfront_fmt = parse_quality_selection(re.sub(_URL_IN_TEXT_RE, " ", prompt))
         yield _sse("thinking_start", {"model_id": "rhenium:media", "effort": effort, "steered": False, "branch_id": branch_id, "model_name": "RHENIUM Media Downloader"})
         yield _sse("thinking_end", {"elapsed_ms": 1})
         try:
-            paths.ensure_dirs()
-            dl_dir = paths.MEDIA_DIR / "downloads"
-            dl_res = await asyncio.to_thread(download_media_url, target_url, format_id="best", output_dir=dl_dir)
-            out_file = Path(dl_res["file_path"])
-            lib_name = out_file.name
-            if out_file.parent != paths.MEDIA_DIR:
-                dest_lib = paths.MEDIA_DIR / lib_name
-                if not dest_lib.exists():
-                    import shutil as _shutil
-                    _shutil.copy2(out_file, dest_lib)
-            media = db.add_media(
-                dl_res["kind"],
-                lib_name,
-                dl_res.get("title") or target_url,
-                {
-                    "source": "downloaded",
-                    "source_url": target_url,
-                    "size_bytes": dl_res.get("size_bytes"),
-                    "duration_sec": dl_res.get("duration_sec"),
-                    "format_id": dl_res.get("format_id"),
-                },
-                conversation_id or None,
-            )
-            msg = (
-                f"تم تنزيل الوسائط بنجاح وحفظها في المكتبة: **{media['prompt']}** (`{lib_name}`)"
-                if _is_arabic(prompt)
-                else f"Downloaded media and saved to Library: **{media['prompt']}** (`{lib_name}`)"
-            )
+            if upfront_fmt is not None or prompt.lower().startswith("/download "):
+                fmt = upfront_fmt or "best"
+                msg, saved_media = await _execute_chat_download(
+                    target_url,
+                    fmt,
+                    arabic=arabic_dl,
+                    conversation_id=conversation_id,
+                    use_safari_cookies=use_safari_cookies,
+                )
+                if saved_media:
+                    yield _sse("media_saved", {"media": saved_media})
+            else:
+                probe_res = await asyncio.to_thread(probe_media_url, target_url, use_safari_cookies=use_safari_cookies)
+                _PENDING_DOWNLOADS[conv_key] = {
+                    "url": probe_res.get("url") or target_url,
+                    "title": probe_res.get("title") or "",
+                    "qualities": probe_res.get("qualities") or [],
+                    "arabic": arabic_dl,
+                    "use_safari_cookies": use_safari_cookies,
+                }
+                yield _sse("download_options", {
+                    "url": probe_res.get("url") or target_url,
+                    "title": probe_res.get("title") or "",
+                    "duration_sec": probe_res.get("duration_sec"),
+                    "qualities": probe_res.get("qualities") or [],
+                })
+                msg = _format_quality_prompt(probe_res, arabic_dl)
         except Exception as exc:
             msg = (
-                f"تعذر تنزيل الرابط ({type(exc).__name__}: {exc})"
-                if _is_arabic(prompt)
-                else f"Download failed ({type(exc).__name__}: {exc})"
+                f"تعذر فحص أو تنزيل الرابط ({type(exc).__name__}: {exc})"
+                if arabic_dl
+                else f"Download probe failed ({type(exc).__name__}: {exc})"
             )
         yield _sse("content_delta", {"delta": msg})
         yield _sse("done", {"model_id": "rhenium:media", "model_name": "RHENIUM Media Downloader", "elapsed_ms": 10, "source": "media", "branch_id": branch_id})
@@ -696,22 +819,18 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
                     if not echo_checked:
                         first_content_buf += delta
                         if "\n" in first_content_buf or len(first_content_buf) > max(len(prompt) + 24, 64):
-                            cleaned_head = clean_arabic_latin_bleed(
-                                strip_unrequested_cjk(_strip_accidental_echo(prompt, first_content_buf), prompt)
-                            )
+                            cleaned_head = _clean_stream_chunk(_strip_accidental_echo(prompt, first_content_buf), prompt)
                             echo_checked = True
                             first_content_buf = ""
                             if cleaned_head:
                                 yield _sse("content_delta", {"delta": cleaned_head})
                     else:
-                        clean_d = clean_arabic_latin_bleed(strip_unrequested_cjk(delta, prompt))
+                        clean_d = _clean_stream_chunk(delta, prompt)
                         if clean_d:
                             yield _sse("content_delta", {"delta": clean_d})
 
             if first_content_buf:
-                cleaned_head = clean_arabic_latin_bleed(
-                    strip_unrequested_cjk(_strip_accidental_echo(prompt, first_content_buf), prompt)
-                )
+                cleaned_head = _clean_stream_chunk(_strip_accidental_echo(prompt, first_content_buf), prompt)
                 if cleaned_head:
                     yield _sse("content_delta", {"delta": cleaned_head})
 
@@ -789,11 +908,12 @@ def heuristic_title(messages: list[dict[str, Any]]) -> str:
     arabic = _is_arabic(" ".join(user_texts))
     if not meaningful:
         return "محادثة جديدة" if arabic else "New conversation"
-    text = _LEADING_FILLER.sub("", re.sub(r"\s+", " ", meaningful[0])).strip()
+    text = _LEADING_FILLER.sub("", re.sub(r"\s+", " ", re.sub(r"https?://\S+", " ", meaningful[0]))).strip()
     text = re.split(r"[.!?؟\n]", text)[0]
     words = text.split()[:6]
     if len(words) < 3 and len(meaningful) > 1:
-        words = (" ".join([text, meaningful[1]]).split())[:6]
+        next_clean = re.sub(r"https?://\S+", " ", meaningful[1]).strip()
+        words = (" ".join([text, next_clean]).split())[:6]
     title = sanitize_title(" ".join(words).strip(" \"'`:,،؛;-"), meaningful[0])
     return title[:1].upper() + title[1:] if title and not arabic else title
 

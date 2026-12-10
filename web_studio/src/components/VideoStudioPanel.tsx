@@ -51,7 +51,6 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
     exportVideo,
     refreshMedia,
     startWeightDownload,
-    generateInstantVideo,
     bootstrapAndGenerateVideo,
     setContextPanel,
   } = useStore();
@@ -285,14 +284,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                     className="px-3 py-1.5 rounded-lg text-[12px] font-semibold cursor-pointer"
                     style={{ backgroundColor: "var(--vs-primary)", color: "#060709" }}
                   >
-                    {lang === "ar" ? "تنزيل والتوليد تلقائياً" : "Download & Generate Automatically"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void generateInstantVideo()}
-                    className="px-3 py-1.5 rounded-lg text-[12px] border border-white/20 hover:bg-white/5 cursor-pointer"
-                  >
-                    {lang === "ar" ? "توليد معاينة فورية الآن" : "Generate Instant Preview Now"}
+                    {lang === "ar" ? "تنزيل الأوزان والتوليد تلقائياً" : "Download Weights & Generate"}
                   </button>
                 </div>
               </>
