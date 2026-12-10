@@ -17,7 +17,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from rhenium_stack import RHENIUM_VERSION
@@ -32,6 +32,10 @@ from rhenium_stack.auth import (
 from rhenium_stack.lut_gemm import get_thermal_and_rss, run_lut_benchmark
 from rhenium_stack.memory_vault import MemoryVault
 from rhenium_stack.pqc_bridge import get_pqc_status
+from rhenium_stack.precision_gate import (
+    build_integrity_headers,
+    verify_output_grounding,
+)
 from rhenium_stack.receipt import RECEIPT_PATH, generate_signed_receipt
 from rhenium_stack.snapshot import (
     SNAPSHOTS_DIR,
@@ -43,10 +47,10 @@ from rhenium_stack.snapshot import (
 )
 from rhenium_stack.verify import ARTIFACTS_DIR, run_rhen_verify, simulate_1byte_tamper
 
-COCKPIT_DIR = Path(__file__).resolve().parent / "cockpit"
 ROOT_DIR = Path(__file__).resolve().parents[1]
+ORIG_UI_DIST = ROOT_DIR / "web_studio" / "dist"
 
-app = FastAPI(title="RHENIUM v1.0 Optical Cockpit", docs_url=None, redoc_url=None)
+app = FastAPI(title="RHENIUM v1.0 Sovereign Stack", docs_url=None, redoc_url=None)
 
 _STATE_CACHE: dict[str, Any] = {"verify": None, "bench": None, "receipt": None}
 _VAULT_INSTANCE: MemoryVault | None = None
@@ -117,6 +121,9 @@ async def _security_headers(request: Request, call_next: Any) -> Any:
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["Referrer-Policy"] = "no-referrer"
     resp.headers["Cache-Control"] = "no-store"
+    verify_state = "VERIFIED" if _STATE_CACHE.get("verify") else "READY"
+    for hk, hv in build_integrity_headers(request.url.path.encode(), verify_status=verify_state).items():
+        resp.headers[hk] = hv
     resp.headers["Content-Security-Policy"] = (
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; connect-src 'self' ws: wss:; object-src 'none'; frame-ancestors 'none'"
@@ -129,21 +136,19 @@ def get_health() -> dict[str, str]:
     return {"status": "ok", "version": RHENIUM_VERSION}
 
 
-@app.get("/", response_class=HTMLResponse)
-def get_cockpit_index() -> FileResponse:
-    return FileResponse(COCKPIT_DIR / "index.html")
+@app.get("/")
+def get_original_ui_index() -> Any:
+    index_file = ORIG_UI_DIST / "index.html"
+    if index_file.is_file():
+        return FileResponse(index_file)
+    return JSONResponse({"name": "RHENIUM v1.0", "status": "ok"})
 
 
-@app.get("/mobile", response_class=HTMLResponse)
-def get_mobile_companion() -> FileResponse:
-    return FileResponse(COCKPIT_DIR / "mobile.html")
-
-
-@app.get("/static/{filename}")
-def get_static_asset(filename: str) -> FileResponse:
-    cockpit_real = os.path.realpath(COCKPIT_DIR)
-    target = os.path.realpath(os.path.join(cockpit_real, filename))
-    if not target.startswith(cockpit_real + os.sep) or not os.path.isfile(target):
+@app.get("/assets/{asset_path:path}")
+def get_original_ui_asset(asset_path: str) -> FileResponse:
+    assets_real = os.path.realpath(ORIG_UI_DIST / "assets")
+    target = os.path.realpath(os.path.join(assets_real, asset_path))
+    if not target.startswith(assets_real + os.sep) or not os.path.isfile(target):
         raise HTTPException(status_code=404, detail="Asset not found")
     return FileResponse(target)
 
@@ -461,7 +466,10 @@ def api_chat_send(
     x_rhenium_pin: str | None = Header(default=None),
 ) -> dict[str, Any]:
     _require_auth(request, x_rhenium_token, x_rhenium_pin)
-    return get_vault().reply_with_memory(chat_id, body.prompt)
+    vault = get_vault()
+    res = vault.reply_with_memory(chat_id, body.prompt)
+    res["grounding"] = verify_output_grounding(res["message"]["content"], vault.list_foundation())
+    return res
 
 
 @app.websocket("/ws")

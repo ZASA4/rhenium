@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -262,8 +263,8 @@ class MemoryVault:
         shard_path = self.shard_dir / f"{shard_id}.rhen-shard.zlib"
         return json.loads(zlib.decompress(shard_path.read_bytes()).decode("utf-8"))
 
-    def recall(self, query: str, limit: int = 5) -> dict[str, Any]:
-        """Milliseconds FTS5 + Foundation Memory recall across hot messages and cold shards."""
+    def recall(self, query: str, limit: int = 5, max_tokens: int = 2048) -> dict[str, Any]:
+        """BM25 + recency-decay FTS5 recall with Foundation Memory pinning & token-budget packing."""
         t0 = time.perf_counter()
         tokens = [t for t in re.findall(r"[\w\u0600-\u06FF]+", query) if len(t) >= 2]
         fts_expr = " OR ".join(f'"{t}"' for t in tokens[:8])
@@ -271,15 +272,44 @@ class MemoryVault:
         past_hits: list[dict[str, Any]] = []
         shard_hits: list[dict[str, Any]] = []
 
+        now_ts = datetime.now(UTC).timestamp()
+        used_tokens = sum(_estimate_tokens(f"{f['title']} {f['content']}") for f in foundation)
+
         if fts_expr:
             with self._connect() as conn:
                 rows = conn.execute(
-                    "SELECT conversation_id, role, substr(content, 1, 180) AS snippet FROM messages_fts WHERE messages_fts MATCH ? ORDER BY rank LIMIT ?",
-                    (fts_expr, limit),
+                    """
+                    SELECT m.conversation_id, m.role, substr(m.content, 1, 180) AS snippet,
+                           m.created_at, m.token_count, bm25(messages_fts) AS bm25_raw
+                    FROM messages_fts
+                    JOIN messages m ON m.rowid = messages_fts.rowid
+                    WHERE messages_fts MATCH ?
+                    ORDER BY bm25(messages_fts) ASC
+                    LIMIT ?
+                    """,
+                    (fts_expr, limit * 3),
                 ).fetchall()
-                past_hits = [dict(r) for r in rows]
+                scored_rows: list[tuple[float, dict[str, Any]]] = []
+                for r in rows:
+                    d = dict(r)
+                    try:
+                        age_days = max(0.0, (now_ts - datetime.fromisoformat(d["created_at"]).timestamp()) / 86400.0)
+                    except ValueError:
+                        age_days = 0.0
+                    bm25_pos = max(0.01, -float(d.pop("bm25_raw", -1.0)))
+                    score = bm25_pos * math.exp(-age_days / 30.0)
+                    d["score"] = round(score, 4)
+                    scored_rows.append((score, d))
+                scored_rows.sort(key=lambda item: item[0], reverse=True)
+                for _, item in scored_rows:
+                    tok = min(int(item.get("token_count", 32)), 180)
+                    if len(past_hits) < limit and (used_tokens + tok <= max_tokens or not past_hits):
+                        used_tokens += tok
+                        past_hits.append(item)
+
                 srows = conn.execute(
-                    "SELECT shard_id, substr(summary, 1, 180) AS snippet FROM cold_shards_fts WHERE cold_shards_fts MATCH ? ORDER BY rank LIMIT ?",
+                    "SELECT shard_id, substr(summary, 1, 180) AS snippet, bm25(cold_shards_fts) AS bm25_raw "
+                    "FROM cold_shards_fts WHERE cold_shards_fts MATCH ? ORDER BY bm25(cold_shards_fts) ASC LIMIT ?",
                     (fts_expr, limit),
                 ).fetchall()
                 shard_hits = [dict(r) for r in srows]
@@ -288,6 +318,8 @@ class MemoryVault:
             "foundation": foundation,
             "past_messages": past_hits,
             "cold_shards": shard_hits,
+            "packed_tokens": min(used_tokens, max_tokens),
+            "max_tokens": max_tokens,
             "recall_ms": round((time.perf_counter() - t0) * 1000.0, 3),
         }
 

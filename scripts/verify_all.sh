@@ -26,7 +26,7 @@ echo "=== [1/6] LUT-GEMM v2 C++20 Build & Honest Metal 3 Probe ==="
 
 echo "=== [2/6] Ruff Static Lint (F4/F5 Vertical Stack) ==="
 if [ -n "$RUFF" ]; then
-  "$RUFF" check rhenium_stack tests/test_f4_f5_vertical_stack.py tests/test_memory_and_account.py
+  "$RUFF" check rhenium_stack tests/test_f4_f5_vertical_stack.py tests/test_memory_and_account.py tests/test_precision_gate.py
 else
   echo "ruff not installed; skipping lint"
 fi

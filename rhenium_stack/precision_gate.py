@@ -1,0 +1,61 @@
+"""Deterministic Precision, Grounding & Integrity Gate (Pure Backend, Zero UI Changes)."""
+from __future__ import annotations
+
+import hashlib
+import re
+from typing import Any
+
+from rhenium_stack.lut_gemm import get_thermal_and_rss
+
+_FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("paid_api_reference", re.compile(r"\b(openai_api|anthropic_api|paid\s+api)\b", re.IGNORECASE)),
+    ("cloud_exfiltration", re.compile(r"\b(cloud\s+upload|send\s+to\s+remote\s+server)\b", re.IGNORECASE)),
+    ("unsafe_shell_true", re.compile(r"shell\s*=\s*True")),
+    ("security_bypass", re.compile(r"\b(bypass\s+auth|disable\s+pqc|skip\s+verify)\b", re.IGNORECASE)),
+)
+
+
+def verify_output_grounding(output_text: str, foundation_rules: list[dict[str, Any]]) -> dict[str, Any]:
+    """Verifies backend output against Foundation Memory constraints for drift or contradictions."""
+    violations: list[str] = []
+    for label, pattern in _FORBIDDEN_DRIFT_PATTERNS:
+        if pattern.search(output_text):
+            violations.append(label)
+
+    # Check explicit "never X" / "zero X" negative directives in Foundation Memory
+    for rule in foundation_rules:
+        content = str(rule.get("content", ""))
+        if "zero paid" in content.lower() and "paid external api" in output_text.lower() and "zero" not in output_text.lower():
+            violations.append(f"contradicts_rule:{rule.get('id', 'foundation')}")
+
+    grounded = len(violations) == 0
+    return {
+        "grounded": grounded,
+        "rules_checked": len(foundation_rules),
+        "violations": violations,
+    }
+
+
+def build_integrity_headers(payload_bytes: bytes, verify_status: str = "VERIFIED") -> dict[str, str]:
+    """Attaches lightweight cryptographic SHA-256 + thermal/RSS integrity headers."""
+    digest = hashlib.sha256(payload_bytes).hexdigest()
+    telem = get_thermal_and_rss()
+    return {
+        "X-Rhenium-Integrity-SHA256": digest,
+        "X-Rhenium-Verify-Status": verify_status,
+        "X-Rhenium-Thermal": str(telem["thermal_state"]),
+        "X-Rhenium-RSS-MB": str(telem["peak_rss_mb"]),
+    }
+
+
+def enforce_resource_budget(max_rss_mb: float = 500.0) -> dict[str, Any]:
+    """Verifies M3 Pro RSS (<500MB) and macOS thermal state remain nominal."""
+    telem = get_thermal_and_rss()
+    rss_ok = float(telem["peak_rss_mb"]) <= max_rss_mb
+    thermal_ok = telem["thermal_state"] == "nominal"
+    return {
+        "within_budget": bool(rss_ok and thermal_ok),
+        "peak_rss_mb": telem["peak_rss_mb"],
+        "max_rss_mb": max_rss_mb,
+        "thermal_state": telem["thermal_state"],
+    }

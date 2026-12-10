@@ -38,16 +38,22 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         let rect = NSRect(x: 0, y: 0, width: 1280, height: 820)
         window = NSWindow(
             contentRect: rect,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.title = "RHENIUM v1.0"
+        window.title = "RHENIUM"
+        window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.backgroundColor = NSColor(calibratedRed: 0.024, green: 0.035, blue: 0.059, alpha: 1.0)
+        window.isMovableByWindowBackground = true
+        window.backgroundColor = NSColor(calibratedRed: 0.055, green: 0.055, blue: 0.067, alpha: 1.0)
         window.center()
 
         let cfg = WKWebViewConfiguration()
+        let scriptSrc = "window.__RHENIUM_TOKEN__ = \"\(sessionToken)\";"
+        let userScript = WKUserScript(source: scriptSrc, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        cfg.userContentController.addUserScript(userScript)
+
         webView = WKWebView(frame: rect, configuration: cfg)
         webView.uiDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
@@ -65,11 +71,12 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: pyExec)
-        proc.arguments = ["-m", "rhenium_stack.cockpit_server", "--host", "127.0.0.1", "--port", "\(port)"]
+        proc.arguments = ["-m", "uvicorn", "backend.app.main:app", "--host", "127.0.0.1", "--port", "\(port)"]
         proc.currentDirectoryURL = URL(fileURLWithPath: root)
 
         var env = ProcessInfo.processInfo.environment
-        env["RHENIUM_COCKPIT_TOKEN"] = sessionToken
+        env["RHENIUM_TOKEN"] = sessionToken
+        env["RHENIUM_PORT"] = "\(port)"
         env["PYTHONUNBUFFERED"] = "1"
         proc.environment = env
 
@@ -85,14 +92,15 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
     }
 
     private func waitForHealthAndLoad(attemptsRemaining: Int) {
-        guard let healthUrl = URL(string: "http://127.0.0.1:\(port)/health") else { return }
+        guard let healthUrl = URL(string: "http://127.0.0.1:\(port)/api/health") else { return }
         var req = URLRequest(url: healthUrl)
         req.timeoutInterval = 0.5
+        req.setValue(sessionToken, forHTTPHeaderField: "X-Rhenium-Token")
         URLSession.shared.dataTask(with: req) { [weak self] _, resp, _ in
             guard let self = self else { return }
             if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
                 DispatchQueue.main.async {
-                    if let target = URL(string: "http://127.0.0.1:\(self.port)/#token=\(self.sessionToken)") {
+                    if let target = URL(string: "http://127.0.0.1:\(self.port)/") {
                         self.webView.load(URLRequest(url: target))
                     }
                 }
@@ -126,7 +134,7 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(NSMenuItem(title: "Reload Cockpit", action: #selector(reloadCockpit(_:)), keyEquivalent: "r"))
+        appMenu.addItem(NSMenuItem(title: "Reload", action: #selector(reloadCockpit(_:)), keyEquivalent: "r"))
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(NSMenuItem(title: "Quit RHENIUM", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         appItem.submenu = appMenu

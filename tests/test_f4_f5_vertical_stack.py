@@ -155,9 +155,10 @@ def test_die4_zero_trust_rest_and_websocket_auth():
         # Cross-origin REST rejected with 403
         assert client.get("/api/status", headers={**hdr_tok, "Origin": "https://attacker.tld"}).status_code == 403
 
-        # Static /mobile OLED companion serves cleanly without inline scripts
-        mob = client.get("/mobile")
-        assert mob.status_code == 200 and "#000000" in mob.text
+        # Root UI / health endpoint returns security + integrity headers cleanly
+        root_resp = client.get("/")
+        assert root_resp.status_code == 200
+        assert "X-Rhenium-Integrity-SHA256" in root_resp.headers
 
         # Unauthenticated WebSocket MUST close with 4401
         with (
