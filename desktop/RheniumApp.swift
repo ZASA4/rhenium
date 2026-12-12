@@ -1,12 +1,14 @@
 import Cocoa
 import Security
+import UniformTypeIdentifiers
 import WebKit
 
-final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
+final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var window: NSWindow!
     private var webView: WKWebView!
     private var backendProcess: Process?
     private let port: Int = 8420
+    private let nativeBridgeName: NSString = "rheniumNative"
     private lazy var sessionToken: String = RheniumAppDelegate.generateToken()
 
     private static func generateToken() -> String {
@@ -50,6 +52,7 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         window.center()
 
         let cfg = WKWebViewConfiguration()
+        cfg.userContentController.add(self, name: nativeBridgeName as String)
         let scriptSrc = "window.__RHENIUM_TOKEN__ = \"\(sessionToken)\";"
         let userScript = WKUserScript(source: scriptSrc, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         cfg.userContentController.addUserScript(userScript)
@@ -150,6 +153,92 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate {
         editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
         editItem.submenu = editMenu
         NSApp.mainMenu = mainMenu
+    }
+
+    private func stagingDirectoryURL() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = appSupport.appendingPathComponent("Rhenium", isDirectory: true)
+            .appendingPathComponent("staging", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func sanitizeFilename(_ name: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
+        let cleaned = name.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
+        let out = String(cleaned).trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return out.isEmpty ? "file" : String(out.prefix(100))
+    }
+
+    private func stagePickedURLs(_ urls: [URL]) -> [[String: Any]] {
+        let stageDir = stagingDirectoryURL()
+        var staged: [[String: Any]] = []
+        for url in urls {
+            let safeName = sanitizeFilename(url.lastPathComponent)
+            let stagedId = "\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12))_\(safeName)"
+            let dest = stageDir.appendingPathComponent(stagedId)
+            do {
+                try FileManager.default.copyItem(at: url, to: dest)
+                let attrs = try FileManager.default.attributesOfItem(atPath: dest.path)
+                let sizeBytes = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                let uti = UTType(filenameExtension: url.pathExtension)
+                let mime = uti?.preferredMIMEType ?? "application/octet-stream"
+                staged.append([
+                    "staged_id": stagedId,
+                    "filename": url.lastPathComponent,
+                    "size_bytes": sizeBytes,
+                    "mime_type": mime,
+                ])
+            } catch {
+                continue
+            }
+        }
+        return staged
+    }
+
+    private func openNativeFilePicker(multiple: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = multiple
+            panel.resolvesAliases = true
+            panel.beginSheetModal(for: self.window) { response in
+                guard response == .OK, !panel.urls.isEmpty else { return }
+                let staged = self.stagePickedURLs(panel.urls)
+                guard !staged.isEmpty,
+                      let data = try? JSONSerialization.data(withJSONObject: staged, options: []),
+                      let jsonStr = String(data: data, encoding: .utf8) else { return }
+                let js = "window.dispatchEvent(new CustomEvent('rhenium:files-staged', { detail: \(jsonStr) }));"
+                self.webView.evaluateJavaScript(js, completionHandler: nil)
+            }
+        }
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == (nativeBridgeName as String),
+              let body = message.body as? [String: Any],
+              let action = body["action"] as? String else { return }
+        if action == "pick_files" {
+            let multiple = (body["multiple"] as? Bool) ?? true
+            openNativeFilePicker(multiple: multiple)
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.beginSheetModal(for: window) { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

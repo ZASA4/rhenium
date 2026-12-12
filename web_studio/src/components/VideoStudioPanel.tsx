@@ -57,8 +57,11 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
   } = useStore();
 
   const videos = mediaItems.filter((m) => m.kind === "video");
+  const images = mediaItems.filter((m) => m.kind === "image");
   const activeMedia =
-    mediaItems.find((m) => m.id === mediaId) ?? videos[0] ?? mediaItems[0] ?? null;
+    mediaItems.find((m) => m.id === mediaId) ??
+    (composerMode === "image" ? images[0] : videos[0]) ??
+    null;
 
   const [selectedId, setSelectedId] = useState<string | undefined>(activeMedia?.id);
   const [playing, setPlaying] = useState(true);
@@ -358,7 +361,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
           >
             <div className="text-[14px] font-semibold">
               {composerMode === "image"
-                ? (lang === "ar" ? "استوديو الصور المباشر" : "Direct Image Studio")
+                ? (lang === "ar" ? "استوديو توليد الصور المباشر" : "Direct Text-to-Image Studio")
                 : (lang === "ar" ? "استوديو الفيديو المباشر" : "Direct Text-to-Video Studio")}
             </div>
             <p className="text-[12.5px] opacity-75 m-0">

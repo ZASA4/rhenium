@@ -131,7 +131,7 @@ export function PromptComposer({ centered = false }: Props) {
     openSettings,
   } = useStore();
 
-  const [attachments, setAttachments] = useState<{ name: string; file_name?: string; url: string; contentType?: string }[]>([]);
+  const [attachments, setAttachments] = useState<{ name: string; file_name?: string; staged_id?: string; url: string; contentType?: string }[]>([]);
   const [listening, setListening] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
@@ -183,6 +183,55 @@ export function PromptComposer({ centered = false }: Props) {
     const builtIn = [{ name: "/dev", description: t(lang, "customize"), template: "" }];
     return [...builtIn, ...customCommands].filter((c) => c.name.startsWith(q));
   }, [composerDraft, customCommands, lang]);
+
+  // Listen for Native macOS Swift APFS-staged files (window.rheniumNative bridge)
+  useEffect(() => {
+    const onStaged = async (ev: Event) => {
+      const custom = ev as CustomEvent<{ staged_id: string; filename: string; size_bytes: number; mime_type?: string }[]>;
+      const items = Array.isArray(custom.detail) ? custom.detail : [];
+      for (const item of items) {
+        try {
+          const res = await apiJson<{
+            staged_id: string;
+            file_name: string;
+            original_name: string;
+            url: string;
+          }>("/api/ingest/staged", {
+            method: "POST",
+            body: JSON.stringify({ staged_id: item.staged_id, filename: item.filename }),
+          });
+          setAttachments((prev) => [
+            ...prev,
+            {
+              name: res.original_name || item.filename,
+              file_name: res.file_name,
+              staged_id: res.staged_id,
+              url: res.url,
+              contentType: item.mime_type,
+            },
+          ]);
+        } catch {
+          // ignore failed staged ingest
+        }
+      }
+    };
+    window.addEventListener("rhenium:files-staged", onStaged as EventListener);
+    return () => window.removeEventListener("rhenium:files-staged", onStaged as EventListener);
+  }, []);
+
+  const triggerAttachPicker = () => {
+    const bridge = (
+      window as unknown as {
+        webkit?: { messageHandlers?: { rheniumNative?: { postMessage: (msg: unknown) => void } } };
+      }
+    ).webkit?.messageHandlers?.rheniumNative;
+    if (bridge) {
+      setToolsOpen(false);
+      bridge.postMessage({ action: "pick_files", multiple: true });
+      return;
+    }
+    fileInputRef.current?.click();
+  };
 
   // Auto-resize textarea cleanly
   useEffect(() => {
@@ -361,7 +410,18 @@ export function PromptComposer({ centered = false }: Props) {
       )}
 
       {/* Main Claude-style floating composer */}
-      <div className="rounded-2xl border border-[var(--border-strong)] bg-[var(--bg)] shadow-[0_2px_16px_rgba(0,0,0,0.04)] transition-shadow focus-within:shadow-[0_4px_24px_rgba(0,0,0,0.07)]">
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          if (e.dataTransfer?.files?.length) {
+            void handleFileUpload(e.dataTransfer.files);
+          }
+        }}
+        className="rounded-2xl border border-[var(--border-strong)] bg-[var(--bg)] shadow-[0_2px_16px_rgba(0,0,0,0.04)] transition-shadow focus-within:shadow-[0_4px_24px_rgba(0,0,0,0.07)]"
+      >
         {/* Quoted selection pill */}
         {quotedText && (
           <div className="px-3.5 pt-3 flex items-start justify-between gap-2">
@@ -453,6 +513,13 @@ export function PromptComposer({ centered = false }: Props) {
           dir={inputDir}
           value={composerDraft}
           onChange={(e) => setComposerDraft(e.target.value)}
+          onPaste={(e) => {
+            const pastedFiles = e.clipboardData?.files;
+            if (pastedFiles && pastedFiles.length > 0) {
+              e.preventDefault();
+              void handleFileUpload(pastedFiles);
+            }
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
@@ -816,7 +883,7 @@ export function PromptComposer({ centered = false }: Props) {
                   {!hiddenTools.has("attach") && (
                     <button
                       type="button"
-                      onClick={() => fileInputRef.current?.click()}
+                      onClick={triggerAttachPicker}
                       className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg hover:bg-[var(--surface-subtle)] text-start cursor-pointer"
                     >
                       <Paperclip size={15} />

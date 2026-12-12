@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import chat, crypto_store, db, incognito, models, paths, personalizer, pqc_crypto, projects, security, stack_service, system, video, video_director
+from rhenium_stack.job_supervisor import JobSupervisor
 from rhenium_stack.media_downloader import download_media_url, probe_media_url
 from rhenium_stack.memory_vault import MemoryVault
 from rhenium_stack.precision_gate import build_integrity_headers
@@ -32,6 +33,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     db.init_db()
     video.reset_download_locks()
     video.cleanup_stale_download_debris()
+    JobSupervisor(vault_dir=paths.DATA_DIR).boot_sweep()
     vault = MemoryVault(vault_dir=paths.DATA_DIR)
     SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR)
     yield
@@ -691,6 +693,86 @@ async def api_ingest_url(req: IngestUrlRequest) -> dict[str, Any]:
 @app.post("/api/ingest/search")
 async def api_ingest_search(req: IngestSearchRequest) -> dict[str, Any]:
     return await web_search(req.query, max_results=max(1, min(req.max_results, 10)))
+
+
+class StagedIngestRequest(BaseModel):
+    staged_id: str = Field(min_length=1, max_length=240)
+    filename: str | None = None
+
+
+@app.post("/api/ingest/staged")
+async def api_ingest_staged(req: StagedIngestRequest) -> dict[str, Any]:
+    paths.ensure_dirs()
+    raw_id = (req.staged_id or "").strip()
+    if not raw_id or "\x00" in raw_id or "/" in raw_id or "\\" in raw_id or ".." in raw_id or raw_id.startswith("."):
+        raise HTTPException(status_code=403, detail="Invalid staged_id.")
+    staging_root = os.path.realpath(paths.STAGING_DIR)
+    target_real = os.path.realpath(os.path.join(staging_root, raw_id))
+    if os.path.commonpath([staging_root, target_real]) != staging_root or target_real == staging_root:
+        raise HTTPException(status_code=403, detail="Path escapes staging directory.")
+    target_path = Path(target_real)
+    if not target_path.is_file():
+        raise HTTPException(status_code=404, detail="Staged file not found.")
+    size = target_path.stat().st_size
+    if size > 25 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File too large.")
+    data = target_path.read_bytes()
+    display_name = Path(req.filename or raw_id).name
+    try:
+        parsed = ingest_file(display_name, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "staged_id": raw_id,
+        "file_name": raw_id,
+        "original_name": display_name,
+        "size_bytes": size,
+        "url": f"/api/staging/file/{raw_id}",
+        "ingested": {k: v for k, v in parsed.items() if k != "image_b64"},
+    }
+
+
+@app.get("/api/staging/file/{name}")
+def api_staging_file_get(name: str) -> FileResponse:
+    return _serve(paths.STAGING_DIR, name)
+
+
+class JobStartRequest(BaseModel):
+    kind: str = Field(pattern="^(model_download|media_download|vocal_remove|image_gen|sleep_test)$")
+    target_id: str = Field(min_length=1, max_length=500)
+    payload: dict[str, Any] = {}
+
+
+@app.post("/api/jobs/start")
+def api_job_start(req: JobStartRequest) -> dict[str, Any]:
+    return JobSupervisor(vault_dir=paths.DATA_DIR).start_job(req.kind, req.target_id, req.payload)
+
+
+@app.get("/api/jobs/active")
+def api_jobs_active() -> dict[str, Any]:
+    return {"jobs": JobSupervisor(vault_dir=paths.DATA_DIR).list_active_jobs()}
+
+
+@app.get("/api/jobs/{job_id}")
+def api_job_get(job_id: str) -> dict[str, Any]:
+    job = JobSupervisor(vault_dir=paths.DATA_DIR).get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return job
+
+
+@app.get("/api/jobs/{job_id}/stream")
+async def api_job_stream(job_id: str) -> StreamingResponse:
+    sup = JobSupervisor(vault_dir=paths.DATA_DIR)
+    return StreamingResponse(sup.stream_job_events(job_id), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def api_job_cancel(job_id: str) -> dict[str, Any]:
+    res = JobSupervisor(vault_dir=paths.DATA_DIR).cancel_job(job_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return res
 
 
 @app.post("/api/ingest/file")

@@ -261,6 +261,39 @@ def _run_mflux_t2i(prompt: str, width: int, height: int, seed: int, out_path: Pa
         unload_neural_memory()
 
 
+def _detect_variant_kwargs(weights_path: Path) -> dict[str, Any]:
+    ready_file = weights_path / ".ready.json"
+    if ready_file.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            meta = json.loads(ready_file.read_text(encoding="utf-8"))
+            if meta.get("variant") == "fp16":
+                return {"variant": "fp16"}
+    has_fp16 = any(weights_path.rglob("*.fp16.safetensors"))
+    has_fp32 = any(
+        f.name.endswith(".safetensors") and ".fp16." not in f.name
+        for f in weights_path.rglob("*.safetensors")
+    )
+    return {"variant": "fp16"} if (has_fp16 and not has_fp32) else {}
+
+
+def _load_pipe_uncensored(cls: Any, weights_path: Path, **kwargs: Any) -> Any:
+    try:
+        pipe = cls.from_pretrained(str(weights_path), safety_checker=None, requires_safety_checker=False, **kwargs)
+    except TypeError:
+        pipe = cls.from_pretrained(str(weights_path), **kwargs)
+    if hasattr(pipe, "safety_checker"):
+        pipe.safety_checker = None
+    if hasattr(pipe, "requires_safety_checker"):
+        pipe.requires_safety_checker = False
+    if hasattr(pipe, "enable_attention_slicing"):
+        with contextlib.suppress(RuntimeError, AttributeError):
+            pipe.enable_attention_slicing()
+    if hasattr(pipe, "enable_vae_slicing"):
+        with contextlib.suppress(RuntimeError, AttributeError):
+            pipe.enable_vae_slicing()
+    return pipe
+
+
 def _run_diffusers_image(
     *,
     prompt: str,
@@ -281,18 +314,16 @@ def _run_diffusers_image(
     gen = torch.Generator(device="cpu").manual_seed(int(seed) & 0x7FFFFFFF)
 
     pipe = None
-    has_fp16 = any(weights_path.rglob("*.fp16.safetensors"))
-    has_fp32 = any(
-        f.name.endswith(".safetensors") and ".fp16." not in f.name
-        for f in weights_path.rglob("*.safetensors")
-    )
-    fp16_kw: dict[str, Any] = {"variant": "fp16"} if (has_fp16 and not has_fp32) else {}
+    fp16_kw = _detect_variant_kwargs(weights_path)
     try:
         if reference_image is not None:
             ref_img = Image.open(reference_image).convert("RGB").resize((width, height))
             if model_id == "instruct-pix2pix-local" or "instruct" in str(weights_path).lower():
-                pipe = diffusers.StableDiffusionInstructPix2PixPipeline.from_pretrained(
-                    str(weights_path), torch_dtype=dtype, safety_checker=None, **fp16_kw
+                pipe = _load_pipe_uncensored(
+                    diffusers.StableDiffusionInstructPix2PixPipeline,
+                    weights_path,
+                    torch_dtype=dtype,
+                    **fp16_kw,
                 ).to(device)
                 result = pipe(
                     prompt=prompt,
@@ -303,8 +334,11 @@ def _run_diffusers_image(
                     generator=gen,
                 )
             else:
-                pipe = diffusers.AutoPipelineForImage2Image.from_pretrained(
-                    str(weights_path), torch_dtype=dtype, **fp16_kw
+                pipe = _load_pipe_uncensored(
+                    diffusers.AutoPipelineForImage2Image,
+                    weights_path,
+                    torch_dtype=dtype,
+                    **fp16_kw,
                 ).to(device)
                 result = pipe(
                     prompt=prompt,
@@ -315,13 +349,18 @@ def _run_diffusers_image(
                     generator=gen,
                 )
         elif model_id == "flux-1-schnell-local":
-            pipe = diffusers.FluxPipeline.from_pretrained(
-                str(weights_path), torch_dtype=torch.bfloat16 if device == "mps" else torch.float32
+            pipe = _load_pipe_uncensored(
+                diffusers.FluxPipeline,
+                weights_path,
+                torch_dtype=torch.bfloat16 if device == "mps" else torch.float32,
             ).to(device)
             result = pipe(prompt=prompt, width=width, height=height, num_inference_steps=4, guidance_scale=0.0, generator=gen)
         else:
-            pipe = diffusers.AutoPipelineForText2Image.from_pretrained(
-                str(weights_path), torch_dtype=dtype, **fp16_kw
+            pipe = _load_pipe_uncensored(
+                diffusers.AutoPipelineForText2Image,
+                weights_path,
+                torch_dtype=dtype,
+                **fp16_kw,
             ).to(device)
             steps = 4 if "turbo" in model_id else 20
             guidance = 0.0 if "turbo" in model_id else 7.0
@@ -352,6 +391,7 @@ def generate_neural_image(
     reference_image: Path | None = None,
     progress_cb: Callable[[int, str], None] | None = None,
     backend_runner: Callable[..., Path] | None = None,
+    manage_memory: bool = True,
 ) -> dict[str, Any]:
     """Executes the 3-stage Neural Image Ensemble without any fake text-on-grid fallback."""
     width, height = ASPECT_IMAGE_DIMS.get(aspect, (768, 768))
@@ -365,30 +405,34 @@ def generate_neural_image(
         progress_cb(42, f"Stage 2/3: Running neural diffusion ({label})")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    if backend_runner is not None:
-        backend_runner(
-            prompt=arch["english_prompt"],
-            model_id=model_id,
-            weights_path=weights_path,
-            width=width,
-            height=height,
-            seed=seed,
-            reference_image=reference_image,
-            out_path=out_path,
-        )
-    elif model_id == "flux-1-schnell-local" and reference_image is None and mflux_available():
-        _run_mflux_t2i(arch["english_prompt"], width, height, seed, out_path)
-    else:
-        _run_diffusers_image(
-            prompt=arch["english_prompt"],
-            model_id=model_id,
-            weights_path=weights_path,
-            width=width,
-            height=height,
-            seed=seed,
-            reference_image=reference_image,
-            out_path=out_path,
-        )
+    from rhenium_stack.memory_governor import acquire_compute_slot
+
+    ctx = acquire_compute_slot("diffusion") if (manage_memory and backend_runner is None) else contextlib.nullcontext()
+    with ctx:
+        if backend_runner is not None:
+            backend_runner(
+                prompt=arch["english_prompt"],
+                model_id=model_id,
+                weights_path=weights_path,
+                width=width,
+                height=height,
+                seed=seed,
+                reference_image=reference_image,
+                out_path=out_path,
+            )
+        elif model_id == "flux-1-schnell-local" and reference_image is None and mflux_available():
+            _run_mflux_t2i(arch["english_prompt"], width, height, seed, out_path)
+        else:
+            _run_diffusers_image(
+                prompt=arch["english_prompt"],
+                model_id=model_id,
+                weights_path=weights_path,
+                width=width,
+                height=height,
+                seed=seed,
+                reference_image=reference_image,
+                out_path=out_path,
+            )
 
     if arch.get("overlay_text") and out_path.is_file():
         if progress_cb:

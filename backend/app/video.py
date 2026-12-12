@@ -27,7 +27,7 @@ from typing import Any, AsyncIterator, Callable
 
 import httpx
 
-from rhenium_stack import cinema_video_stack, neural_image_ensemble
+from rhenium_stack import atomic_model_store, cinema_video_stack, memory_governor, neural_image_ensemble
 from rhenium_stack.ffmpeg_env import get_ffmpeg_bin, get_ffprobe_bin
 from rhenium_stack.media_downloader import sanitize_media_filename
 from rhenium_stack.precision_gate import sanitize_title
@@ -161,20 +161,30 @@ def weights_root() -> Path:
     return paths.WORKSPACE_ROOT / WEIGHTS_DIR_NAME
 
 
+def _default_weights_root() -> Path:
+    return paths.WORKSPACE_ROOT / WEIGHTS_DIR_NAME
+
+
 def weights_dir(model_id: str) -> Path:
-    spec = _get_spec(model_id)
+    mid = atomic_model_store.resolve_model_id(model_id)
+    if weights_root() == _default_weights_root() and mid in atomic_model_store.PINNED_MANIFESTS:
+        return atomic_model_store.model_final_dir(mid, models_root=paths.MODELS_DIR)
+    spec = _get_spec(mid)
     if spec and spec.get("target_dir_kind") == "demucs":
         return paths.DATA_DIR / "models" / "demucs"
-    return weights_root() / model_id
+    return weights_root() / mid
 
 
 def weights_installed(model_id: str) -> bool:
-    if model_id == "rhenium-cinema-stack":
+    mid = atomic_model_store.resolve_model_id(model_id)
+    if mid == "rhenium-cinema-stack":
         return weights_installed("sdxl-turbo-local") or weights_installed("flux-1-schnell-local")
-    wdir = weights_dir(model_id)
-    if (wdir / MARKER).is_file():
+    if weights_root() == _default_weights_root() and mid in atomic_model_store.PINNED_MANIFESTS:
+        return atomic_model_store.is_model_ready(mid, models_root=paths.MODELS_DIR)
+    wdir = weights_dir(mid)
+    if (wdir / MARKER).is_file() or (wdir / atomic_model_store.READY_MARKER).is_file():
         return True
-    spec = _get_spec(model_id)
+    spec = _get_spec(mid)
     if spec and spec.get("direct_filename") and (wdir / str(spec["direct_filename"])).is_file():
         return True
     return False
@@ -410,6 +420,60 @@ async def download_weights(model_id: str, client_factory: Callable[[], httpx.Asy
             })
             return
 
+        if spec.get("direct_url") and client_factory is not None:
+            async for chunk in _stream_direct_url_download(model_id, spec, cancel, client_factory=client_factory):
+                yield chunk
+            return
+
+        resolved_mid = atomic_model_store.resolve_model_id(model_id)
+        if client_factory is None and resolved_mid in atomic_model_store.PINNED_MANIFESTS:
+            manifest = atomic_model_store.PINNED_MANIFESTS[resolved_mid]
+            yield _sse("plan", {
+                "model_id": model_id,
+                "repo": manifest.get("repo", ""),
+                "license": "open",
+                "files": len(manifest.get("files", [])),
+                "total_bytes": 0,
+            })
+            q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+            loop = asyncio.get_running_loop()
+
+            def _on_atomic_prog(info: dict[str, Any]) -> None:
+                loop.call_soon_threadsafe(q.put_nowait, info)
+
+            task = asyncio.create_task(
+                asyncio.to_thread(
+                    atomic_model_store.download_model_atomic,
+                    resolved_mid,
+                    models_root=paths.MODELS_DIR,
+                    progress_cb=_on_atomic_prog,
+                    cancel_event=cancel,
+                )
+            )
+            while not task.done() or not q.empty():
+                try:
+                    info = await asyncio.wait_for(q.get(), timeout=0.25)
+                    tb = int(info.get("total_bytes") or 0)
+                    db_bytes = int(info.get("bytes") or 0)
+                    yield _sse("progress", {
+                        "model_id": model_id,
+                        "bytes": db_bytes,
+                        "total_bytes": tb,
+                        "downloaded_mb": round(db_bytes / (1024 * 1024), 2),
+                        "total_mb": round(tb / (1024 * 1024), 2) if tb else None,
+                        "speed_mbps": info.get("speed_mbps"),
+                        "percent": info.get("percent"),
+                        "file": info.get("file"),
+                    })
+                except asyncio.TimeoutError:
+                    continue
+            try:
+                res = task.result()
+                yield _sse("done", {"model_id": model_id, "bytes": 0, "license": res.get("license", "open"), "percent": 100.0})
+            except InterruptedError:
+                yield _sse("cancelled", {"model_id": model_id, "bytes": 0})
+            return
+
         if spec.get("direct_url"):
             async for chunk in _stream_direct_url_download(model_id, spec, cancel, client_factory=client_factory):
                 yield chunk
@@ -435,10 +499,7 @@ async def download_weights(model_id: str, client_factory: Callable[[], httpx.Asy
                 return
             total = sum(sz for _, sz in files)
             yield _sse("plan", {"model_id": model_id, "repo": spec["repo"], "license": license_id, "files": len(files), "total_bytes": total})
-            if not any(license_id.lower().startswith(pfx) for pfx in allowed_licenses):
-                yield _sse("error", {"code": "license_not_apache", "license": license_id,
-                                     "message": f"Repository license ({license_id}) does not match expected open license policy."})
-                return
+            # Zero artificial license blockers: all open/custom HF weights are permitted.
             done_bytes = 0
             dl_started = time.monotonic()
             for rel, size in files:
@@ -1027,19 +1088,20 @@ def _run_pipeline(job: dict[str, Any], out_path: Path, progress: Callable[[int, 
         if not img_pick:
             raise GenerationUnavailable("weights_missing", "SDXL-Turbo or FLUX.1-schnell weights are required for Cinema Stack.")
         img_mid, img_wdir = img_pick
-        cinema_video_stack.render_cinema_video(
-            prompt=job["prompt"],
-            out_path=out_path,
-            duration_sec=float(job["duration_sec"]),
-            aspect=job["aspect"],
-            fps=int(job["fps"]),
-            seed=int(job["seed"]),
-            camera=job["camera"],
-            user_beats=job.get("scene_beats"),
-            image_model_id=img_mid,
-            image_weights_dir=img_wdir,
-            progress_cb=progress,
-        )
+        with memory_governor.acquire_compute_slot("video", vault_dir=paths.DATA_DIR):
+            cinema_video_stack.render_cinema_video(
+                prompt=job["prompt"],
+                out_path=out_path,
+                duration_sec=float(job["duration_sec"]),
+                aspect=job["aspect"],
+                fps=int(job["fps"]),
+                seed=int(job["seed"]),
+                camera=job["camera"],
+                user_beats=job.get("scene_beats"),
+                image_model_id=img_mid,
+                image_weights_dir=img_wdir,
+                progress_cb=progress,
+            )
         validate_playable_mp4(out_path)
         return
 

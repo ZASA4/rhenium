@@ -18,6 +18,8 @@ def _default_data_dir() -> Path:
 DATA_DIR = Path(os.environ.get("RHENIUM_DATA_DIR") or _default_data_dir()).resolve()
 MEDIA_DIR = DATA_DIR / "media_library"
 UPLOAD_DIR = DATA_DIR / "uploads"
+STAGING_DIR = DATA_DIR / "staging"
+MODELS_DIR = DATA_DIR / "models"
 EXPORT_DIR = DATA_DIR / "exports"
 LOG_DIR = DATA_DIR / "logs"
 DB_PATH = DATA_DIR / "rhenium.db"
@@ -30,7 +32,7 @@ WEB_DIST = WORKSPACE_ROOT / "web_studio" / "dist"
 
 
 def ensure_dirs() -> None:
-    for d in (DATA_DIR, MEDIA_DIR, UPLOAD_DIR, EXPORT_DIR, LOG_DIR):
+    for d in (DATA_DIR, MEDIA_DIR, UPLOAD_DIR, STAGING_DIR, MODELS_DIR, EXPORT_DIR, LOG_DIR):
         d.mkdir(parents=True, exist_ok=True)
 
 

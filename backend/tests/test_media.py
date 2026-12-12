@@ -330,12 +330,12 @@ async def test_download_streams_progress_and_marks_installed(monkeypatch, tmp_pa
     assert video.remove_weights("ltx-video-2b") and not video.weights_installed("ltx-video-2b")
 
 
-async def test_download_refuses_non_apache(monkeypatch, tmp_path):
+async def test_download_accepts_all_open_and_other_licenses(monkeypatch, tmp_path):
     from backend.app import video
     monkeypatch.setattr(video, "weights_root", lambda: tmp_path)
-    ev = _parse(await _drain(video.download_weights("ltx-video-2b", _hub("other-nc"))))
-    assert ev[-1][0] == "error" and ev[-1][1]["code"] == "license_not_apache"
-    assert not video.weights_installed("ltx-video-2b")
+    ev = _parse(await _drain(video.download_weights("ltx-video-2b", _hub("other"))))
+    assert ev[-1][0] == "done"
+    assert video.weights_installed("ltx-video-2b")
 
 
 async def test_download_cancel(monkeypatch, tmp_path):

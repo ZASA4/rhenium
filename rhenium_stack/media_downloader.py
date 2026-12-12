@@ -166,12 +166,15 @@ def _ytdlp_opts(use_safari_cookies: bool = False, player_client: str | None = No
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
+        "socket_timeout": 15,
         "concurrent_fragment_downloads": 1,
         "buffersize": 1024 * 64,
         "http_chunk_size": 1024 * 1024,
-        "retries": 3,
-        "fragment_retries": 3,
+        "retries": 2,
+        "fragment_retries": 2,
     }
+    if os.environ.get("SSL_CERT_FILE"):
+        opts["compat_opts"] = ["no-certifi"]
     if player_client:
         opts["extractor_args"] = {"youtube": {"player_client": [player_client]}}
     ffmpeg = get_ffmpeg_bin()
@@ -247,7 +250,7 @@ def _run_ytdlp_with_fallback(
     import yt_dlp
 
     clean_url = _strip_tracking_params(url)
-    clients: list[str | None] = ["ios", "android", "tv_embedded", "web"] if _is_youtube_url(url) else [None]
+    clients: list[str | None] = [None, "tv_embedded", "web", "android", "ios"] if _is_youtube_url(url) else [None]
     attempts: list[tuple[str, str | None, bool]] = [(url, c, use_safari_cookies) for c in clients]
     if clean_url != url:
         attempts.extend((clean_url, c, use_safari_cookies) for c in clients[:2])
@@ -260,7 +263,7 @@ def _run_ytdlp_with_fallback(
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 return runner(ydl, cand_url), cand_url
-        except (yt_dlp.utils.DownloadError, OSError, RuntimeError, ValueError, TypeError) as exc:
+        except (yt_dlp.utils.DownloadError, OSError, RuntimeError, ValueError, TypeError, LookupError, UnboundLocalError, AttributeError) as exc:
             last_exc = exc
             msg = str(exc).lower()
             is_block_or_unavail = any(

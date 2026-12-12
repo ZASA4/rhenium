@@ -192,7 +192,7 @@ interface RheniumStore {
   ) => void;
   generateInstantVideo: (promptOverride?: string) => Promise<void>;
   bootstrapAndGenerateVideo: (promptOverride?: string) => Promise<void>;
-  sendMessage: (prompt: string, attachments?: { name: string; file_name?: string; url: string; contentType?: string }[]) => Promise<void>;
+  sendMessage: (prompt: string, attachments?: { name: string; file_name?: string; staged_id?: string; url: string; contentType?: string }[]) => Promise<void>;
   downloadMediaDirect: (
     messageId: string,
     url: string,
@@ -451,7 +451,11 @@ export const useStore = create<RheniumStore>((set, get) => ({
     set({ conversations: convRes.conversations });
   },
 
-  setComposerMode: (composerMode) => set({ composerMode }),
+  setComposerMode: (composerMode) =>
+    set((s) => ({
+      composerMode,
+      videoJobStatus: s.composerMode !== composerMode ? null : s.videoJobStatus,
+    })),
   setEffort: (effort) => set({ effort }),
   setCitedMode: (citedMode) => set({ citedMode }),
   setWebSearchMode: (webSearchMode) => set({ webSearchMode }),
