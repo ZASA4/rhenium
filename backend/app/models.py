@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -823,3 +824,26 @@ def start_or_refresh_local_models(wait_seconds: float = 4.0) -> dict[str, Any]:
             else "Attempted to launch Ollama; engine did not respond on 127.0.0.1:11434 within 4s."
         ),
     }
+
+
+def upgrade_ytdlp() -> dict[str, Any]:
+    """Upgrades yt-dlp cleanly inside the active Python environment without shell=True."""
+    proc = subprocess.run(
+        [sys.executable, "-m", "pip", "install", "-U", "yt-dlp"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    ver_proc = subprocess.run(
+        [sys.executable, "-c", "import yt_dlp; print(yt_dlp.version.__version__)"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    version = ver_proc.stdout.strip() if ver_proc.returncode == 0 else "unknown"
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "Upgrade failed").strip().splitlines()[-1]
+        return {"ok": False, "version": version, "message": err[:200]}
+    return {"ok": True, "version": version, "message": f"yt-dlp {version} is up to date."}

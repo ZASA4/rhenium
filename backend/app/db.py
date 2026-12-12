@@ -355,9 +355,21 @@ def delete_media(mid: str) -> None:
 
 def _media_public(r: dict[str, Any]) -> dict[str, Any]:
     meta = json.loads(dec("media", "meta_json", r["id"], r["meta_json"]) or "{}")
+    source = str(meta.get("source") or "")
+    if meta.get("media_type") in {"download", "video", "image", "no_music"}:
+        media_type = str(meta["media_type"])
+    elif source == "vocal_isolated" or "_no_music" in str(r["file_name"]):
+        media_type = "no_music"
+    elif source == "downloaded":
+        media_type = "download"
+    elif r["kind"] == "image":
+        media_type = "image"
+    else:
+        media_type = "video"
     return {
-        "id": r["id"], "kind": r["kind"], "file_name": r["file_name"],
-        "url": f"/api/media/file/{urllib.parse.quote(r['file_name'], safe='._-')}",
+        "id": r["id"], "kind": r["kind"], "media_type": media_type, "file_name": r["file_name"],
+        "url": f"/api/library/{urllib.parse.quote(r['id'], safe='._-')}/file",
+        "legacy_url": f"/api/media/file/{urllib.parse.quote(r['file_name'], safe='._-')}",
         "prompt": dec("media", "prompt", r["id"], r["prompt"]), "meta": meta,
         "favorite": bool(r.get("favorite", 0)), "conversation_id": r.get("conversation_id"),
         "created_at": r["created_at"],

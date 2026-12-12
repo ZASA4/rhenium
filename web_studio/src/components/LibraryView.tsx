@@ -10,6 +10,7 @@ import {
   Trash,
   UploadSimple,
   Waveform,
+  X,
 } from "@phosphor-icons/react";
 import { t } from "../i18n";
 import { apiJson, mediaUrl, streamPostSSE, ApiError } from "../lib/api";
@@ -47,7 +48,8 @@ export function LibraryView() {
     setActiveNav,
   } = useStore();
 
-  const [filter, setFilter] = useState<"all" | "video" | "image" | "favorites">("all");
+  const [filter, setFilter] = useState<"all" | "download" | "video" | "image" | "no_music" | "favorites">("all");
+  const [previewItem, setPreviewItem] = useState<MediaItem | null>(null);
   const [urlInput, setUrlInput] = useState("");
   const [safariCookies, setSafariCookies] = useState(false);
   const [probing, setProbing] = useState(false);
@@ -64,6 +66,17 @@ export function LibraryView() {
   }, [refreshMedia]);
 
   const filtered = mediaItems.filter((item) => {
+    const mtype =
+      item.media_type ??
+      (item.meta.source === "vocal_isolated"
+        ? "no_music"
+        : item.meta.source === "downloaded"
+        ? "download"
+        : item.kind === "image"
+        ? "image"
+        : "video");
+    if (filter === "download") return mtype === "download";
+    if (filter === "no_music") return mtype === "no_music";
     if (filter === "video") return item.kind === "video";
     if (filter === "image") return item.kind === "image";
     if (filter === "favorites") return item.favorite;
@@ -71,8 +84,7 @@ export function LibraryView() {
   });
 
   const handleOpen = (item: MediaItem) => {
-    setActiveNav("chats");
-    setContextPanel({ kind: "video", mediaId: item.id });
+    setPreviewItem(item);
   };
 
   const handleExport = async (item: MediaItem) => {
@@ -180,9 +192,11 @@ export function LibraryView() {
           <div className="flex items-center gap-1.5 rounded-xl bg-[var(--surface-subtle)] p-1">
             {(
               [
-                { id: "all", label: t(lang, "allMedia") },
-                { id: "video", label: t(lang, "videos") },
-                { id: "image", label: t(lang, "images") },
+                { id: "all", label: lang === "ar" ? "الكل" : t(lang, "allMedia") },
+                { id: "download", label: lang === "ar" ? "التحميلات" : "Downloads" },
+                { id: "video", label: lang === "ar" ? "فيديو" : t(lang, "videos") },
+                { id: "image", label: lang === "ar" ? "صور" : t(lang, "images") },
+                { id: "no_music", label: lang === "ar" ? "بدون موسيقى" : "No Music" },
                 { id: "favorites", label: t(lang, "favorites") },
               ] as const
             ).map((tab) => (
@@ -382,10 +396,11 @@ export function LibraryView() {
                     <button
                       type="button"
                       onClick={() => void handleExport(item)}
+                      title={lang === "ar" ? "تصدير نسخة" : "Export Copy"}
                       className="h-7 rounded-md border border-[var(--border-hairline)] hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1 cursor-pointer"
                     >
                       <DownloadSimple size={11} />
-                      <span>{item.kind === "video" ? "MP4" : "PNG"}</span>
+                      <span>{lang === "ar" ? "تصدير" : "Export"}</span>
                     </button>
                     <button
                       type="button"
@@ -415,6 +430,106 @@ export function LibraryView() {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {/* In-App Gallery Media Player Modal */}
+        {previewItem && (
+          <div
+            onClick={() => setPreviewItem(null)}
+            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-[2px] flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-3xl rounded-2xl border border-[var(--border-strong)] bg-[var(--bg)] overflow-hidden shadow-2xl"
+            >
+              <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-semibold truncate bidi-auto">{previewItem.prompt}</div>
+                  <div className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+                    {previewItem.meta.quality ? `${previewItem.meta.quality} · ` : ""}
+                    {previewItem.meta.size_bytes
+                      ? `${(previewItem.meta.size_bytes / (1024 * 1024)).toFixed(2)} MB`
+                      : previewItem.file_name}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewItem(null)}
+                  className="h-8 w-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="bg-black flex items-center justify-center max-h-[65vh]">
+                {previewItem.kind === "video" ? (
+                  <video
+                    controls
+                    autoPlay
+                    playsInline
+                    src={mediaUrl(previewItem.url)}
+                    className="w-full max-h-[65vh] object-contain"
+                  />
+                ) : (
+                  <img
+                    src={mediaUrl(previewItem.url)}
+                    alt={previewItem.prompt}
+                    className="w-full max-h-[65vh] object-contain"
+                  />
+                )}
+              </div>
+              <div className="px-4 py-3 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = previewItem;
+                      setPreviewItem(null);
+                      setActiveNav("chats");
+                      setContextPanel({ kind: "video", mediaId: target.id });
+                    }}
+                    className="h-8 px-3 rounded-lg bg-[var(--secondary)] text-[12px] font-medium cursor-pointer"
+                  >
+                    {lang === "ar" ? "فتح في الاستوديو" : "Open in Studio"}
+                  </button>
+                  {previewItem.kind === "video" && (
+                    <button
+                      type="button"
+                      disabled={isolatingId === previewItem.id}
+                      onClick={() => void handleRemoveMusic(previewItem)}
+                      className="h-8 px-3 rounded-lg border border-[var(--border-strong)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Waveform size={13} />
+                      <span>
+                        {isolatingId === previewItem.id
+                          ? (lang === "ar" ? "جاري عزل الصوت..." : "Isolating…")
+                          : (lang === "ar" ? "حذف الموسيقى" : "Remove Music")}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleExport(previewItem)}
+                    className="h-8 px-3 rounded-lg border border-[var(--border-hairline)] text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <DownloadSimple size={13} />
+                    <span>{lang === "ar" ? "تصدير نسخة" : "Export Copy"}</span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const id = previewItem.id;
+                    setPreviewItem(null);
+                    await deleteMediaItem(id);
+                  }}
+                  className="h-8 px-3 rounded-lg border border-red-500/30 text-red-500 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash size={13} />
+                  <span>{lang === "ar" ? "حذف نهائي" : "Delete Permanently"}</span>
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>

@@ -1,16 +1,65 @@
 """Universal Low-RAM Video/Media Downloader powered by yt-dlp + ffmpeg."""
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from rhenium_stack.ffmpeg_env import get_ffmpeg_bin
 from rhenium_stack.web_and_file_ingestor import SSRFBlocked, validate_public_url  # noqa: F401
+
+_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+_TRACKING_PARAMS = {"si", "pp", "feature", "fbclid", "igshid", "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"}
+
+
+def normalize_arabic_numerals(text: str) -> str:
+    """Normalizes Eastern Arabic & Persian numerals (٠١٢٣٤٥٦٧٨٩) to ASCII digits."""
+    return (text or "").translate(_ARABIC_DIGITS)
+
+
+def sanitize_media_url(raw: str) -> str:
+    """Strips surrounding brackets/quotes and trailing Arabic/Latin punctuation from pasted URLs."""
+    s = (raw or "").strip()
+    s = s.strip(" \t\r\n\"'`<>[]()")
+    # Trim any trailing non-ASCII or punctuation inadvertently glued after ] or )
+    s = re.sub(r"[\]\)>\"'`،؛؟!.,:;]+$", "", s)
+    # If an Arabic character or bracket slipped in mid-string (e.g. url]حمل), cut right before it
+    m = re.match(r"^(https?://[^\s<>\"'\]\)`\u0600-\u06FF]+)", s)
+    if m:
+        s = re.sub(r"[\]\)>\"'`،؛؟!.,:;]+$", "", m.group(1))
+    return s.strip()
+
+
+def extract_clean_urls(text: str) -> list[str]:
+    """Extracts sanitized http/https URLs from mixed Arabic/English prompts like `[url]حمل هذا الفيديو`."""
+    raw_matches = re.findall(r"https?://[^\s<>\"'\]\)`\u0600-\u06FF]+", text or "")
+    out: list[str] = []
+    for raw in raw_matches:
+        clean = sanitize_media_url(raw)
+        if clean and clean not in out:
+            out.append(clean)
+    return out
+
+
+def _strip_tracking_params(url: str) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    if not parsed.query:
+        return url
+    pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+    kept = [(k, v) for k, v in pairs if k.lower() not in _TRACKING_PARAMS]
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(kept), ""))
+
+
+def _is_youtube_url(url: str) -> bool:
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return host in {"youtu.be", "youtube.com"} or host.endswith((".youtu.be", ".youtube.com"))
 
 
 def _format_bytes(size_bytes: int | None) -> str:
@@ -32,6 +81,12 @@ def sort_qualities_smallest_to_largest(formats: list[dict[str, Any]], duration_s
     for fmt in formats or []:
         if not isinstance(fmt, dict):
             continue
+        ext = str(fmt.get("ext") or "").lower()
+        fmt_note = str(fmt.get("format_note") or "").lower()
+        fmt_desc = str(fmt.get("format") or "").lower()
+        fmt_id_str = str(fmt.get("format_id") or "").lower()
+        if ext == "mhtml" or "storyboard" in fmt_note or "storyboard" in fmt_desc or "storyboard" in fmt_id_str:
+            continue
         vcodec = str(fmt.get("vcodec") or "none")
         acodec = str(fmt.get("acodec") or "none")
         sz = int(fmt.get("filesize") or fmt.get("filesize_approx") or 0)
@@ -40,8 +95,10 @@ def sort_qualities_smallest_to_largest(formats: list[dict[str, Any]], duration_s
         if vcodec == "none" and acodec != "none":
             best_audio_bytes = max(best_audio_bytes, sz)
             continue
+        if vcodec == "none":
+            continue
         height = int(fmt.get("height") or 0)
-        if height <= 0:
+        if height < 144:
             continue
         prev = by_height.get(height)
         if prev is None or sz > int(prev.get("_raw_vsize") or 0):
@@ -104,7 +161,7 @@ def sort_qualities_smallest_to_largest(formats: list[dict[str, Any]], duration_s
     return ladder
 
 
-def _ytdlp_opts(use_safari_cookies: bool = False) -> dict[str, Any]:
+def _ytdlp_opts(use_safari_cookies: bool = False, player_client: str | None = None) -> dict[str, Any]:
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -112,7 +169,11 @@ def _ytdlp_opts(use_safari_cookies: bool = False) -> dict[str, Any]:
         "concurrent_fragment_downloads": 1,
         "buffersize": 1024 * 64,
         "http_chunk_size": 1024 * 1024,
+        "retries": 3,
+        "fragment_retries": 3,
     }
+    if player_client:
+        opts["extractor_args"] = {"youtube": {"player_client": [player_client]}}
     ffmpeg = get_ffmpeg_bin()
     if ffmpeg:
         opts["ffmpeg_location"] = str(Path(ffmpeg).parent)
@@ -151,8 +212,8 @@ def parse_quality_selection(
     text: str,
     qualities: list[dict[str, Any]] | None = None,
 ) -> str | None:
-    """Parses natural Arabic/English quality reply (e.g. '1080p', 'أعلى دقة', 'صوت فقط') into format_id."""
-    low = (text or "").strip().lower()
+    """Parses natural Arabic/English quality reply (including Eastern Arabic digits like '٢٤٠!!') into format_id."""
+    low = normalize_arabic_numerals(text or "").strip().lower()
     if not low:
         return None
     if any(k in low for k in ("mp3", "صوت mp3")):
@@ -161,7 +222,7 @@ def parse_quality_selection(
         return "audio_m4a"
     if any(k in low for k in ("4k", "2160")):
         return "h:2160"
-    m_height = re.search(r"\b(144|240|360|480|720|1080|1440|2160)\s*p?\b", low)
+    m_height = re.search(r"(?<!\d)(144|240|360|480|720|1080|1440|2160)(?:\s*p)?(?!\d)", low)
     if m_height:
         return f"h:{int(m_height.group(1))}"
     if any(k in low for k in ("أعلى دقة", "اعلى دقة", "أعلى جودة", "اعلى جودة", "أفضل جودة", "افضل جودة", "best", "highest", "full hd")):
@@ -176,21 +237,64 @@ def parse_quality_selection(
     return None
 
 
-def probe_media_url(url: str, *, use_safari_cookies: bool = False) -> dict[str, Any]:
-    """Probes any public URL via yt-dlp after strict SSRF validation."""
-    safe_url = validate_public_url(url)
+def _run_ytdlp_with_fallback(
+    url: str,
+    *,
+    use_safari_cookies: bool,
+    build_opts: Callable[[str | None, bool], dict[str, Any]],
+    runner: Callable[[Any, str], Any],
+) -> tuple[Any, str]:
     import yt_dlp
 
-    opts = {**_ytdlp_opts(use_safari_cookies), "skip_download": True}
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(safe_url, download=False)
+    clean_url = _strip_tracking_params(url)
+    clients: list[str | None] = ["ios", "android", "tv_embedded", "web"] if _is_youtube_url(url) else [None]
+    attempts: list[tuple[str, str | None, bool]] = [(url, c, use_safari_cookies) for c in clients]
+    if clean_url != url:
+        attempts.extend((clean_url, c, use_safari_cookies) for c in clients[:2])
+    if not use_safari_cookies:
+        attempts.append((clean_url, clients[0], True))
+
+    last_exc: Exception | None = None
+    for idx, (cand_url, client_name, cookies_flag) in enumerate(attempts):
+        opts = build_opts(client_name, cookies_flag)
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                return runner(ydl, cand_url), cand_url
+        except (yt_dlp.utils.DownloadError, OSError, RuntimeError, ValueError, TypeError) as exc:
+            last_exc = exc
+            msg = str(exc).lower()
+            is_block_or_unavail = any(
+                tok in msg
+                for tok in ("sign in", "bot", "cookies", "unavailable", "forbidden", "403", "429", "private", "extract")
+            )
+            # Only retry with Safari cookies at the end if block/bot-check occurred, or continue client fallback
+            if idx < len(attempts) - 1 and (attempts[idx + 1][2] == cookies_flag or is_block_or_unavail):
+                continue
+            break
+    assert last_exc is not None
+    raise last_exc
+
+
+def probe_media_url(url: str, *, use_safari_cookies: bool = False) -> dict[str, Any]:
+    """Probes any public URL via yt-dlp with multi-client fallback after strict SSRF validation."""
+    safe_url = validate_public_url(sanitize_media_url(url))
+
+    def _build(client_name: str | None, cookies_flag: bool) -> dict[str, Any]:
+        return {**_ytdlp_opts(cookies_flag, client_name), "skip_download": True}
+
+    info, used_url = _run_ytdlp_with_fallback(
+        safe_url,
+        use_safari_cookies=use_safari_cookies,
+        build_opts=_build,
+        runner=lambda ydl, u: ydl.extract_info(u, download=False),
+    )
     if not isinstance(info, dict):
         raise TypeError("Could not extract media metadata.")
     duration = float(info["duration"]) if info.get("duration") else None
     qualities = sort_qualities_smallest_to_largest(list(info.get("formats") or []), duration_sec=duration)
     return {
         "ok": True,
-        "url": safe_url,
+        "url": used_url,
         "title": str(info.get("title") or "Untitled Media"),
         "uploader": str(info.get("uploader") or info.get("channel") or ""),
         "duration_sec": duration,
@@ -245,10 +349,19 @@ def download_media_url(
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Streams downloaded media directly to disk via yt-dlp (<100MB RAM) and remuxes MP4 cleanly."""
-    safe_url = validate_public_url(url)
-    import yt_dlp
+    safe_url = validate_public_url(sanitize_media_url(url))
 
-    dest_dir = (output_dir or (Path.home() / "Library" / "Application Support" / "Rhenium" / "media_library" / "downloads")).resolve()
+    override_data = os.environ.get("RHENIUM_DATA_DIR")
+    default_base = (
+        Path(override_data).expanduser()
+        if override_data
+        else (
+            Path.home() / "Library" / "Application Support" / "Rhenium"
+            if sys.platform == "darwin"
+            else Path.home() / ".local" / "share" / "rhenium"
+        )
+    )
+    dest_dir = (output_dir or (default_base / "media_library")).resolve()
     dest_dir.mkdir(parents=True, exist_ok=True)
     selector, audio_only, audio_codec = _selector_for_format(format_id)
 
@@ -273,20 +386,31 @@ def download_media_url(
 
     with tempfile.TemporaryDirectory(prefix="rhen_dl_", dir=str(dest_dir)) as tmp_dir:
         tmp_root = Path(tmp_dir)
-        opts: dict[str, Any] = {
-            **_ytdlp_opts(use_safari_cookies),
-            "format": selector,
-            "outtmpl": str(tmp_root / "media.%(ext)s"),
-            "progress_hooks": [_hook],
-        }
-        if audio_only and audio_codec:
-            opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": audio_codec, "preferredquality": "192"}]
-        else:
-            opts["merge_output_format"] = "mp4"
 
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(safe_url, download=True)
-            raw_path = Path(ydl.prepare_filename(info))
+        def _build_dl(client_name: str | None, cookies_flag: bool) -> dict[str, Any]:
+            opts: dict[str, Any] = {
+                **_ytdlp_opts(cookies_flag, client_name),
+                "format": selector,
+                "outtmpl": str(tmp_root / "media.%(ext)s"),
+                "progress_hooks": [_hook],
+            }
+            if audio_only and audio_codec:
+                opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": audio_codec, "preferredquality": "192"}]
+            else:
+                opts["merge_output_format"] = "mp4"
+            return opts
+
+        def _run_dl(ydl: Any, cand_url: str) -> tuple[dict[str, Any], Path]:
+            extracted = ydl.extract_info(cand_url, download=True)
+            prep = Path(ydl.prepare_filename(extracted))
+            return extracted, prep
+
+        (info, raw_path), used_url = _run_ytdlp_with_fallback(
+            safe_url,
+            use_safari_cookies=use_safari_cookies,
+            build_opts=_build_dl,
+            runner=_run_dl,
+        )
 
         real_title = str((info.get("title") if isinstance(info, dict) else None) or "Rhenium Media").strip()
         if audio_only and audio_codec:
@@ -311,7 +435,7 @@ def download_media_url(
 
     return {
         "ok": True,
-        "url": safe_url,
+        "url": used_url,
         "title": real_title,
         "duration_sec": float(info["duration"]) if isinstance(info, dict) and info.get("duration") else None,
         "file_path": str(final_path),

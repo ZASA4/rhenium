@@ -30,9 +30,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     paths.ensure_dirs()
     crypto_store.get_key()
     db.init_db()
+    video.reset_download_locks()
+    video.cleanup_stale_download_debris()
     vault = MemoryVault(vault_dir=paths.DATA_DIR)
     SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR)
     yield
+    video.reset_download_locks()
     incognito.wipe_all()
     db.checkpoint()
     vault.checkpoint_and_close()
@@ -259,6 +262,55 @@ async def api_models_pull(req: ModelPullRequest) -> StreamingResponse:
 @app.post("/api/models/pull/cancel")
 def api_models_pull_cancel(req: ModelPullRequest) -> dict[str, Any]:
     return models.cancel_ollama_pull(req.tag.strip())
+
+
+@app.post("/api/models/cancel/{model_id}")
+def api_models_cancel(model_id: str) -> dict[str, Any]:
+    return video.cancel_download(model_id)
+
+
+@app.post("/api/models/upgrade-ytdlp")
+async def api_models_upgrade_ytdlp() -> dict[str, Any]:
+    return await asyncio.to_thread(models.upgrade_ytdlp)
+
+
+class HfInstallRequest(BaseModel):
+    repo_id: str = Field(min_length=3, max_length=160)
+    kind: str = "image"
+
+
+@app.post("/api/models/hf/install")
+async def api_models_hf_install(req: HfInstallRequest) -> StreamingResponse:
+    return StreamingResponse(
+        video.register_and_download_custom_hf(req.repo_id.strip(), kind=req.kind),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
+    )
+
+
+class RecipeUpsertRequest(BaseModel):
+    id: str | None = None
+    name: str = Field(min_length=1, max_length=120)
+    kind: str = "video"
+    prompt_template: str = Field(min_length=1, max_length=1500)
+    params: dict[str, Any] = {}
+
+
+@app.get("/api/vault/recipes")
+def api_vault_recipes_list() -> dict[str, Any]:
+    return {"recipes": MemoryVault(vault_dir=paths.DATA_DIR).list_recipes()}
+
+
+@app.post("/api/vault/recipes")
+def api_vault_recipes_upsert(req: RecipeUpsertRequest) -> dict[str, Any]:
+    return MemoryVault(vault_dir=paths.DATA_DIR).upsert_recipe(
+        req.id, req.name, req.kind, req.prompt_template, req.params
+    )
+
+
+@app.delete("/api/vault/recipes/{rid}")
+def api_vault_recipes_delete(rid: str) -> dict[str, Any]:
+    return {"ok": MemoryVault(vault_dir=paths.DATA_DIR).delete_recipe(rid), "id": rid}
 
 
 @app.delete("/api/models/ollama/{tag:path}")
@@ -959,7 +1011,7 @@ async def api_media_download(model_id: str) -> StreamingResponse:
 
 @app.post("/api/media/models/{model_id}/cancel")
 def api_media_cancel(model_id: str) -> dict[str, Any]:
-    return {"ok": video.cancel_download(model_id)}
+    return video.cancel_download(model_id)
 
 
 @app.delete("/api/media/models/{model_id}")
@@ -1147,11 +1199,10 @@ async def api_media_download_url(req: MediaDownloadRequest) -> StreamingResponse
 
         def worker() -> dict[str, Any]:
             paths.ensure_dirs()
-            dl_dir = paths.MEDIA_DIR / "downloads"
             return download_media_url(
                 req.url,
                 format_id=req.format_id,
-                output_dir=dl_dir,
+                output_dir=paths.MEDIA_DIR,
                 use_safari_cookies=req.use_safari_cookies,
                 progress_cb=on_prog,
             )
@@ -1171,16 +1222,18 @@ async def api_media_download_url(req: MediaDownloadRequest) -> StreamingResponse
             lib_name = src_file.name
             dest_lib = paths.MEDIA_DIR / lib_name
             if src_file.resolve() != dest_lib.resolve():
-                shutil.copy2(src_file, dest_lib)
+                shutil.move(str(src_file), str(dest_lib))
             media = db.add_media(
                 "video",
                 lib_name,
                 res.get("title") or req.url,
                 {
                     "source": "downloaded",
-                    "source_url": req.url,
+                    "media_type": "download",
+                    "source_url": res.get("url") or req.url,
                     "media_subkind": res["kind"],
                     "format_id": res["format_id"],
+                    "quality": res["format_id"],
                     "duration_sec": res.get("duration_sec"),
                     "size_bytes": res.get("size_bytes"),
                 },
@@ -1232,6 +1285,22 @@ async def api_media_remove_music(req: RemoveMusicRequest) -> dict[str, Any]:
         "video_stream_copied": res["video_stream_copied"],
         "demucs_available": res["demucs_available"],
     }
+
+
+@app.get("/api/library")
+def api_library_list(media_type: str | None = None) -> dict[str, Any]:
+    items = db.list_media()
+    if media_type and media_type != "all":
+        items = [i for i in items if i.get("media_type") == media_type]
+    return {"items": items}
+
+
+@app.get("/api/library/{item_id}/file")
+def api_library_file(item_id: str) -> FileResponse:
+    item = db.media_item(item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Library item not found.")
+    return _serve(paths.MEDIA_DIR, item["file_name"])
 
 
 @app.delete("/api/media/vault/{mid}")

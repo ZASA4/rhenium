@@ -36,7 +36,7 @@ export interface ModelInfo {
   ollama_tag?: string;
   name: string;
   family: string;
-  category: "chat" | "video" | "image";
+  category: "chat" | "video" | "image" | "audio";
   provider: string;
   ram_gb: number;
   size_bytes?: number;
@@ -131,6 +131,17 @@ export interface MessageVariant {
     qualities: DownloadQualityOption[];
   };
   savedMedia?: MediaItem;
+  activeDownload?: {
+    url: string;
+    label?: string;
+    percent: number | null;
+    status: string;
+  };
+  downloadError?: {
+    url: string;
+    format_id?: string;
+    message: string;
+  };
   offlineInfo?: {
     reason: string;
     message: string;
@@ -171,12 +182,18 @@ export interface ConversationDetail extends ConversationSummary {
 export interface MediaItem {
   id: string;
   kind: "video" | "image";
+  media_type?: "download" | "video" | "image" | "no_music";
   file_name: string;
   url: string;
+  legacy_url?: string;
   prompt: string;
   meta: {
     model_id?: string;
     source?: string;
+    media_type?: string;
+    media_subkind?: string;
+    quality?: string;
+    format_id?: string;
     is_neural?: boolean | null;
     render_mode?: string;
     tier_label?: string;

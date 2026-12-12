@@ -97,7 +97,8 @@ def test_interactive_chat_downloader_probes_saves_by_real_title_and_zero_trace_d
     monkeypatch.setattr("rhenium_stack.media_downloader._remux_safari_mp4", lambda src, dst: src)
 
     # Step A: User asks to download without specifying quality -> intercepts BEFORE Ollama, asks quality
-    chat._PENDING_DOWNLOADS.clear()
+    from rhenium_stack.memory_vault import MemoryVault
+    MemoryVault(vault_dir=paths.DATA_DIR).clear_pending_download("conv_dl_1")
     with client.stream(
         "POST",
         "/api/chat/stream",

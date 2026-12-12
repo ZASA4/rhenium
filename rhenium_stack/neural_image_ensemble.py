@@ -281,12 +281,18 @@ def _run_diffusers_image(
     gen = torch.Generator(device="cpu").manual_seed(int(seed) & 0x7FFFFFFF)
 
     pipe = None
+    has_fp16 = any(weights_path.rglob("*.fp16.safetensors"))
+    has_fp32 = any(
+        f.name.endswith(".safetensors") and ".fp16." not in f.name
+        for f in weights_path.rglob("*.safetensors")
+    )
+    fp16_kw: dict[str, Any] = {"variant": "fp16"} if (has_fp16 and not has_fp32) else {}
     try:
         if reference_image is not None:
             ref_img = Image.open(reference_image).convert("RGB").resize((width, height))
             if model_id == "instruct-pix2pix-local" or "instruct" in str(weights_path).lower():
                 pipe = diffusers.StableDiffusionInstructPix2PixPipeline.from_pretrained(
-                    str(weights_path), torch_dtype=dtype, safety_checker=None
+                    str(weights_path), torch_dtype=dtype, safety_checker=None, **fp16_kw
                 ).to(device)
                 result = pipe(
                     prompt=prompt,
@@ -298,7 +304,7 @@ def _run_diffusers_image(
                 )
             else:
                 pipe = diffusers.AutoPipelineForImage2Image.from_pretrained(
-                    str(weights_path), torch_dtype=dtype
+                    str(weights_path), torch_dtype=dtype, **fp16_kw
                 ).to(device)
                 result = pipe(
                     prompt=prompt,
@@ -315,7 +321,7 @@ def _run_diffusers_image(
             result = pipe(prompt=prompt, width=width, height=height, num_inference_steps=4, guidance_scale=0.0, generator=gen)
         else:
             pipe = diffusers.AutoPipelineForText2Image.from_pretrained(
-                str(weights_path), torch_dtype=dtype
+                str(weights_path), torch_dtype=dtype, **fp16_kw
             ).to(device)
             steps = 4 if "turbo" in model_id else 20
             guidance = 0.0 if "turbo" in model_id else 7.0

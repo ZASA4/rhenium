@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import importlib.util
 import json
 import math
@@ -41,14 +42,68 @@ MARKER = ".rhenium_complete.json"
 CATALOG: dict[str, dict[str, Any]] = {
     "ltx-video-2b": {"name": "LTX-Video 2B", "kind": "video", "repo": "Lightricks/LTX-Video", "allow": r"^(model_index\.json|scheduler/|text_encoder/|tokenizer/|transformer/|vae/)", "pipeline": "LTXPipeline", "i2v": "LTXImageToVideoPipeline", "ram_gb": 8.0},
     "wan2.1-t2v-1.3b": {"name": "Wan2.1-T2V-1.3B", "kind": "video", "repo": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", "allow": r".*", "pipeline": "WanPipeline", "i2v": None, "ram_gb": 8.0},
-    "flux-1-schnell-local": {"name": "FLUX.1-schnell", "kind": "image", "repo": "black-forest-labs/FLUX.1-schnell", "allow": r"^(model_index\.json|scheduler/|text_encoder|tokenizer|transformer/|vae/)", "pipeline": "FluxPipeline", "i2v": None, "ram_gb": 12.0},
+    "flux-1-schnell-local": {
+        "name": "FLUX.1-schnell",
+        "kind": "image",
+        "repo": "dhairyashil/FLUX.1-schnell-mflux-4bit",
+        "allow": r".*",
+        "allow_patterns": ["*.json", "*/*.json", "*/*.txt", "tokenizer*/*", "scheduler/*", "*.safetensors", "*/*.safetensors"],
+        "ignore_patterns": ["*.onnx*", "*.bin", "*.ckpt", "*.msgpack", "*flax*"],
+        "pipeline": "FluxPipeline",
+        "i2v": None,
+        "ram_gb": 9.0,
+        "open_licenses": ("apache", "mit", "openrail", "creativeml", "other", "unknown"),
+    },
 }
 
 EXTRA_ENGINES: dict[str, dict[str, Any]] = {
-    "rhenium-cinema-stack": {"name": "RHENIUM Cinema Stack", "kind": "video", "repo": "local", "allow": "", "pipeline": "cinema_stack", "i2v": "cinema_stack", "ram_gb": 6.5, "cinema_stack": True},
-    "sdxl-turbo-local": {"name": "SDXL-Turbo", "kind": "image", "repo": "stabilityai/sdxl-turbo", "allow": r"^(model_index\.json|scheduler/|text_encoder/|text_encoder_2/|tokenizer/|tokenizer_2/|unet/diffusion_pytorch_model\.safetensors|unet/config\.json|vae/diffusion_pytorch_model\.safetensors|vae/config\.json)", "pipeline": "AutoPipelineForText2Image", "i2v": "AutoPipelineForImage2Image", "ram_gb": 6.5, "open_licenses": ("apache", "mit", "openrail", "creativeml", "other", "sai", "unknown")},
-    "instruct-pix2pix-local": {"name": "InstructPix2Pix (Photo Edit)", "kind": "image", "repo": "timbrooks/instruct-pix2pix", "allow": r"^(model_index\.json|scheduler/|text_encoder/|tokenizer/|unet/diffusion_pytorch_model\.safetensors|unet/config\.json|vae/diffusion_pytorch_model\.safetensors|vae/config\.json)", "pipeline": "StableDiffusionInstructPix2PixPipeline", "i2v": "StableDiffusionInstructPix2PixPipeline", "ram_gb": 5.5, "open_licenses": ("apache", "mit", "openrail", "creativeml", "other", "unknown")},
-    "htdemucs-vocal": {"name": "Demucs Neural Studio (htdemucs)", "kind": "audio", "repo": "facebook/htdemucs", "allow": r".*", "pipeline": "demucs", "i2v": None, "ram_gb": 1.5, "open_licenses": ("apache", "mit", "bsd", "other", "unknown")},
+    "rhenium-cinema-stack": {
+        "name": "RHENIUM Cinema Stack",
+        "kind": "video",
+        "repo": "stabilityai/sdxl-turbo",
+        "allow": "",
+        "pipeline": "cinema_stack",
+        "i2v": "cinema_stack",
+        "ram_gb": 6.5,
+        "cinema_stack": True,
+    },
+    "sdxl-turbo-local": {
+        "name": "SDXL-Turbo",
+        "kind": "image",
+        "repo": "stabilityai/sdxl-turbo",
+        "allow": r"^(model_index\.json|scheduler/|text_encoder/|text_encoder_2/|tokenizer/|tokenizer_2/|unet/diffusion_pytorch_model\.fp16\.safetensors|unet/config\.json|vae/diffusion_pytorch_model\.fp16\.safetensors|vae/config\.json)",
+        "allow_patterns": ["model_index.json", "*/*.json", "*/*.txt", "tokenizer*/*", "scheduler/*", "*/*.fp16.safetensors"],
+        "ignore_patterns": ["*.onnx*", "*.bin", "*.ckpt", "*.msgpack", "*flax*", "vae_decoder/*", "vae_encoder/*", "sd_xl_turbo_1.0_fp16.safetensors"],
+        "pipeline": "AutoPipelineForText2Image",
+        "i2v": "AutoPipelineForImage2Image",
+        "ram_gb": 6.5,
+        "open_licenses": ("apache", "mit", "openrail", "creativeml", "other", "sai", "unknown"),
+    },
+    "instruct-pix2pix-local": {
+        "name": "InstructPix2Pix (Photo Edit)",
+        "kind": "image",
+        "repo": "timbrooks/instruct-pix2pix",
+        "allow": r"^(model_index\.json|scheduler/|text_encoder/|tokenizer/|unet/diffusion_pytorch_model\.fp16\.safetensors|unet/config\.json|vae/diffusion_pytorch_model\.fp16\.safetensors|vae/config\.json)",
+        "allow_patterns": ["model_index.json", "*/*.json", "*/*.txt", "tokenizer*/*", "scheduler/*", "*/*.fp16.safetensors"],
+        "ignore_patterns": ["*.ckpt", "*.bin", "*.onnx*", "*.msgpack", "*flax*", "safety_checker/*"],
+        "pipeline": "StableDiffusionInstructPix2PixPipeline",
+        "i2v": "StableDiffusionInstructPix2PixPipeline",
+        "ram_gb": 2.7,
+        "open_licenses": ("apache", "mit", "openrail", "creativeml", "other", "unknown"),
+    },
+    "htdemucs-vocal": {
+        "name": "Demucs Neural Studio (htdemucs)",
+        "kind": "audio",
+        "repo": "dl.fbaipublicfiles.com/demucs/htdemucs",
+        "direct_url": "https://dl.fbaipublicfiles.com/demucs/hybrid_transformer/955717e8-8726e21a.th",
+        "direct_filename": "955717e8-8726e21a.th",
+        "target_dir_kind": "demucs",
+        "allow": r".*",
+        "pipeline": "demucs",
+        "i2v": None,
+        "ram_gb": 0.2,
+        "open_licenses": ("apache", "mit", "bsd", "other", "unknown"),
+    },
 }
 
 
@@ -97,6 +152,7 @@ MEDIA_EXT = {".mp4": "video", ".mov": "video", ".m4v": "video", ".png": "image",
 MAX_IMPORT_BYTES = 2 * 1024 ** 3
 
 _JOBS: dict[str, dict[str, Any]] = {}
+_DL_LOCK = threading.Lock()
 _DOWNLOAD_CANCEL: dict[str, threading.Event] = {}
 _DOWNLOADING: set[str] = set()
 
@@ -106,11 +162,59 @@ def weights_root() -> Path:
 
 
 def weights_dir(model_id: str) -> Path:
+    spec = _get_spec(model_id)
+    if spec and spec.get("target_dir_kind") == "demucs":
+        return paths.DATA_DIR / "models" / "demucs"
     return weights_root() / model_id
 
 
 def weights_installed(model_id: str) -> bool:
-    return (weights_dir(model_id) / MARKER).is_file()
+    if model_id == "rhenium-cinema-stack":
+        return weights_installed("sdxl-turbo-local") or weights_installed("flux-1-schnell-local")
+    wdir = weights_dir(model_id)
+    if (wdir / MARKER).is_file():
+        return True
+    spec = _get_spec(model_id)
+    if spec and spec.get("direct_filename") and (wdir / str(spec["direct_filename"])).is_file():
+        return True
+    return False
+
+
+def cleanup_stale_download_debris(model_id: str | None = None) -> int:
+    """Removes stale .part, .incomplete, and bloated .onnx/.onnx_data cache files."""
+    roots = [weights_dir(model_id)] if model_id else [weights_root(), paths.DATA_DIR / "models" / "demucs"]
+    removed = 0
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for f in root.rglob("*"):
+            if not f.is_file():
+                continue
+            low = f.name.lower()
+            if low.endswith((".part", ".incomplete", ".onnx", ".onnx_data")):
+                f.unlink(missing_ok=True)
+                removed += 1
+    return removed
+
+
+def reset_download_locks() -> None:
+    """Clears any stale/orphaned in-progress download locks on boot."""
+    with _DL_LOCK:
+        for ev in _DOWNLOAD_CANCEL.values():
+            ev.set()
+        _DOWNLOAD_CANCEL.clear()
+        _DOWNLOADING.clear()
+
+
+def _matches_patterns(filename: str, spec: dict[str, Any]) -> bool:
+    allow_patterns = spec.get("allow_patterns")
+    ignore_patterns = spec.get("ignore_patterns") or []
+    if ignore_patterns and any(fnmatch.fnmatch(filename, pat) for pat in ignore_patterns):
+        return False
+    if allow_patterns:
+        return any(fnmatch.fnmatch(filename, pat) for pat in allow_patterns)
+    allow_re = spec.get("allow") or ".*"
+    return bool(re.search(allow_re, filename))
 
 
 def runtime_available() -> bool:
@@ -129,9 +233,9 @@ def _status_entry(mid: str, spec: dict[str, Any]) -> dict[str, Any]:
             "provider": "RHENIUM Neural Ensemble", "ram_gb": spec["ram_gb"],
             "status": "neural-ready" if (sdxl_ready and runtime_available()) else "not-installed",
             "weights_installed": sdxl_ready,
-            "runtime_installed": runtime_available(), "downloading": False, "license": "Apache 2.0",
+            "runtime_installed": runtime_available(), "downloading": mid in _DOWNLOADING, "license": "Apache 2.0",
             "repo": spec["repo"],
-            "description": "Multi-Model Cinema Stack (Qwen2.5 Director + Neural Keyframes + Arabic Voiceover + FFmpeg H.264/AAC).",
+            "description": "Multi-Model Cinema Stack (Qwen2.5 Director + SDXL-Turbo FP16 + Arabic Voiceover + FFmpeg H.264/AAC).",
             "capabilities": ["t2v", "camera", "seed_lock", "arabic_voiceover"],
         }
     installed = weights_installed(mid)
@@ -139,14 +243,19 @@ def _status_entry(mid: str, spec: dict[str, Any]) -> dict[str, Any]:
     status = "neural-ready" if installed and rt_ok else "runtime-missing" if installed else "not-installed"
     return {
         "id": mid, "name": spec["name"], "family": spec["kind"], "category": spec["kind"],
-        "provider": "HuggingFace Hub", "ram_gb": spec["ram_gb"], "status": status, "weights_installed": installed,
+        "provider": "PyTorch CDN" if spec.get("direct_url") else "HuggingFace Hub",
+        "ram_gb": spec["ram_gb"], "status": status, "weights_installed": installed,
         "runtime_installed": rt_ok, "downloading": mid in _DOWNLOADING,
         "repo": spec["repo"],
-        "license": "Open Weights (verified against model card at download time)",
+        "license": "MIT / Official CDN" if spec.get("direct_url") else "Open Weights (verified against model card at download time)",
         "description": {
             "neural-ready": "Ready for local generation.",
             "runtime-missing": "Weights installed; install local mlx or diffusers runtime to execute.",
-            "not-installed": f"Download official weights from HuggingFace ({spec['repo']}).",
+            "not-installed": (
+                "Download official Meta Demucs htdemucs checkpoint (~80 MB)."
+                if spec.get("direct_url")
+                else f"Download official weights from HuggingFace ({spec['repo']})."
+            ),
         }[status],
         "capabilities": (
             ["t2v", "i2v", "camera", "seed_lock", "framepack"] if spec["kind"] == "video"
@@ -166,30 +275,148 @@ def extra_catalog_status() -> list[dict[str, Any]]:
 
 # ---------------------------------------------------------------- weights manager (SSE)
 
-def cancel_download(model_id: str) -> bool:
-    ev = _DOWNLOAD_CANCEL.get(model_id)
-    if ev:
-        ev.set()
-    return ev is not None
+def cancel_download(model_id: str) -> dict[str, Any]:
+    with _DL_LOCK:
+        ev = _DOWNLOAD_CANCEL.get(model_id)
+        if ev:
+            ev.set()
+        was_active = model_id in _DOWNLOADING or ev is not None
+        _DOWNLOADING.discard(model_id)
+        if model_id == "rhenium-cinema-stack":
+            sdxl_ev = _DOWNLOAD_CANCEL.get("sdxl-turbo-local")
+            if sdxl_ev:
+                sdxl_ev.set()
+            _DOWNLOADING.discard("sdxl-turbo-local")
+    cleanup_stale_download_debris(model_id)
+    if model_id == "rhenium-cinema-stack":
+        cleanup_stale_download_debris("sdxl-turbo-local")
+    return {"ok": True, "cancelled": was_active, "model_id": model_id}
 
 
 def _sse(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+async def _stream_direct_url_download(
+    model_id: str,
+    spec: dict[str, Any],
+    cancel: threading.Event,
+    client_factory: Callable[[], httpx.AsyncClient] | None = None,
+) -> AsyncIterator[str]:
+    target = weights_dir(model_id)
+    target.mkdir(parents=True, exist_ok=True)
+    cleanup_stale_download_debris(model_id)
+    direct_url = str(spec["direct_url"])
+    filename = str(spec.get("direct_filename") or Path(direct_url).name or "weights.bin")
+    dest = (target / filename).resolve()
+    part = dest.with_name(dest.name + ".part")
+    client = client_factory() if client_factory else httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=15.0), follow_redirects=True)
+    async with client:
+        headers: dict[str, str] = {}
+        existing_part = part.stat().st_size if part.is_file() else 0
+        mode = "wb"
+        if existing_part > 0:
+            headers["Range"] = f"bytes={existing_part}-"
+            mode = "ab"
+        async with client.stream("GET", direct_url, headers=headers) as resp:
+            if resp.status_code == 416:
+                part.unlink(missing_ok=True)
+                existing_part = 0
+                mode = "wb"
+            else:
+                resp.raise_for_status()
+            content_len = int(resp.headers.get("content-length") or 0)
+            total = (existing_part + content_len) if (resp.status_code == 206 and content_len) else content_len
+            done_bytes = existing_part if resp.status_code == 206 else 0
+            if resp.status_code != 206:
+                mode = "wb"
+            yield _sse("plan", {"model_id": model_id, "repo": spec["repo"], "license": "MIT", "files": 1, "total_bytes": total})
+            dl_started = time.monotonic()
+            last = -1.0
+            with open(part, mode) as fh:
+                async for chunk in resp.aiter_bytes(1 << 18):
+                    if cancel.is_set():
+                        part.unlink(missing_ok=True)
+                        yield _sse("cancelled", {"model_id": model_id, "bytes": done_bytes})
+                        return
+                    fh.write(chunk)
+                    done_bytes += len(chunk)
+                    now = time.monotonic()
+                    if last < 0 or now - last > 0.15:
+                        last = now
+                        elapsed = max(0.05, now - dl_started)
+                        speed_mbps = round((done_bytes * 8.0) / (elapsed * 1_000_000.0), 2)
+                        pct = round(100 * done_bytes / total, 1) if total > 0 else None
+                        yield _sse("progress", {
+                            "model_id": model_id,
+                            "bytes": done_bytes,
+                            "total_bytes": total,
+                            "downloaded_mb": round(done_bytes / (1024 * 1024), 2),
+                            "total_mb": round(total / (1024 * 1024), 2) if total else None,
+                            "speed_mbps": speed_mbps,
+                            "percent": pct,
+                            "file": filename,
+                        })
+        part.replace(dest)
+        (target / MARKER).write_text(json.dumps({"license": "MIT", "repo": spec["repo"], "bytes": dest.stat().st_size, "at": time.time()}))
+        yield _sse("done", {"model_id": model_id, "bytes": dest.stat().st_size, "license": "MIT", "percent": 100.0})
+
+
 async def download_weights(model_id: str, client_factory: Callable[[], httpx.AsyncClient] | None = None) -> AsyncIterator[str]:
     spec = _get_spec(model_id)
-    if not spec or spec.get("cinema_stack"):
+    if not spec:
         yield _sse("error", {"code": "unknown_model", "message": "Unknown downloadable model."})
         return
-    if model_id in _DOWNLOADING:
-        yield _sse("error", {"code": "already_downloading", "message": "Download already in progress."})
-        return
-    cancel = _DOWNLOAD_CANCEL[model_id] = threading.Event()
-    _DOWNLOADING.add(model_id)
+    with _DL_LOCK:
+        if model_id in _DOWNLOADING:
+            yield _sse("error", {"code": "already_downloading", "message": "Download already in progress."})
+            return
+        cancel = _DOWNLOAD_CANCEL[model_id] = threading.Event()
+        _DOWNLOADING.add(model_id)
+
     target = weights_dir(model_id)
     try:
+        if spec.get("cinema_stack"):
+            from . import models as app_models
+            yield _sse("plan", {"model_id": model_id, "repo": "stabilityai/sdxl-turbo", "license": "Apache 2.0", "files": 18, "total_bytes": 0})
+            if not weights_installed("sdxl-turbo-local"):
+                async for ev_chunk in download_weights("sdxl-turbo-local", client_factory=client_factory):
+                    if cancel.is_set():
+                        cancel_download("sdxl-turbo-local")
+                        yield _sse("cancelled", {"model_id": model_id, "bytes": 0})
+                        return
+                    if ev_chunk.startswith("event: error"):
+                        yield ev_chunk
+                        return
+                    if ev_chunk.startswith("event: done"):
+                        continue
+                    yield ev_chunk.replace('"sdxl-turbo-local"', f'"{model_id}"')
+            ffmpeg_ok = bool(get_ffmpeg_bin())
+            ollama_online, _ = app_models._probe_ollama()
+            yield _sse("progress", {
+                "model_id": model_id,
+                "bytes": 1,
+                "total_bytes": 1,
+                "percent": 100.0,
+                "file": f"Cinema Stack verified (FFmpeg={'OK' if ffmpeg_ok else 'Missing'}, Ollama={'Online' if ollama_online else 'Offline'})",
+            })
+            yield _sse("done", {
+                "model_id": model_id,
+                "bytes": 0,
+                "license": "Apache 2.0",
+                "percent": 100.0,
+                "ffmpeg_ok": ffmpeg_ok,
+                "ollama_online": ollama_online,
+            })
+            return
+
+        if spec.get("direct_url"):
+            async for chunk in _stream_direct_url_download(model_id, spec, cancel, client_factory=client_factory):
+                yield chunk
+            return
+
         target.mkdir(parents=True, exist_ok=True)
+        cleanup_stale_download_debris(model_id)
         client = client_factory() if client_factory else httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=15.0), follow_redirects=True)
         async with client:
             info = (await client.get(f"{HF_BASE}/api/models/{spec['repo']}?blobs=true")).raise_for_status().json()
@@ -198,8 +425,11 @@ async def download_weights(model_id: str, client_factory: Callable[[], httpx.Asy
                 raw_lic = raw_lic[0] if raw_lic else "unknown"
             license_id = str(raw_lic)
             allowed_licenses = tuple(spec.get("open_licenses") or ("apache",))
-            allow = re.compile(spec["allow"])
-            files = [(s["rfilename"], int(s.get("size") or 0)) for s in info.get("siblings", []) if allow.search(s["rfilename"])]
+            files = [
+                (s["rfilename"], int(s.get("size") or 0))
+                for s in info.get("siblings", [])
+                if _matches_patterns(s["rfilename"], spec)
+            ]
             if not files:
                 yield _sse("error", {"code": "no_matching_files", "message": f"No matching files found in {spec['repo']}."})
                 return
@@ -254,6 +484,7 @@ async def download_weights(model_id: str, client_factory: Callable[[], httpx.Asy
                         async for chunk in resp.aiter_bytes(1 << 19):
                             if cancel.is_set():
                                 part.unlink(missing_ok=True)
+                                cleanup_stale_download_debris(model_id)
                                 yield _sse("cancelled", {"model_id": model_id, "bytes": done_bytes})
                                 return
                             fh.write(chunk)
@@ -278,12 +509,47 @@ async def download_weights(model_id: str, client_factory: Callable[[], httpx.Asy
             (target / MARKER).write_text(json.dumps({"license": license_id, "repo": spec["repo"], "bytes": done_bytes, "at": time.time()}))
             yield _sse("done", {"model_id": model_id, "bytes": done_bytes, "license": license_id, "percent": 100.0})
     except httpx.HTTPError as exc:
+        cleanup_stale_download_debris(model_id)
         yield _sse("error", {"code": "download_failed", "message": f"Download failed ({type(exc).__name__}). Check your connection and retry."})
     except Exception as exc:
+        cleanup_stale_download_debris(model_id)
         yield _sse("error", {"code": "download_failed", "message": f"Download failed ({type(exc).__name__}). Check your connection and retry."})
     finally:
-        _DOWNLOADING.discard(model_id)
-        _DOWNLOAD_CANCEL.pop(model_id, None)
+        with _DL_LOCK:
+            _DOWNLOADING.discard(model_id)
+            _DOWNLOAD_CANCEL.pop(model_id, None)
+
+
+def register_custom_hf_model(repo_id: str, kind: str = "image") -> str:
+    """Validates and registers a public HuggingFace repo ID for in-app installation."""
+    clean = repo_id.strip()
+    if not re.match(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", clean):
+        raise ValueError("HuggingFace repository must be in `owner/repo` format.")
+    slug = "hf-" + re.sub(r"[^a-z0-9]+", "-", clean.lower()).strip("-")[:48]
+    if slug not in EXTRA_ENGINES and slug not in CATALOG:
+        EXTRA_ENGINES[slug] = {
+            "name": clean.split("/")[-1],
+            "kind": kind if kind in {"image", "video"} else "image",
+            "repo": clean,
+            "allow": r".*",
+            "allow_patterns": ["*.json", "*/*.json", "*/*.txt", "tokenizer*/*", "scheduler/*", "*.safetensors", "*/*.safetensors"],
+            "ignore_patterns": ["*.onnx*", "*.bin", "*.ckpt", "*.msgpack", "*flax*"],
+            "pipeline": "AutoPipelineForText2Image",
+            "i2v": None,
+            "ram_gb": 6.5,
+            "open_licenses": ("apache", "mit", "openrail", "creativeml", "other", "sai", "unknown"),
+        }
+    return slug
+
+
+async def register_and_download_custom_hf(repo_id: str, kind: str = "image") -> AsyncIterator[str]:
+    try:
+        mid = register_custom_hf_model(repo_id, kind=kind)
+    except ValueError as exc:
+        yield _sse("error", {"code": "invalid_repo", "message": str(exc)})
+        return
+    async for ev in download_weights(mid):
+        yield ev
 
 
 def remove_weights(model_id: str) -> bool:

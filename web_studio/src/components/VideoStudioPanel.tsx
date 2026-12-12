@@ -41,6 +41,7 @@ function formatExactSize(bytes?: number): string {
 export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
   const {
     lang,
+    composerMode,
     mediaItems,
     modelsInfo,
     downloads,
@@ -356,12 +357,18 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
             style={{ backgroundColor: "var(--vs-secondary)" }}
           >
             <div className="text-[14px] font-semibold">
-              {lang === "ar" ? "استوديو الفيديو المباشر" : "Direct Text-to-Video Studio"}
+              {composerMode === "image"
+                ? (lang === "ar" ? "استوديو الصور المباشر" : "Direct Image Studio")
+                : (lang === "ar" ? "استوديو الفيديو المباشر" : "Direct Text-to-Video Studio")}
             </div>
             <p className="text-[12.5px] opacity-75 m-0">
-              {lang === "ar"
-                ? "اكتب وصف المشهد في مربع الإدخال واضغط إرسال لتوليد الفيديو مباشرةً."
-                : "Describe your scene in the composer and press Send to generate video directly."}
+              {composerMode === "image"
+                ? (lang === "ar"
+                    ? "اكتب وصف الصورة في مربع الإدخال واضغط إرسال لتوليدها أو تعديلها محلياً."
+                    : "Describe your image in the composer and press Send to generate or edit locally.")
+                : (lang === "ar"
+                    ? "اكتب وصف المشهد في مربع الإدخال واضغط إرسال لتوليد الفيديو مباشرةً."
+                    : "Describe your scene in the composer and press Send to generate video directly.")}
             </p>
             <div className="flex items-center justify-center gap-2 pt-1">
               <button

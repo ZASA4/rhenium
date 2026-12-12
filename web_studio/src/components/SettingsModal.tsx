@@ -16,7 +16,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { t } from "../i18n";
-import { apiJson } from "../lib/api";
+import { apiJson, streamPostSSE } from "../lib/api";
 import { useStore } from "../store";
 
 interface GemvDisplayRow {
@@ -274,6 +274,16 @@ export function SettingsModal() {
   const [stackBusy, setStackBusy] = useState(false);
   const [stackBanner, setStackBanner] = useState<string | null>(null);
   const [pqcTestBusy, setPqcTestBusy] = useState(false);
+  const [customTagInput, setCustomTagInput] = useState("");
+  const [customKind, setCustomKind] = useState<"ollama" | "hf">("ollama");
+  const [customBusy, setCustomBusy] = useState(false);
+  const [customNote, setCustomNote] = useState<string | null>(null);
+  const [ytdlpBusy, setYtdlpBusy] = useState(false);
+  const [ytdlpNote, setYtdlpNote] = useState<string | null>(null);
+  const [recipes, setRecipes] = useState<{ id: string; name: string; kind: string; prompt_template: string }[]>([]);
+  const [recipeName, setRecipeName] = useState("");
+  const [recipeKind, setRecipeKind] = useState<"video" | "image">("video");
+  const [recipePrompt, setRecipePrompt] = useState("");
   const [pqcTestResult, setPqcTestResult] = useState<{
     ok: boolean;
     liboqs_version: string;
@@ -313,11 +323,87 @@ export function SettingsModal() {
     }
   };
 
+  const refreshRecipes = async () => {
+    try {
+      const res = await apiJson<{ recipes: { id: string; name: string; kind: string; prompt_template: string }[] }>("/api/vault/recipes");
+      setRecipes(res.recipes ?? []);
+    } catch {
+      // ignore if unavailable
+    }
+  };
+
   useEffect(() => {
     if (settingsOpen && settingsTab === "models") {
       void refreshStack();
+      void refreshRecipes();
     }
   }, [settingsOpen, settingsTab]);
+
+  const handleInstallCustomModel = async () => {
+    const val = customTagInput.trim();
+    if (!val || customBusy) return;
+    setCustomBusy(true);
+    setCustomNote(null);
+    try {
+      if (customKind === "ollama") {
+        setCustomTagInput("");
+        await pullOllamaModel(val);
+        setCustomNote(`Pulled ${val}`);
+      } else {
+        await streamPostSSE(
+          "/api/models/hf/install",
+          { repo_id: val, kind: "image" },
+          {
+            onEvent: (ev, data) => {
+              if (ev === "progress") {
+                setCustomNote(`${val}: ${data.percent ?? 0}% (${data.file ?? ""})`);
+              } else if (ev === "done") {
+                setCustomNote(`Installed ${val}`);
+                setCustomTagInput("");
+                void startOrRefreshLocalModels();
+              } else if (ev === "error") {
+                setCustomNote(String(data.message ?? "Install failed."));
+              }
+            },
+          }
+        );
+      }
+    } finally {
+      setCustomBusy(false);
+    }
+  };
+
+  const handleUpgradeYtdlp = async () => {
+    if (ytdlpBusy) return;
+    setYtdlpBusy(true);
+    setYtdlpNote(null);
+    try {
+      const res = await apiJson<{ ok: boolean; version?: string; message?: string }>("/api/models/upgrade-ytdlp", {
+        method: "POST",
+      });
+      setYtdlpNote(res.message ?? (res.ok ? `yt-dlp ${res.version}` : "Upgrade failed."));
+    } catch {
+      setYtdlpNote("Could not upgrade yt-dlp.");
+    } finally {
+      setYtdlpBusy(false);
+    }
+  };
+
+  const handleSaveRecipe = async () => {
+    if (!recipeName.trim() || !recipePrompt.trim()) return;
+    await apiJson("/api/vault/recipes", {
+      method: "POST",
+      body: JSON.stringify({ name: recipeName.trim(), kind: recipeKind, prompt_template: recipePrompt.trim() }),
+    });
+    setRecipeName("");
+    setRecipePrompt("");
+    await refreshRecipes();
+  };
+
+  const handleDeleteRecipe = async (id: string) => {
+    await apiJson(`/api/vault/recipes/${id}`, { method: "DELETE" });
+    await refreshRecipes();
+  };
 
   const handleTogglePackMount = async (packId: string, nextMounted: boolean) => {
     setStackBusy(true);
@@ -782,13 +868,24 @@ export function SettingsModal() {
                               </div>
                             </div>
                             {dl ? (
-                              <button
-                                type="button"
-                                onClick={() => void cancelWeightDownload(m.id)}
-                                className="h-7 px-3 rounded-lg border border-[var(--border-strong)] text-[12px] cursor-pointer"
-                              >
-                                {t(lang, "cancel")}
-                              </button>
+                              <div className="flex items-center gap-1.5">
+                                {dl.error && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void startWeightDownload(m.id)}
+                                    className="h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] text-[12px] font-medium cursor-pointer"
+                                  >
+                                    {lang === "ar" ? "إعادة المحاولة" : "Retry"}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => void cancelWeightDownload(m.id)}
+                                  className="h-7 px-3 rounded-lg border border-[var(--border-strong)] text-[12px] cursor-pointer"
+                                >
+                                  {t(lang, "cancel")}
+                                </button>
+                              </div>
                             ) : m.weights_installed ? (
                               <button
                                 type="button"
@@ -831,6 +928,118 @@ export function SettingsModal() {
                         </div>
                       );
                     })}
+                  </div>
+                </div>
+
+                {/* Add / Evolve Custom Model + Upgrade Media Engines + Persistent Recipes */}
+                <div className="space-y-3 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                      {lang === "ar" ? "تطوير وإضافة النماذج + ترقية محرك التنزيل" : "Add / Evolve Custom Model & Upgrade Engines"}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={ytdlpBusy}
+                      onClick={() => void handleUpgradeYtdlp()}
+                      className="h-7 px-2.5 rounded-lg border border-[var(--border-strong)] text-[11.5px] font-medium inline-flex items-center gap-1.5 hover:bg-[var(--surface-subtle)] disabled:opacity-50 cursor-pointer"
+                    >
+                      <ArrowsClockwise size={12} className={ytdlpBusy ? "animate-spin" : ""} />
+                      <span>{ytdlpBusy ? "Upgrading yt-dlp…" : "Upgrade Media Engines (yt-dlp)"}</span>
+                    </button>
+                  </div>
+                  {ytdlpNote && (
+                    <div className="text-[11.5px] font-mono text-[var(--text-muted)]">{ytdlpNote}</div>
+                  )}
+
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={customKind}
+                        onChange={(e) => setCustomKind(e.target.value as "ollama" | "hf")}
+                        className="h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] px-2 text-[12px]"
+                      >
+                        <option value="ollama">Ollama Tag</option>
+                        <option value="hf">HuggingFace Repo</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={customTagInput}
+                        onChange={(e) => setCustomTagInput(e.target.value)}
+                        placeholder={customKind === "ollama" ? "e.g. qwen3:8b or llama3.2:latest" : "e.g. stabilityai/sdxl-turbo"}
+                        className="flex-1 min-w-[180px] h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] px-2.5 text-[12.5px] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={customBusy || !customTagInput.trim()}
+                        onClick={() => void handleInstallCustomModel()}
+                        className="h-8 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] text-[12px] font-medium inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                      >
+                        <DownloadSimple size={13} />
+                        <span>{customBusy ? "Installing…" : "Install"}</span>
+                      </button>
+                    </div>
+                    {customNote && (
+                      <div className="text-[11.5px] font-mono text-[var(--text-muted)]">{customNote}</div>
+                    )}
+                  </div>
+
+                  {/* Persistent Generation / Director Recipes in vault.db */}
+                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3.5 space-y-2.5">
+                    <div className="text-[12px] font-semibold text-[var(--text)]">
+                      {lang === "ar" ? "وصفات التوليد والإخراج (vault.db)" : "Generation / Director Recipes (vault.db)"}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <select
+                        value={recipeKind}
+                        onChange={(e) => setRecipeKind(e.target.value as "video" | "image")}
+                        className="h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] px-2 text-[12px]"
+                      >
+                        <option value="video">Video</option>
+                        <option value="image">Image</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={recipeName}
+                        onChange={(e) => setRecipeName(e.target.value)}
+                        placeholder="Recipe name"
+                        className="w-40 h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] px-2.5 text-[12px]"
+                      />
+                      <input
+                        type="text"
+                        value={recipePrompt}
+                        onChange={(e) => setRecipePrompt(e.target.value)}
+                        placeholder="Prompt / style template…"
+                        className="flex-1 min-w-[180px] h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] px-2.5 text-[12px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveRecipe()}
+                        className="h-8 px-3 rounded-lg bg-[var(--secondary)] text-[12px] font-medium cursor-pointer"
+                      >
+                        Save
+                      </button>
+                    </div>
+                    <div className="space-y-1.5">
+                      {recipes.map((r) => (
+                        <div
+                          key={r.id}
+                          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] px-3 py-1.5 flex items-center justify-between gap-2 text-[12px]"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-medium">{r.name}</span>{" "}
+                            <span className="text-[10.5px] font-mono text-[var(--text-muted)]">({r.kind})</span>
+                            <div className="text-[11px] text-[var(--text-muted)] truncate">{r.prompt_template}</div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteRecipe(r.id)}
+                            className="p-1 text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                          >
+                            <Trash size={13} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </div>
               </Tabs.Content>

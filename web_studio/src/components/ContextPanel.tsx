@@ -18,7 +18,7 @@ function buildPreviewDoc(language: string, code: string): string {
 }
 
 export function ContextPanel() {
-  const { lang, contextPanel, setContextPanel } = useStore();
+  const { lang, contextPanel, setContextPanel, composerMode, mediaItems } = useStore();
   const [tab, setTab] = useState<"preview" | "code" | "diff">("code");
   const [copied, setCopied] = useState(false);
 
@@ -29,12 +29,22 @@ export function ContextPanel() {
 
   if (!contextPanel) return null;
 
+  const activeStudioMedia =
+    contextPanel.kind === "video" && contextPanel.mediaId
+      ? mediaItems.find((m) => m.id === contextPanel.mediaId)
+      : null;
+  const isImageStudio =
+    contextPanel.kind === "video" &&
+    (activeStudioMedia ? activeStudioMedia.kind === "image" : composerMode === "image");
+
   const title =
     contextPanel.kind === "artifact"
       ? contextPanel.artifact.title
       : contextPanel.kind === "thought"
       ? t(lang, "thoughtMap")
-      : t(lang, "videoStudio");
+      : isImageStudio
+      ? (lang === "ar" ? "استوديو الصور" : "Image Studio")
+      : (lang === "ar" ? "استوديو الفيديو" : "Video Studio");
 
   const isVideo = contextPanel.kind === "video";
 

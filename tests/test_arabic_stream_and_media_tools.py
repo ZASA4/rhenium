@@ -220,7 +220,7 @@ def test_model_manager_verified_ollama_and_hf_repos(client):
         "Lightricks/LTX-Video",
         "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
         "stabilityai/sdxl-turbo",
-        "facebook/htdemucs",
+        "dl.fbaipublicfiles.com/demucs/htdemucs",
     ):
         assert repo in repos
     assert any(m["id"] == "sdxl-turbo-local" for m in data["extra_models"])

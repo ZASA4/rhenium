@@ -193,6 +193,14 @@ interface RheniumStore {
   generateInstantVideo: (promptOverride?: string) => Promise<void>;
   bootstrapAndGenerateVideo: (promptOverride?: string) => Promise<void>;
   sendMessage: (prompt: string, attachments?: { name: string; file_name?: string; url: string; contentType?: string }[]) => Promise<void>;
+  downloadMediaDirect: (
+    messageId: string,
+    url: string,
+    formatId: string,
+    label?: string,
+    useSafariCookies?: boolean
+  ) => Promise<void>;
+  clearMessageSavedMedia: (messageId: string) => void;
   stopStreaming: () => void;
   pauseAndSteer: (messageId: string) => void;
   continueFromThoughtMap: (messageId: string, editedSteps: string[], constraints: string[]) => Promise<void>;
@@ -792,8 +800,17 @@ export const useStore = create<RheniumStore>((set, get) => ({
               }));
             } else if (ev === "media_saved" && data.media) {
               const med = data.media as MediaItem;
-              updateActiveVariant((v) => ({ ...v, savedMedia: med }));
+              updateActiveVariant((v) => ({ ...v, savedMedia: med, downloadError: undefined, activeDownload: undefined }));
               set((s) => ({ mediaItems: [med, ...s.mediaItems.filter((m) => m.id !== med.id)] }));
+            } else if (ev === "download_error") {
+              updateActiveVariant((v) => ({
+                ...v,
+                downloadError: {
+                  url: String(data.url ?? ""),
+                  format_id: data.format_id ? String(data.format_id) : undefined,
+                  message: String(data.message ?? "Download failed."),
+                },
+              }));
             } else if (ev === "offline") {
               updateActiveVariant(
                 (v) => ({
@@ -887,6 +904,94 @@ export const useStore = create<RheniumStore>((set, get) => ({
           }
         }
       }
+    }
+  },
+
+  clearMessageSavedMedia: (messageId) => {
+    set((s) => ({
+      messages: s.messages.map((m) => {
+        if (m.id !== messageId || !m.variants) return m;
+        const variants = [...m.variants];
+        const idx = m.activeVariant ?? 0;
+        variants[idx] = { ...variants[idx], savedMedia: undefined };
+        return { ...m, variants };
+      }),
+    }));
+  },
+
+  downloadMediaDirect: async (messageId, url, formatId, label, useSafariCookies = false) => {
+    const patchVariant = (fn: (v: MessageVariant) => MessageVariant) => {
+      set((s) => ({
+        messages: s.messages.map((m) => {
+          if (m.id !== messageId || !m.variants) return m;
+          const variants = [...m.variants];
+          const idx = m.activeVariant ?? 0;
+          variants[idx] = fn(variants[idx]);
+          return { ...m, variants, content: variants[idx].content };
+        }),
+      }));
+    };
+
+    patchVariant((v) => ({
+      ...v,
+      downloadError: undefined,
+      activeDownload: { url, label: label || formatId, percent: 2, status: "downloading" },
+    }));
+
+    try {
+      await streamPostSSE(
+        "/api/media/download",
+        { url, format_id: formatId, use_safari_cookies: useSafariCookies },
+        {
+          onEvent: (ev, data) => {
+            if (ev === "progress") {
+              patchVariant((v) => ({
+                ...v,
+                activeDownload: {
+                  url,
+                  label: label || formatId,
+                  percent: data.percent != null ? Number(data.percent) : v.activeDownload?.percent ?? 15,
+                  status: String(data.status ?? "downloading"),
+                },
+              }));
+            } else if (ev === "done" && data.media) {
+              const med = data.media as MediaItem;
+              patchVariant((v) => ({
+                ...v,
+                activeDownload: undefined,
+                downloadError: undefined,
+                downloadOptions: undefined,
+                savedMedia: med,
+                content:
+                  get().lang === "ar"
+                    ? `تم تنزيل الفيديو وحفظه في مكتبة رينيوم: **${med.prompt}**`
+                    : `Downloaded and saved inside RHENIUM Library: **${med.prompt}**`,
+              }));
+              set((s) => ({ mediaItems: [med, ...s.mediaItems.filter((m) => m.id !== med.id)] }));
+            } else if (ev === "error") {
+              patchVariant((v) => ({
+                ...v,
+                activeDownload: undefined,
+                downloadError: {
+                  url,
+                  format_id: formatId,
+                  message: String(data.message ?? "Download failed."),
+                },
+              }));
+            }
+          },
+        }
+      );
+    } catch (err) {
+      patchVariant((v) => ({
+        ...v,
+        activeDownload: undefined,
+        downloadError: {
+          url,
+          format_id: formatId,
+          message: err instanceof Error ? err.message : "Download failed.",
+        },
+      }));
     }
   },
 
@@ -1324,7 +1429,13 @@ export const useStore = create<RheniumStore>((set, get) => ({
   },
 
   cancelWeightDownload: async (modelId) => {
-    await apiJson(`/api/media/models/${modelId}/cancel`, { method: "POST" }).catch(() => {});
+    await apiJson(`/api/models/cancel/${modelId}`, { method: "POST" }).catch(() => {});
+    set((s) => {
+      const next = { ...s.downloads };
+      delete next[modelId];
+      return { downloads: next };
+    });
+    await get().refreshModels();
   },
 
   removeWeights: async (modelId) => {

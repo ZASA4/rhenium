@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import os
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,18 @@ from typing import Any
 from rhenium_stack.ffmpeg_env import get_ffmpeg_bin, get_ffprobe_bin
 
 _LOG = logging.getLogger(__name__)
+_HTDEMUCS_FILENAME = "955717e8-8726e21a.th"
+
+
+def demucs_checkpoint_path() -> Path:
+    """Returns the managed local Demucs htdemucs checkpoint path."""
+    override = os.environ.get("RHENIUM_DATA_DIR")
+    base = Path(override).expanduser() if override else (
+        Path.home() / "Library" / "Application Support" / "Rhenium"
+        if sys.platform == "darwin"
+        else Path.home() / ".local" / "share" / "rhenium"
+    )
+    return base / "models" / "demucs" / _HTDEMUCS_FILENAME
 
 
 def demucs_available() -> bool:
@@ -73,12 +86,25 @@ def _run_demucs_isolation(input_video: Path, output_video: Path, progress_cb: Ca
         if progress_cb:
             progress_cb(35, "Running Demucs htdemucs neural vocal separation (--segment 7)")
         demucs_out = tmp_dir / "separated"
+        demucs_env = dict(os.environ)
+        ckpt = demucs_checkpoint_path()
+        if ckpt.is_file():
+            torch_home = tmp_dir / "torch_home"
+            hub_ckpts = torch_home / "hub" / "checkpoints"
+            hub_ckpts.mkdir(parents=True, exist_ok=True)
+            target_ckpt = hub_ckpts / _HTDEMUCS_FILENAME
+            if not target_ckpt.exists():
+                try:
+                    target_ckpt.symlink_to(ckpt.resolve())
+                except OSError:
+                    shutil.copy2(ckpt, target_ckpt)
+            demucs_env["TORCH_HOME"] = str(torch_home)
         demucs_cmd = [
             sys.executable, "-m", "demucs.separate",
             "-n", "htdemucs", "--two-stems=vocals", "--segment", "7",
             "-o", str(demucs_out), str(wav_path),
         ]
-        d_proc = subprocess.run(demucs_cmd, check=False, capture_output=True, text=True, timeout=600)
+        d_proc = subprocess.run(demucs_cmd, check=False, capture_output=True, text=True, timeout=600, env=demucs_env)
         vocals_wav = demucs_out / "htdemucs" / "audio" / "vocals.wav"
         if d_proc.returncode != 0 or not vocals_wav.is_file():
             raise RuntimeError("Demucs separation failed.")

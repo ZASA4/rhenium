@@ -22,10 +22,12 @@ import {
   SpeakerHigh,
   Stop,
   TextAlignLeft,
+  Trash,
   WarningCircle,
+  Waveform,
 } from "@phosphor-icons/react";
 import { t } from "../i18n";
-import { apiJson } from "../lib/api";
+import { apiJson, mediaUrl } from "../lib/api";
 import { detectDominantDirection, segmentBidiRuns } from "../lib/bidi";
 import { useStore } from "../store";
 import type { ArtifactItem, ChatMessage } from "../types";
@@ -261,8 +263,11 @@ export function ChatStream() {
     modelsInfo,
     incognitoMode,
     isStreaming,
-    sendMessage,
+    downloadMediaDirect,
+    clearMessageSavedMedia,
+    deleteMediaItem,
     refreshMedia,
+    setActiveNav,
     setContextPanel,
     pauseAndSteer,
     selectMessageVariant,
@@ -598,15 +603,22 @@ export function ChatStream() {
                 </div>
               )}
 
-              {/* Interactive Video Downloader Quality Picker Pills */}
+              {/* Interactive Video Downloader Quality Picker Pills (Direct Execution, Bypassing Ollama) */}
               {!msg.isStreaming && variant?.downloadOptions && variant.downloadOptions.qualities.length > 0 && (
                 <div dir={dir} className="flex flex-wrap items-center gap-1.5 pt-1">
                   {variant.downloadOptions.qualities.map((q) => (
                     <button
                       key={q.format_id}
                       type="button"
-                      disabled={isStreaming}
-                      onClick={() => void sendMessage(q.label)}
+                      disabled={isStreaming || Boolean(variant.activeDownload)}
+                      onClick={() =>
+                        void downloadMediaDirect(
+                          msg.id,
+                          variant.downloadOptions!.url,
+                          q.format_id,
+                          q.label
+                        )
+                      }
                       className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--surface-elevated)] hover:bg-[var(--secondary)] px-3 py-1 text-[12px] font-medium text-[var(--text)] transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <DownloadSimple size={12} />
@@ -619,43 +631,147 @@ export function ChatStream() {
                 </div>
               )}
 
-              {/* 1-Click Remove Music / Open in Studio after chat video download */}
-              {!msg.isStreaming && variant?.savedMedia && variant.savedMedia.kind === "video" && (
-                <div dir={dir} className="flex flex-wrap items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={isolatingMediaId === variant.savedMedia.id}
-                    onClick={async () => {
-                      const mid = variant.savedMedia!.id;
-                      setIsolatingMediaId(mid);
-                      try {
-                        const res = await apiJson<{ media: { file_name: string; id: string }; tier_label: string }>("/api/media/remove-music", {
-                          method: "POST",
-                          body: JSON.stringify({ media_id: mid, prefer_neural: true }),
-                        });
-                        await refreshMedia();
-                        setIsolateNote((prev) => ({ ...prev, [mid]: `${res.tier_label} · ${res.media.file_name}` }));
-                      } finally {
-                        setIsolatingMediaId(null);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--surface-elevated)] hover:bg-[var(--secondary)] px-3 py-1 text-[12px] font-medium text-[var(--text)] cursor-pointer disabled:opacity-50"
-                  >
+              {/* Live % Download Progress Bar inside Chat Bubble */}
+              {variant?.activeDownload && (
+                <div dir={dir} className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3 space-y-1.5 max-w-md">
+                  <div className="flex items-center justify-between text-[12px] font-medium tabular-nums">
                     <span>
-                      {isolatingMediaId === variant.savedMedia.id
-                        ? (dir === "rtl" ? "جاري حذف الموسيقى..." : "Removing music…")
-                        : (dir === "rtl" ? "حذف الموسيقى" : "Remove Music")}
+                      {dir === "rtl"
+                        ? variant.activeDownload.status === "remuxing"
+                          ? "جاري تجهيز ملف MP4..."
+                          : `جاري التحميل (${variant.activeDownload.label || ""})...`
+                        : variant.activeDownload.status === "remuxing"
+                        ? "Remuxing playable MP4…"
+                        : `Downloading (${variant.activeDownload.label || ""})…`}
                     </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setContextPanel({ kind: "video", mediaId: variant.savedMedia!.id })}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--secondary)] px-3 py-1 text-[12px] font-medium text-[var(--text)] cursor-pointer"
-                  >
-                    <span>{dir === "rtl" ? "فتح في الاستوديو" : "Open in Studio"}</span>
-                  </button>
+                    <span className="font-mono">{variant.activeDownload.percent ?? 0}%</span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-[var(--secondary)] overflow-hidden">
+                    <div
+                      className="h-full bg-[var(--primary)] transition-all"
+                      style={{ width: `${Math.max(4, variant.activeDownload.percent ?? 8)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Download Error + 1-Click Safari Cookie Retry */}
+              {!msg.isStreaming && variant?.downloadError && (
+                <div dir={dir} className="rounded-xl border border-red-500/30 bg-[var(--surface-elevated)] p-3 space-y-2 max-w-lg">
+                  <div className="flex items-center gap-2 text-[12.5px] text-red-500">
+                    <WarningCircle size={15} className="shrink-0" />
+                    <span className="break-words">{variant.downloadError.message}</span>
+                  </div>
+                  {variant.downloadError.url && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void downloadMediaDirect(
+                          msg.id,
+                          variant.downloadError!.url,
+                          variant.downloadError!.format_id || "best",
+                          variant.downloadError!.format_id || "best",
+                          true
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 h-7 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] text-[12px] font-medium cursor-pointer"
+                    >
+                      <ArrowsClockwise size={13} />
+                      <span>
+                        {dir === "rtl"
+                          ? "إعادة المحاولة بملفات Safari / Retry with Safari Cookies"
+                          : "Retry with Safari Cookies / إعادة المحاولة بملفات Safari"}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Immediate Inline Playable Chat Media Card */}
+              {!msg.isStreaming && variant?.savedMedia && (
+                <div dir={dir} className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] overflow-hidden max-w-lg space-y-2.5 p-3">
+                  {variant.savedMedia.meta.media_subkind === "audio" ? (
+                    <audio controls src={mediaUrl(variant.savedMedia.url)} className="w-full" />
+                  ) : variant.savedMedia.kind === "video" ? (
+                    <div className="rounded-xl overflow-hidden bg-black aspect-video">
+                      <video
+                        controls
+                        playsInline
+                        preload="metadata"
+                        src={mediaUrl(variant.savedMedia.url)}
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                  ) : (
+                    <img
+                      src={mediaUrl(variant.savedMedia.url)}
+                      alt={variant.savedMedia.prompt}
+                      className="w-full max-h-[320px] rounded-xl object-contain bg-black"
+                    />
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                    <span className="font-medium truncate bidi-auto">{variant.savedMedia.prompt}</span>
+                    <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums shrink-0">
+                      {variant.savedMedia.meta.quality ? `${variant.savedMedia.meta.quality} · ` : ""}
+                      {variant.savedMedia.meta.size_bytes
+                        ? `${(variant.savedMedia.meta.size_bytes / (1024 * 1024)).toFixed(1)} MB`
+                        : ""}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveNav("library");
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--secondary)] px-3 py-1 text-[12px] font-medium text-[var(--text)] cursor-pointer"
+                    >
+                      <Eye size={13} />
+                      <span>{dir === "rtl" ? "فتح في المكتبة / Open in Library" : "Open in Library / فتح في المكتبة"}</span>
+                    </button>
+                    {variant.savedMedia.kind === "video" && variant.savedMedia.meta.media_subkind !== "audio" && (
+                      <button
+                        type="button"
+                        disabled={isolatingMediaId === variant.savedMedia.id}
+                        onClick={async () => {
+                          const mid = variant.savedMedia!.id;
+                          setIsolatingMediaId(mid);
+                          try {
+                            const res = await apiJson<{ media: { file_name: string; id: string }; tier_label: string }>("/api/media/remove-music", {
+                              method: "POST",
+                              body: JSON.stringify({ media_id: mid, prefer_neural: true }),
+                            });
+                            await refreshMedia();
+                            setIsolateNote((prev) => ({ ...prev, [mid]: `${res.tier_label} · ${res.media.file_name}` }));
+                          } finally {
+                            setIsolatingMediaId(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg)] hover:bg-[var(--secondary)] px-3 py-1 text-[12px] font-medium text-[var(--text)] cursor-pointer disabled:opacity-50"
+                      >
+                        <Waveform size={13} />
+                        <span>
+                          {isolatingMediaId === variant.savedMedia.id
+                            ? (dir === "rtl" ? "جاري حذف الموسيقى..." : "Removing music…")
+                            : (dir === "rtl" ? "حذف الموسيقى / Remove Music" : "Remove Music / حذف الموسيقى")}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const mid = variant.savedMedia!.id;
+                        await deleteMediaItem(mid);
+                        clearMessageSavedMedia(msg.id);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] hover:text-red-500 px-3 py-1 text-[12px] font-medium text-[var(--text-muted)] cursor-pointer"
+                    >
+                      <Trash size={13} />
+                      <span>{dir === "rtl" ? "حذف نهائي / Delete Permanently" : "Delete Permanently / حذف نهائي"}</span>
+                    </button>
+                  </div>
                   {isolateNote[variant.savedMedia.id] && (
-                    <span className="text-[11.5px] font-mono text-[var(--text-muted)]">{isolateNote[variant.savedMedia.id]}</span>
+                    <div className="text-[11.5px] font-mono text-[var(--text-muted)]">{isolateNote[variant.savedMedia.id]}</div>
                   )}
                 </div>
               )}

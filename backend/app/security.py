@@ -16,7 +16,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 TOKEN_HEADER = "x-rhenium-token"
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
-QUERY_TOKEN_PREFIXES = ("/api/media/file/", "/api/exports/file/", "/api/uploads/file/")
+QUERY_TOKEN_PREFIXES = ("/api/media/file/", "/api/library/", "/api/exports/file/", "/api/uploads/file/")
 
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "

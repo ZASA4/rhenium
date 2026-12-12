@@ -130,8 +130,50 @@ class MemoryVault:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS pending_downloads (
+                    conversation_id TEXT PRIMARY KEY,
+                    url TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    qualities_json TEXT NOT NULL,
+                    arabic INTEGER NOT NULL DEFAULT 0,
+                    use_safari_cookies INTEGER NOT NULL DEFAULT 0,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS generation_recipes (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'video',
+                    prompt_template TEXT NOT NULL,
+                    params_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
+            rcnt = conn.execute("SELECT COUNT(*) FROM generation_recipes").fetchone()[0]
+            if rcnt == 0:
+                now = datetime.now(UTC).isoformat()
+                conn.execute(
+                    "INSERT INTO generation_recipes(id, name, kind, prompt_template, params_json, updated_at) VALUES (?,?,?,?,?,?)",
+                    (
+                        "rec-cinema-director",
+                        "Cinema Stack Director",
+                        "video",
+                        "Cinematic golden-hour documentary photography, 35mm anamorphic lens, natural motion, zero text",
+                        json.dumps({"aspect": "16:9", "fps": 24, "duration_sec": 15}),
+                        now,
+                    ),
+                )
+                conn.execute(
+                    "INSERT INTO generation_recipes(id, name, kind, prompt_template, params_json, updated_at) VALUES (?,?,?,?,?,?)",
+                    (
+                        "rec-studio-photo",
+                        "Photorealistic Studio",
+                        "image",
+                        "Ultra-detailed 8k DSLR studio portrait, soft key lighting, crisp texture, clean background",
+                        json.dumps({"aspect": "1:1", "steps": 4}),
+                        now,
+                    ),
+                )
 
     def _seed_foundation_defaults(self) -> None:
         with self._connect() as conn:
@@ -529,3 +571,81 @@ class MemoryVault:
             "foundation_rule_count": int(f_cnt),
             "conversation_count": int(c_cnt),
         }
+
+    # ---- Persistent Media Pending Downloads & Generation Recipes -----------
+
+    def set_pending_download(
+        self,
+        conversation_id: str,
+        url: str,
+        title: str,
+        qualities: list[dict[str, Any]],
+        *,
+        arabic: bool = False,
+        use_safari_cookies: bool = False,
+    ) -> None:
+        cid = (conversation_id or "__default__").strip() or "__default__"
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO pending_downloads
+                    (conversation_id, url, title, qualities_json, arabic, use_safari_cookies, updated_at)
+                VALUES (?,?,?,?,?,?,?)
+                """,
+                (cid, url, title, json.dumps(qualities, ensure_ascii=False), int(arabic), int(use_safari_cookies), time.time()),
+            )
+
+    def get_pending_download(self, conversation_id: str) -> dict[str, Any] | None:
+        cid = (conversation_id or "__default__").strip() or "__default__"
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM pending_downloads WHERE conversation_id = ?", (cid,)).fetchone()
+        if not row:
+            return None
+        return {
+            "conversation_id": row["conversation_id"],
+            "url": row["url"],
+            "title": row["title"],
+            "qualities": json.loads(row["qualities_json"] or "[]"),
+            "arabic": bool(row["arabic"]),
+            "use_safari_cookies": bool(row["use_safari_cookies"]),
+            "updated_at": float(row["updated_at"]),
+        }
+
+    def clear_pending_download(self, conversation_id: str) -> None:
+        cid = (conversation_id or "__default__").strip() or "__default__"
+        with self._connect() as conn:
+            conn.execute("DELETE FROM pending_downloads WHERE conversation_id = ?", (cid,))
+
+    def list_recipes(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM generation_recipes ORDER BY updated_at DESC").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["params"] = json.loads(d.pop("params_json", "{}") or "{}")
+            out.append(d)
+        return out
+
+    def upsert_recipe(
+        self,
+        recipe_id: str | None,
+        name: str,
+        kind: str,
+        prompt_template: str,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        rid = (recipe_id or f"rec-{secrets.token_hex(4)}").strip()
+        now = datetime.now(UTC).isoformat()
+        clean_name = name.strip() or "Untitled Recipe"
+        clean_kind = kind if kind in {"video", "image"} else "video"
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO generation_recipes(id, name, kind, prompt_template, params_json, updated_at) VALUES (?,?,?,?,?,?)",
+                (rid, clean_name, clean_kind, prompt_template.strip(), json.dumps(params or {}, ensure_ascii=False), now),
+            )
+        return {"id": rid, "name": clean_name, "kind": clean_kind, "prompt_template": prompt_template.strip(), "params": params or {}, "updated_at": now}
+
+    def delete_recipe(self, recipe_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM generation_recipes WHERE id = ?", (recipe_id,))
+            return cur.rowcount > 0
