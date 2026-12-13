@@ -350,6 +350,21 @@ def set_media_favorite(mid: str, favorite: bool) -> bool:
     return True
 
 
+def update_media_meta(mid: str, meta_patch: dict[str, Any], prompt: str | None = None) -> dict[str, Any] | None:
+    found = rows("SELECT * FROM media WHERE id = ?", (mid,))
+    if not found:
+        return None
+    row = found[0]
+    existing_meta = json.loads(dec("media", "meta_json", mid, row["meta_json"]) or "{}")
+    merged_meta = {**existing_meta, **meta_patch}
+    new_prompt = prompt if prompt is not None else dec("media", "prompt", mid, row["prompt"])
+    execute(
+        "UPDATE media SET prompt = ?, meta_json = ? WHERE id = ?",
+        (enc("media", "prompt", mid, new_prompt), enc("media", "meta_json", mid, json.dumps(merged_meta, ensure_ascii=False)), mid),
+    )
+    return media_item(mid)
+
+
 def delete_media(mid: str) -> None:
     execute("DELETE FROM media WHERE id = ?", (mid,))
 

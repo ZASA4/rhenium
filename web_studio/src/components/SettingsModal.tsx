@@ -274,6 +274,39 @@ export function SettingsModal() {
   const [stackBusy, setStackBusy] = useState(false);
   const [stackBanner, setStackBanner] = useState<string | null>(null);
   const [pqcTestBusy, setPqcTestBusy] = useState(false);
+  const [diagBusy, setDiagBusy] = useState(false);
+  const [diagResult, setDiagResult] = useState<{
+    elapsed_ms: number;
+    models_ready: {
+      sdxl_turbo: boolean;
+      htdemucs: boolean;
+      rhenium_code_v1: boolean;
+      rhenium_chat_v1: boolean;
+      ollama_online: boolean;
+    };
+    lut_gemm_v2: {
+      backend: string;
+      compression_ratio: number;
+      effective_gops: number;
+      parity_pass: boolean;
+    };
+    pqc_mldsa65: {
+      algorithm: string;
+      valid: boolean;
+      sign_ms: number;
+      verify_ms: number;
+    };
+    media_toolchain: {
+      ffmpeg: { available: boolean; version: string };
+      ffprobe: { available: boolean; version: string };
+    };
+    telemetry: {
+      ram_used_gb: number;
+      ram_total_gb: number;
+      thermal_state: string;
+      keep_alive: string;
+    };
+  } | null>(null);
   const [customTagInput, setCustomTagInput] = useState("");
   const [customKind, setCustomKind] = useState<"ollama" | "hf">("ollama");
   const [customBusy, setCustomBusy] = useState(false);
@@ -311,6 +344,16 @@ export function SettingsModal() {
       setPqcTestResult(res);
     } finally {
       setPqcTestBusy(false);
+    }
+  };
+
+  const runSovereignDiagnostics = async () => {
+    setDiagBusy(true);
+    try {
+      const res = await apiJson<NonNullable<typeof diagResult>>("/api/system/diagnostics", { method: "POST" });
+      setDiagResult(res);
+    } finally {
+      setDiagBusy(false);
     }
   };
 
@@ -1300,8 +1343,59 @@ export function SettingsModal() {
                 </div>
               </Tabs.Content>
 
-              {/* 5. System & Verification (Executive KPI cards + horizontal bar charts + whitespace-nowrap tabular-nums tables) */}
+              {/* 5. System & Verification (Executive KPI cards + 1-Click Sovereign Diagnostics + benchmark tables) */}
               <Tabs.Content value="system" className="space-y-5 focus:outline-none">
+                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[13px] font-semibold">
+                        {lang === "ar" ? "التشخيص السيادي وقياس الأداء المباشر" : "Sovereign Diagnostics & Live Benchmark"}
+                      </div>
+                      <div className="text-[11.5px] text-[var(--text-muted)]">
+                        {lang === "ar"
+                          ? "فحص جاهزية النماذج، نواة LUT-GEMM v2، توقيع ML-DSA-65، و FFmpeg وحالة الذاكرة."
+                          : "Live verification of pre-provisioned models, LUT-GEMM v2, ML-DSA-65, FFmpeg, RAM & thermals."}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={diagBusy}
+                      onClick={() => void runSovereignDiagnostics()}
+                      className="h-8 px-3.5 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      {diagBusy
+                        ? (lang === "ar" ? "جاري الفحص..." : "Running Diagnostics…")
+                        : (lang === "ar" ? "تشغيل الفحص الشامل" : "Run Sovereign Diagnostics")}
+                    </button>
+                  </div>
+
+                  {diagResult && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-[11.5px] font-mono tabular-nums pt-1">
+                      <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] p-2.5 space-y-1">
+                        <div className="text-[10.5px] text-[var(--text-muted)]">Models Ready</div>
+                        <div>SDXL-Turbo: {diagResult.models_ready.sdxl_turbo ? "READY ✓" : "MISSING"}</div>
+                        <div>Demucs htdemucs: {diagResult.models_ready.htdemucs ? "READY ✓" : "MISSING"}</div>
+                        <div>rhenium-code:v1: {diagResult.models_ready.rhenium_code_v1 ? "READY ✓" : "OFFLINE"}</div>
+                        <div>rhenium-chat:v1: {diagResult.models_ready.rhenium_chat_v1 ? "READY ✓" : "OFFLINE"}</div>
+                      </div>
+                      <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] p-2.5 space-y-1">
+                        <div className="text-[10.5px] text-[var(--text-muted)]">LUT-GEMM v2 &amp; ML-DSA-65</div>
+                        <div>{diagResult.lut_gemm_v2.compression_ratio}x · {diagResult.lut_gemm_v2.effective_gops} GOPS</div>
+                        <div>Parity: {diagResult.lut_gemm_v2.parity_pass ? "PASS ✓" : "FAIL"}</div>
+                        <div>{diagResult.pqc_mldsa65.algorithm}: {diagResult.pqc_mldsa65.valid ? "VERIFIED ✓" : "FAIL"}</div>
+                        <div>Sign {diagResult.pqc_mldsa65.sign_ms} ms · Verify {diagResult.pqc_mldsa65.verify_ms} ms</div>
+                      </div>
+                      <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] p-2.5 space-y-1">
+                        <div className="text-[10.5px] text-[var(--text-muted)]">Toolchain &amp; Silicon</div>
+                        <div>ffmpeg: {diagResult.media_toolchain.ffmpeg.available ? "OK ✓" : "MISSING"}</div>
+                        <div>ffprobe: {diagResult.media_toolchain.ffprobe.available ? "OK ✓" : "MISSING"}</div>
+                        <div>RAM: {diagResult.telemetry.ram_used_gb} / {diagResult.telemetry.ram_total_gb} GB</div>
+                        <div>Thermal: {diagResult.telemetry.thermal_state} · keep_alive={diagResult.telemetry.keep_alive}</div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {telemetry && (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
                     <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] p-3">

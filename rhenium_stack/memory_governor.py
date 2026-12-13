@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 OLLAMA_BASE = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_KEEP_ALIVE = "3m"
 _PROCESS_LOCK = threading.RLock()
 _SLOT_DEPTH = 0
 

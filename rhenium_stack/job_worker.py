@@ -111,6 +111,8 @@ def _run_job(job: dict[str, Any], vault_dir: Path, supervisor: Any) -> dict[str,
             f"{src_item['prompt']} (No Music)",
             {
                 **src_item.get("meta", {}),
+                "media_domain": "downloads",
+                "media_type": "no_music",
                 "source": "vocal_isolated",
                 "derived_from": src_item["id"],
                 "tier": res["tier"],
@@ -129,6 +131,7 @@ def _run_job(job: dict[str, Any], vault_dir: Path, supervisor: Any) -> dict[str,
         from rhenium_stack.memory_governor import acquire_compute_slot
         from rhenium_stack.neural_image_ensemble import generate_neural_image
         from rhenium_stack.precision_gate import sanitize_title
+        from rhenium_stack.provenance_seal import seal_file
 
         prompt = str(payload.get("prompt") or target_id)
         model_id = str(payload.get("model_id") or "sdxl-turbo-local")
@@ -150,7 +153,23 @@ def _run_job(job: dict[str, Any], vault_dir: Path, supervisor: Any) -> dict[str,
                 progress_cb=lambda pct, st: supervisor.update_job(job_id, progress_pct=float(pct), detail=st),
                 manage_memory=False,
             )
-        media = db.add_media("image", out_name, clean_label, {"source": "generated", "model_id": model_id, **res}, payload.get("conversation_id"))
+        pq_seal = seal_file(out_path, artifact_id=out_path.stem, media_kind="image", title=clean_label)
+        media = db.add_media(
+            "image",
+            out_name,
+            clean_label,
+            {
+                "media_domain": "generated_image",
+                "source": "generated",
+                "model_id": model_id,
+                "is_neural": True,
+                "size_bytes": out_path.stat().st_size,
+                "pq_seal": pq_seal,
+                "pq_verified": bool(pq_seal.get("valid")),
+                **res,
+            },
+            payload.get("conversation_id"),
+        )
         return {"media": media}
 
     raise ValueError(f"Unsupported job kind: {kind}")
@@ -165,7 +184,7 @@ def main(argv: list[str]) -> int:
     os.environ["RHENIUM_VAULT_DIR"] = str(vault_dir)
     from rhenium_stack.thermal_scheduler import apply_background_nice, worker_nice_env
 
-    apply_background_nice(10)
+    apply_background_nice(12)
     os.environ.update(worker_nice_env())
     signal.signal(signal.SIGTERM, _handle_term)
 

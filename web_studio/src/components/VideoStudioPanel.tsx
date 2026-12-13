@@ -43,15 +43,12 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
     lang,
     composerMode,
     mediaItems,
-    modelsInfo,
-    downloads,
     videoPreset,
     setVideoPreset,
     videoJobStatus,
     importMediaFile,
     exportVideo,
     refreshMedia,
-    startWeightDownload,
     bootstrapAndGenerateVideo,
     setContextPanel,
   } = useStore();
@@ -86,10 +83,18 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (mediaId) setSelectedId(mediaId);
-  }, [mediaId]);
+    if (mediaId) {
+      setSelectedId(mediaId);
+    } else if (composerMode === "image") {
+      setSelectedId(images[0]?.id);
+    } else {
+      setSelectedId(videos[0]?.id);
+    }
+  }, [mediaId, composerMode]);
 
   const item = mediaItems.find((m) => m.id === selectedId) ?? activeMedia;
+  const isImageMode = item ? item.kind === "image" : composerMode === "image";
+  const takeList = isImageMode ? images : videos;
   const fps = item?.meta.fps ?? 24;
 
   // GSAP smooth playhead glide
@@ -209,10 +214,10 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
         cinema ? "fixed inset-0 z-50" : "h-full"
       }`}
     >
-      {/* Top toolbar: Preset 1 (#E2E8F0) / Preset 2 (#F59E0B) + Takes + Full Cinema */}
-      <div className="px-4 py-2.5 border-b border-white/10 flex items-center justify-between gap-2">
+      {/* Top toolbar: Preset 1 / Preset 2 + Takes + Full Cinema */}
+      <div className="px-4 py-2.5 border-b border-[var(--vs-border)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 overflow-x-auto">
-          {videos.slice(0, 5).map((v, i) => (
+          {takeList.slice(0, 5).map((v, i) => (
             <button
               key={v.id}
               type="button"
@@ -223,24 +228,24 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
               className="px-2.5 py-1 rounded-md text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer"
               style={{
                 backgroundColor: item?.id === v.id ? "var(--vs-primary)" : "var(--vs-secondary)",
-                color: item?.id === v.id ? "#060709" : "var(--vs-text)",
+                color: item?.id === v.id ? "var(--vs-primary-fg)" : "var(--vs-text)",
               }}
             >
-              {t(lang, "take")} {i + 1}
+              {isImageMode ? (lang === "ar" ? `صورة ${i + 1}` : `Shot ${i + 1}`) : `${t(lang, "take")} ${i + 1}`}
             </button>
           ))}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           {/* Instant Preset 1 / Preset 2 switch */}
-          <div className="inline-flex rounded-lg p-0.5" style={{ backgroundColor: "var(--vs-secondary)" }}>
+          <div className="inline-flex rounded-lg p-0.5 border border-[var(--vs-border)]" style={{ backgroundColor: "var(--vs-secondary)" }}>
             <button
               type="button"
               onClick={() => setVideoPreset(1)}
               className="px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer"
               style={{
-                backgroundColor: videoPreset === 1 ? "#E2E8F0" : "transparent",
-                color: videoPreset === 1 ? "#060709" : "var(--vs-text)",
+                backgroundColor: videoPreset === 1 ? "var(--vs-primary)" : "transparent",
+                color: videoPreset === 1 ? "var(--vs-primary-fg)" : "var(--vs-text)",
               }}
             >
               {t(lang, "preset1")}
@@ -262,7 +267,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
             type="button"
             onClick={() => setCinema(!cinema)}
             title={cinema ? t(lang, "exitCinema") : t(lang, "cinemaView")}
-            className="h-7 w-7 flex items-center justify-center rounded-md hover:bg-white/10 cursor-pointer"
+            className="h-7 w-7 flex items-center justify-center rounded-md hover:bg-[var(--vs-secondary)] cursor-pointer"
             style={{ color: "var(--vs-accent)" }}
           >
             {cinema ? <ArrowsInSimple size={15} /> : <ArrowsOutSimple size={15} />}
@@ -274,7 +279,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
       <div className="flex-1 flex flex-col items-center justify-center p-4 overflow-auto">
         {videoJobStatus && (
           <div
-            className="w-full max-w-md mb-4 rounded-xl p-4 border border-white/10 space-y-2"
+            className="w-full max-w-md mb-4 rounded-xl p-4 border border-[var(--vs-border)] space-y-2"
             style={{ backgroundColor: "var(--vs-secondary)" }}
           >
             {videoJobStatus.error ? (
@@ -288,7 +293,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                     type="button"
                     onClick={() => void bootstrapAndGenerateVideo()}
                     className="px-3 py-1.5 rounded-lg text-[12px] font-semibold cursor-pointer"
-                    style={{ backgroundColor: "var(--vs-primary)", color: "#060709" }}
+                    style={{ backgroundColor: "var(--vs-primary)", color: "var(--vs-primary-fg)" }}
                   >
                     {lang === "ar" ? "تنزيل الأوزان والتوليد تلقائياً" : "Download Weights & Generate"}
                   </button>
@@ -300,12 +305,12 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                   <span>{videoJobStatus.stage}</span>
                   <span>{videoJobStatus.progress}%</span>
                 </div>
-                {videoJobStatus.planLabel && (
+                {!isImageMode && videoJobStatus.planLabel && (
                   <div className="text-[11px] font-mono opacity-75 tabular-nums" style={{ color: "var(--vs-accent)" }}>
                     {videoJobStatus.planLabel}
                   </div>
                 )}
-                <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                <div className="h-1.5 rounded-full overflow-hidden border border-[var(--vs-border)]" style={{ backgroundColor: "var(--vs-bg)" }}>
                   <div
                     className="h-full transition-all"
                     style={{ width: `${videoJobStatus.progress}%`, backgroundColor: "var(--vs-primary)" }}
@@ -318,7 +323,10 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
 
         {item ? (
           item.kind === "video" ? (
-            <div className={`w-full ${aspectClass} rounded-xl overflow-hidden bg-black border border-white/10 flex items-center justify-center`}>
+            <div
+              className={`w-full ${aspectClass} rounded-xl overflow-hidden border border-[var(--vs-border)] flex items-center justify-center`}
+              style={{ backgroundColor: "var(--vs-media-bg)" }}
+            >
               <video
                 ref={videoRef}
                 src={mediaUrl(item.url)}
@@ -333,32 +341,45 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
               />
             </div>
           ) : (
-            <div className="flex flex-col items-center gap-3">
-              <img
-                src={mediaUrl(item.url)}
-                alt={item.prompt}
-                className="max-h-[420px] rounded-xl border border-white/10 object-contain"
-              />
-              {!modelsInfo?.models.some((m) => m.id === "sdxl-turbo-local" && m.weights_installed) && (
-                <button
-                  type="button"
-                  disabled={Boolean(downloads["sdxl-turbo-local"])}
-                  onClick={() => void startWeightDownload("sdxl-turbo-local")}
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-[12px] font-medium border border-white/20 hover:bg-white/10 cursor-pointer disabled:opacity-60"
+            <div className="flex flex-col items-center gap-3 w-full">
+              <div
+                className="w-full rounded-xl border border-[var(--vs-border)] flex items-center justify-center p-2"
+                style={{ backgroundColor: "var(--vs-media-bg)" }}
+              >
+                <img
+                  src={mediaUrl(item.url)}
+                  alt={item.prompt}
+                  className="max-h-[420px] rounded-lg object-contain"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 text-[11.5px]">
+                {item.meta.pq_verified && (
+                  <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-2.5 py-0.5 font-mono font-medium">
+                    PQ Verified ✓
+                  </span>
+                )}
+                <a
+                  href={mediaUrl(item.url)}
+                  download={item.file_name}
+                  className="inline-flex items-center gap-1.5 h-7 px-3 rounded-lg border border-[var(--vs-border)] hover:bg-[var(--vs-secondary)] text-[12px] font-medium"
                 >
                   <DownloadSimple size={13} />
-                  <span>
-                    {downloads["sdxl-turbo-local"]
-                      ? `SDXL-Turbo (${downloads["sdxl-turbo-local"].percent ?? 0}%)`
-                      : "Download Neural Image Weights (SDXL-Turbo)"}
-                  </span>
+                  <span>{lang === "ar" ? "تنزيل PNG" : "Download PNG"}</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 h-7 px-3 rounded-lg border border-[var(--vs-border)] hover:bg-[var(--vs-secondary)] text-[12px] cursor-pointer"
+                >
+                  <UploadSimple size={13} />
+                  <span>{lang === "ar" ? "+ إرفاق مرجع" : "+ Attach Reference"}</span>
                 </button>
-              )}
+              </div>
             </div>
           )
         ) : (
           <div
-            className="w-full max-w-sm rounded-2xl p-6 text-center space-y-3 border border-white/10"
+            className="w-full max-w-sm rounded-2xl p-6 text-center space-y-3 border border-[var(--vs-border)]"
             style={{ backgroundColor: "var(--vs-secondary)" }}
           >
             <div className="text-[14px] font-semibold">
@@ -379,7 +400,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
               <button
                 type="button"
                 onClick={() => fileRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] border border-white/15 hover:bg-white/5 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] border border-[var(--vs-border)] hover:bg-[var(--vs-bg)] cursor-pointer"
               >
                 <UploadSimple size={13} />
                 <span>{lang === "ar" ? "+ إرفاق مرجع اختياري" : "+ Attach Reference"}</span>
@@ -391,14 +412,14 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
 
       {/* Scrubbable GSAP Frame Timeline & Controls */}
       {item && item.kind === "video" && (
-        <div className="px-4 py-3 border-t border-white/10 space-y-3" style={{ backgroundColor: "var(--vs-secondary)" }}>
+        <div className="px-4 py-3 border-t border-[var(--vs-border)] space-y-3" style={{ backgroundColor: "var(--vs-secondary)" }}>
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={togglePlay}
                 className="h-8 w-8 rounded-full flex items-center justify-center cursor-pointer"
-                style={{ backgroundColor: "var(--vs-primary)", color: "#060709" }}
+                style={{ backgroundColor: "var(--vs-primary)", color: "var(--vs-primary-fg)" }}
               >
                 {playing ? <Pause size={14} weight="fill" /> : <Play size={14} weight="fill" />}
               </button>
@@ -421,8 +442,13 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                 {muted ? <SpeakerSlash size={15} /> : <SpeakerHigh size={15} />}
               </button>
               {item.meta.plan_label && (
-                <span className="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-mono tabular-nums">
+                <span className="rounded-md border border-[var(--vs-border)] bg-[var(--vs-bg)] px-2 py-0.5 text-[11px] font-mono tabular-nums">
                   {item.meta.plan_label}
+                </span>
+              )}
+              {item.meta.pq_verified && (
+                <span className="rounded-md border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 text-[10.5px] font-mono">
+                  PQ Verified ✓
                 </span>
               )}
             </div>
@@ -434,7 +460,8 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
 
           {/* Scrubbable track */}
           <div
-            className="relative h-2 rounded-full bg-white/10 cursor-pointer"
+            className="relative h-2 rounded-full border border-[var(--vs-border)] cursor-pointer"
+            style={{ backgroundColor: "var(--vs-bg)" }}
             onClick={(e) => {
               if (!videoRef.current || !duration) return;
               const rect = e.currentTarget.getBoundingClientRect();
@@ -463,7 +490,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
               <button
                 type="button"
                 onClick={() => void handleRemix()}
-                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-white/15 text-[12px] hover:bg-white/5 cursor-pointer"
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-[var(--vs-border)] text-[12px] hover:bg-[var(--vs-bg)] cursor-pointer"
               >
                 <Shuffle size={13} />
                 <span>{t(lang, "remix")}</span>
@@ -471,14 +498,14 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
               <button
                 type="button"
                 onClick={() => void handleExtend()}
-                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-white/15 text-[12px] hover:bg-white/5 cursor-pointer"
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-[var(--vs-border)] text-[12px] hover:bg-[var(--vs-bg)] cursor-pointer"
               >
                 <span>+ {t(lang, "extend")}</span>
               </button>
               <button
                 type="button"
                 onClick={() => fileRef.current?.click()}
-                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-white/15 text-[12px] hover:bg-white/5 cursor-pointer"
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-[var(--vs-border)] text-[12px] hover:bg-[var(--vs-bg)] cursor-pointer"
               >
                 <UploadSimple size={13} />
                 <span>{lang === "ar" ? "+ مرجع" : "+ Attach Reference"}</span>
@@ -487,7 +514,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                 type="button"
                 disabled={isolating}
                 onClick={() => void handleRemoveMusic()}
-                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-white/15 text-[12px] hover:bg-white/5 cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-[var(--vs-border)] text-[12px] hover:bg-[var(--vs-bg)] cursor-pointer disabled:opacity-50"
               >
                 <Waveform size={13} />
                 <span>{isolating ? (lang === "ar" ? "عزل..." : "Isolating…") : (lang === "ar" ? "حذف الموسيقى" : "Remove Music")}</span>
@@ -500,7 +527,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                 <button
                   type="button"
                   className="inline-flex items-center gap-1.5 h-7 px-3 rounded-md text-[12px] font-semibold cursor-pointer"
-                  style={{ backgroundColor: "#BBF246", color: "#060709" }}
+                  style={{ backgroundColor: "var(--vs-primary)", color: "var(--vs-primary-fg)" }}
                 >
                   <DownloadSimple size={13} weight="bold" />
                   <span>{t(lang, "exportMp4")}</span>
@@ -512,14 +539,10 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                   side="top"
                   align="end"
                   sideOffset={8}
-                  className="z-50 w-80 rounded-xl border border-white/15 p-3 shadow-2xl space-y-3 text-[12px]"
-                  style={{ backgroundColor: "#060709", color: "#F2F4F7" }}
+                  className="z-50 w-80 rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] text-[var(--text)] p-3 shadow-2xl space-y-3 text-[12px]"
                 >
                   {/* Source / Export Metadata Strip */}
-                  <div
-                    className="rounded-lg p-2.5 space-y-1 font-mono text-[11px] tabular-nums border border-white/10"
-                    style={{ backgroundColor: "#15171E" }}
-                  >
+                  <div className="rounded-lg p-2.5 space-y-1 font-mono text-[11px] tabular-nums border border-[var(--border-hairline)] bg-[var(--surface-subtle)]">
                     <div className="flex justify-between">
                       <span className="opacity-65">Source</span>
                       <span>
@@ -550,16 +573,15 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                               setExportFps(sp.defaultFps);
                               void runExport(sp.id);
                             }}
-                            className="w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-start text-[12px] border transition-colors cursor-pointer"
-                            style={{
-                              backgroundColor: selected ? "rgba(187, 242, 70, 0.14)" : "#15171E",
-                              borderColor: selected ? "#BBF246" : "rgba(255,255,255,0.08)",
-                              color: "#F2F4F7",
-                            }}
+                            className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-start text-[12px] border transition-colors cursor-pointer ${
+                              selected
+                                ? "bg-[var(--primary)]/10 border-[var(--primary)] text-[var(--text)]"
+                                : "bg-[var(--surface-subtle)] border-[var(--border-hairline)] text-[var(--text)]"
+                            }`}
                           >
                             <span className="tabular-nums">{sp.label}</span>
                             {selected ? (
-                              <Check size={13} color="#BBF246" weight="bold" />
+                              <Check size={13} weight="bold" />
                             ) : (
                               <DownloadSimple size={13} className="opacity-70" />
                             )}
@@ -570,7 +592,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                   </div>
 
                   {/* Custom Resolution + FPS */}
-                  <div className="space-y-2 pt-1 border-t border-white/10">
+                  <div className="space-y-2 pt-1 border-t border-[var(--border-hairline)]">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] opacity-75">{t(lang, "customResolution")}</span>
                       <div className="inline-flex gap-1">
@@ -582,11 +604,11 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                               setExportPreset(null);
                               setExportRes(r);
                             }}
-                            className="px-2 py-0.5 rounded text-[11px] font-mono tabular-nums cursor-pointer"
-                            style={{
-                              backgroundColor: exportPreset === null && exportRes === r ? "#BBF246" : "#15171E",
-                              color: exportPreset === null && exportRes === r ? "#060709" : "#F2F4F7",
-                            }}
+                            className={`px-2 py-0.5 rounded text-[11px] font-mono tabular-nums cursor-pointer ${
+                              exportPreset === null && exportRes === r
+                                ? "bg-[var(--primary)] text-[var(--primary-fg)]"
+                                : "bg-[var(--surface-subtle)] text-[var(--text)]"
+                            }`}
                           >
                             {r}
                           </button>
@@ -602,11 +624,11 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                             key={f}
                             type="button"
                             onClick={() => setExportFps(f)}
-                            className="px-2 py-0.5 rounded text-[11px] font-mono tabular-nums cursor-pointer"
-                            style={{
-                              backgroundColor: exportFps === f ? "#E2E8F0" : "#15171E",
-                              color: exportFps === f ? "#060709" : "#F2F4F7",
-                            }}
+                            className={`px-2 py-0.5 rounded text-[11px] font-mono tabular-nums cursor-pointer ${
+                              exportFps === f
+                                ? "bg-[var(--primary)] text-[var(--primary-fg)]"
+                                : "bg-[var(--surface-subtle)] text-[var(--text)]"
+                            }`}
                           >
                             {f} fps
                           </button>
@@ -618,8 +640,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                       type="button"
                       disabled={exporting}
                       onClick={() => void runExport()}
-                      className="w-full h-8 rounded-lg text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      style={{ backgroundColor: "#BBF246", color: "#060709" }}
+                      className="w-full h-8 rounded-lg text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 bg-[var(--primary)] text-[var(--primary-fg)]"
                     >
                       <DownloadSimple size={13} weight="bold" />
                       <span>

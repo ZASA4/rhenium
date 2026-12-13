@@ -18,19 +18,28 @@ PREEMPTIBLE_JOB_KINDS: tuple[str, ...] = ("vocal_remove", "video_gen", "image_ge
 
 
 def worker_nice_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
-    """Limits background worker BLAS/OpenMP threads to 4 so interactive LLM stays responsive."""
+    """Limits background worker BLAS/OpenMP threads to 2 so interactive LLM stays responsive."""
     env = dict(base_env if base_env is not None else os.environ)
-    env.setdefault("OMP_NUM_THREADS", "4")
-    env.setdefault("MKL_NUM_THREADS", "4")
-    env.setdefault("OPENBLAS_NUM_THREADS", "4")
+    env.setdefault("OMP_NUM_THREADS", "2")
+    env.setdefault("MKL_NUM_THREADS", "2")
+    env.setdefault("OPENBLAS_NUM_THREADS", "2")
     return env
 
 
-def apply_background_nice(nice_delta: int = 10) -> int:
+def apply_background_nice(nice_delta: int = 12) -> int:
     """Applies low CPU priority inside background workers."""
     with contextlib.suppress(OSError, AttributeError):
         return os.nice(nice_delta)
     return 0
+
+
+def check_thermal_pressure_and_preempt(vault_dir: Path | None = None) -> dict[str, Any]:
+    """Immediately SIGSTOPs heavy background workers when macOS thermal pressure rises above nominal."""
+    telem = get_thermal_and_rss()
+    if telem.get("thermal_state") != "nominal":
+        paused = pause_preemptible_workers(vault_dir=vault_dir)
+        return {"preempted": True, "thermal_state": telem.get("thermal_state"), "paused_pids": paused}
+    return {"preempted": False, "thermal_state": "nominal", "paused_pids": []}
 
 
 def _send_signal_pg(pid: int, sig: int) -> bool:

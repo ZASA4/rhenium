@@ -151,6 +151,7 @@ def direct_cinema_storyboard(
                     "model": model,
                     "stream": False,
                     "think": False,
+                    "keep_alive": "3m",
                     "messages": [{"role": "system", "content": sys_msg}, {"role": "user", "content": prompt}],
                     "options": {"temperature": 0.3, "num_predict": 420},
                 },
@@ -277,6 +278,13 @@ def render_cinema_video(
     plan = direct_cinema_storyboard(prompt, duration_sec, user_beats=user_beats, base_camera=camera)
     dur = float(plan["duration_sec"])
     beats = plan["scene_beats"]
+    if os.environ.get("RHENIUM_HEADLESS") != "1":
+        with contextlib.suppress(Exception):
+            from rhenium_stack import media_learner, memory_governor
+
+            memory_governor.evict_ollama()
+            for beat in beats:
+                beat["visual_prompt"] = media_learner.enrich_prompt_with_taste(str(beat["visual_prompt"]), kind="video")
     unload_neural_memory()
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -331,17 +339,39 @@ def render_cinema_video(
         if len(seg_mp4s) == 1:
             shutil.copy2(seg_mp4s[0], stitched)
         else:
-            list_file = tmp_root / "concat.txt"
-            list_file.write_text("\n".join(f"file '{p.resolve()}'" for p in seg_mp4s), encoding="utf-8")
-            c_proc = subprocess.run(
-                [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c:v", "copy", str(stitched)],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-            if c_proc.returncode != 0 or not stitched.is_file():
-                raise RuntimeError("Could not concatenate cinema scenes.")
+            xfaded = False
+            if len(seg_mp4s) <= 8:
+                fade = 0.35
+                seg_durs = [max(0.8, float(b["end_sec"]) - float(b["start_sec"])) for b in beats]
+                if all(d > fade * 2.2 for d in seg_durs):
+                    inputs: list[str] = []
+                    for p in seg_mp4s:
+                        inputs.extend(["-i", str(p)])
+                    filters: list[str] = []
+                    offset = 0.0
+                    prev_lbl = "[0:v]"
+                    for idx in range(1, len(seg_mp4s)):
+                        offset += max(0.2, seg_durs[idx - 1] - fade)
+                        out_lbl = f"[v{idx}]"
+                        filters.append(f"{prev_lbl}[{idx}:v]xfade=transition=fade:duration={fade:.2f}:offset={offset:.2f}{out_lbl}")
+                        prev_lbl = out_lbl
+                    x_proc = subprocess.run(
+                        [ffmpeg, "-y", *inputs, "-filter_complex", ";".join(filters), "-map", prev_lbl, "-r", str(safe_fps), "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p", str(stitched)],
+                        check=False, capture_output=True, text=True, timeout=180,
+                    )
+                    xfaded = x_proc.returncode == 0 and stitched.is_file()
+            if not xfaded:
+                list_file = tmp_root / "concat.txt"
+                list_file.write_text("\n".join(f"file '{p.resolve()}'" for p in seg_mp4s), encoding="utf-8")
+                c_proc = subprocess.run(
+                    [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c:v", "copy", str(stitched)],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                if c_proc.returncode != 0 or not stitched.is_file():
+                    raise RuntimeError("Could not concatenate cinema scenes.")
 
         if progress_cb:
             progress_cb(76, "Stage 3/4: Synthesizing classical Arabic voiceover")
@@ -368,6 +398,11 @@ def render_cinema_video(
             raise RuntimeError("Failed to mux H.264/AAC cinema MP4.")
 
     probe_info = verify_mp4_ffprobe(out_path)
+    if os.environ.get("RHENIUM_HEADLESS") != "1":
+        with contextlib.suppress(Exception):
+            from rhenium_stack import media_learner
+
+            media_learner.record_successful_render("video", prompt=prompt, aspect=aspect, style="cinema_stack", motion=camera)
     if progress_cb:
         progress_cb(97, "Verified H.264/AAC MP4 master")
     return {

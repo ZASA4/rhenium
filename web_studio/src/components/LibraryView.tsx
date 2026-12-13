@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  Archive,
   DownloadSimple,
   FilmStrip,
   Image as ImageIcon,
   LinkSimple,
   Play,
+  ShieldCheck,
   Shuffle,
   Star,
   Trash,
@@ -14,8 +16,16 @@ import {
 } from "@phosphor-icons/react";
 import { t } from "../i18n";
 import { apiJson, mediaUrl, streamPostSSE, ApiError } from "../lib/api";
+import { downloadAuthenticatedZipBundle } from "./ContextPanel";
 import { useStore } from "../store";
 import type { MediaItem } from "../types";
+
+function formatLibrarySize(bytes?: number | null): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
 
 interface ProbeQuality {
   format_id: string;
@@ -86,6 +96,9 @@ export function LibraryView() {
       openArtifact({
         id: item.meta.artifact_id || item.id,
         artifactId: item.meta.artifact_id || item.id,
+        mediaId: item.id,
+        version: item.meta.version,
+        pqVerified: Boolean(item.meta.pq_verified),
         title: item.prompt,
         filename: item.meta.display_filename || item.file_name,
         language: "html",
@@ -99,6 +112,10 @@ export function LibraryView() {
   };
 
   const handleExport = async (item: MediaItem) => {
+    if (item.kind === "file") {
+      await downloadAuthenticatedZipBundle(item.id, `${item.meta.display_filename || item.file_name}_bundle.zip`);
+      return;
+    }
     if (item.kind === "video") {
       const res = await exportVideo(item.id, { resolution: "720p" });
       if (res) {
@@ -349,7 +366,7 @@ export function LibraryView() {
               >
                 <div
                   onClick={() => handleOpen(item)}
-                  className="relative aspect-video bg-black flex items-center justify-center overflow-hidden cursor-pointer group"
+                  className="relative aspect-video bg-[var(--surface-subtle)] flex items-center justify-center overflow-hidden cursor-pointer group"
                 >
                   {item.kind === "video" ? (
                     <video
@@ -371,7 +388,7 @@ export function LibraryView() {
                         {item.meta.display_filename || item.file_name}
                       </span>
                       <span className="text-[11px] text-[var(--text-muted)]">
-                        {item.meta.size_bytes ? `${item.meta.size_bytes.toLocaleString()} B` : "Artifact"}
+                        {formatLibrarySize(item.meta.size_bytes) || "Artifact"}
                       </span>
                     </div>
                   )}
@@ -381,21 +398,29 @@ export function LibraryView() {
                       e.stopPropagation();
                       void toggleFavoriteMedia(item.id, !item.favorite);
                     }}
-                    className="absolute top-2 end-2 h-7 w-7 rounded-full bg-black/55 text-white flex items-center justify-center cursor-pointer"
+                    className="absolute top-2 end-2 h-7 w-7 rounded-full border border-[var(--border-hairline)] bg-[var(--bg)]/90 text-[var(--text)] flex items-center justify-center cursor-pointer"
                   >
                     <Star size={14} weight={item.favorite ? "fill" : "regular"} />
                   </button>
-                  <span className="absolute bottom-2 start-2 rounded-md bg-black/60 text-white px-1.5 py-0.5 text-[10.5px] inline-flex items-center gap-1">
+                  <span className="absolute bottom-2 start-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg)]/90 text-[var(--text)] px-1.5 py-0.5 text-[10.5px] inline-flex items-center gap-1">
                     {item.kind === "video" ? <FilmStrip size={11} /> : <ImageIcon size={11} />}
                     <span>{item.kind === "video" ? "MP4" : item.kind === "image" ? "PNG" : "FILE"}</span>
+                    {item.meta.pq_verified && <ShieldCheck size={11} weight="fill" className="text-emerald-600 dark:text-emerald-400" />}
                     {item.meta.tier_label ? <span className="opacity-75">· {item.meta.tier_label}</span> : null}
                   </span>
                 </div>
 
                 <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
-                  <div className="text-[13px] font-medium line-clamp-2 bidi-auto">{item.prompt}</div>
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className="text-[13px] font-medium line-clamp-2 bidi-auto">{item.prompt}</div>
+                    {item.meta.pq_verified && (
+                      <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">
+                        PQ ✓
+                      </span>
+                    )}
+                  </div>
 
-                  {/* Uniform Open, Remix, MP4, Delete actions */}
+                  {/* Uniform Open, Remix, Export/Zip, Delete actions */}
                   <div className="grid grid-cols-4 gap-1 text-[11.5px]">
                     <button
                       type="button"
@@ -416,11 +441,11 @@ export function LibraryView() {
                     <button
                       type="button"
                       onClick={() => void handleExport(item)}
-                      title={lang === "ar" ? "تصدير نسخة" : "Export Copy"}
+                      title={item.kind === "file" ? "Export Bundle (.zip)" : (lang === "ar" ? "تصدير نسخة" : "Export Copy")}
                       className="h-7 rounded-md border border-[var(--border-hairline)] hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1 cursor-pointer"
                     >
-                      <DownloadSimple size={11} />
-                      <span>{lang === "ar" ? "تصدير" : "Export"}</span>
+                      {item.kind === "file" ? <Archive size={11} /> : <DownloadSimple size={11} />}
+                      <span>{item.kind === "file" ? ".zip" : (lang === "ar" ? "تصدير" : "Export")}</span>
                     </button>
                     <button
                       type="button"
@@ -457,7 +482,7 @@ export function LibraryView() {
         {previewItem && (
           <div
             onClick={() => setPreviewItem(null)}
-            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-[2px] flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-[var(--text)]/45 backdrop-blur-[2px] flex items-center justify-center p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -481,7 +506,7 @@ export function LibraryView() {
                   <X size={16} />
                 </button>
               </div>
-              <div className="bg-black flex items-center justify-center max-h-[65vh]">
+              <div className="bg-[var(--surface-subtle)] flex items-center justify-center max-h-[65vh]">
                 {previewItem.kind === "video" ? (
                   <video
                     controls

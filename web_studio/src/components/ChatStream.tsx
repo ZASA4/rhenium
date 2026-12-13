@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { Streamdown } from "streamdown";
 import {
+  Archive,
   ArrowsClockwise,
   ArrowsLeftRight,
   Brain,
@@ -13,12 +14,14 @@ import {
   Copy,
   DownloadSimple,
   Eye,
+  FileText,
   GitBranch,
   ListNumbers,
   LockSimple,
   Pause,
   PencilSimple,
   Quotes,
+  ShieldCheck,
   SpeakerHigh,
   Stop,
   TextAlignLeft,
@@ -29,8 +32,16 @@ import {
 import { t } from "../i18n";
 import { apiJson, mediaUrl } from "../lib/api";
 import { detectDominantDirection, segmentBidiRuns } from "../lib/bidi";
+import { downloadAuthenticatedZipBundle } from "./ContextPanel";
 import { useStore } from "../store";
 import type { ArtifactItem, ChatMessage } from "../types";
+
+function formatMediaBytes(bytes?: number | null): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
 
 const CODE_BLOCK_RE = /```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g;
 
@@ -709,13 +720,25 @@ export function ChatStream() {
                 </div>
               )}
 
-              {/* Immediate Inline Playable Chat Media Card */}
-              {!msg.isStreaming && variant?.savedMedia && (
+              {/* Immediate Inline Playable Chat Media Card (MIME-safe, never mounts <img> for .html/.txt and never duplicates liveArtifact) */}
+              {!msg.isStreaming && variant?.savedMedia && !(variant?.liveArtifact && variant.savedMedia.kind === "file") && (
                 <div dir={dir} className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] overflow-hidden max-w-lg space-y-2.5 p-3">
-                  {variant.savedMedia.meta.media_subkind === "audio" ? (
+                  {variant.savedMedia.kind === "file" ? (
+                    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <FileText size={18} className="text-[var(--text-muted)] shrink-0" />
+                        <span className="text-[12.5px] font-mono font-medium truncate">
+                          {variant.savedMedia.meta.display_filename || variant.savedMedia.file_name}
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums shrink-0">
+                        {formatMediaBytes(variant.savedMedia.meta.size_bytes)}
+                      </span>
+                    </div>
+                  ) : variant.savedMedia.meta.media_subkind === "audio" ? (
                     <audio controls src={mediaUrl(variant.savedMedia.url)} className="w-full" />
                   ) : variant.savedMedia.kind === "video" ? (
-                    <div className="rounded-xl overflow-hidden bg-black aspect-video">
+                    <div className="rounded-xl overflow-hidden bg-[var(--surface-subtle)] aspect-video">
                       <video
                         controls
                         playsInline
@@ -724,23 +747,49 @@ export function ChatStream() {
                         className="w-full h-full object-contain"
                       />
                     </div>
-                  ) : (
+                  ) : variant.savedMedia.kind === "image" && /\.(png|jpe?g|webp|gif|svg)$/i.test(variant.savedMedia.file_name) ? (
                     <img
                       src={mediaUrl(variant.savedMedia.url)}
                       alt={variant.savedMedia.prompt}
-                      className="w-full max-h-[320px] rounded-xl object-contain bg-black"
+                      className="w-full max-h-[320px] rounded-xl object-contain bg-[var(--surface-subtle)]"
                     />
+                  ) : (
+                    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-3 flex items-center gap-2">
+                      <FileText size={16} className="text-[var(--text-muted)]" />
+                      <span className="text-[12px] font-mono truncate">{variant.savedMedia.file_name}</span>
+                    </div>
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
                     <span className="font-medium truncate bidi-auto">{variant.savedMedia.prompt}</span>
-                    <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums shrink-0">
-                      {variant.savedMedia.meta.quality ? `${variant.savedMedia.meta.quality} · ` : ""}
-                      {variant.savedMedia.meta.size_bytes
-                        ? `${(variant.savedMedia.meta.size_bytes / (1024 * 1024)).toFixed(1)} MB`
-                        : ""}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {variant.savedMedia.meta.pq_verified && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 text-[10.5px] font-mono">
+                          <ShieldCheck size={11} weight="fill" />
+                          <span>PQ Verified ✓</span>
+                        </span>
+                      )}
+                      <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+                        {variant.savedMedia.meta.quality ? `${variant.savedMedia.meta.quality} · ` : ""}
+                        {formatMediaBytes(variant.savedMedia.meta.size_bytes)}
+                      </span>
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {variant.savedMedia.kind === "file" && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void downloadAuthenticatedZipBundle(
+                            variant.savedMedia!.id,
+                            `${variant.savedMedia!.meta.display_filename || variant.savedMedia!.file_name}_bundle.zip`
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg)] hover:bg-[var(--secondary)] px-3 py-1 text-[12px] font-medium text-[var(--text)] cursor-pointer"
+                      >
+                        <Archive size={13} />
+                        <span>Export Bundle (.zip)</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -798,16 +847,25 @@ export function ChatStream() {
                 </div>
               )}
 
-              {/* Live Stateful Artifact Card */}
+              {/* Live Stateful Artifact Card (single crisp card with Preview, Zip Export & PQ Verified badge) */}
               {variant?.liveArtifact && (
                 <div
                   dir={dir}
                   className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-3 flex flex-wrap items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
-                    <div className="text-[13px] font-semibold truncate">{variant.liveArtifact.title}</div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[13px] font-semibold truncate">{variant.liveArtifact.title}</span>
+                      {variant.liveArtifact.pqVerified && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 text-[10.5px] font-mono shrink-0">
+                          <ShieldCheck size={11} weight="fill" />
+                          <span>PQ Verified ✓</span>
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[11px] font-mono text-[var(--text-muted)]">
-                      {variant.liveArtifact.filename} · {variant.liveArtifact.bytes.toLocaleString()} B
+                      {variant.liveArtifact.filename} · {formatMediaBytes(variant.liveArtifact.bytes) || `${variant.liveArtifact.bytes.toLocaleString()} B`}
+                      {variant.liveArtifact.version ? ` · v${variant.liveArtifact.version}` : ""}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -817,6 +875,9 @@ export function ChatStream() {
                         openArtifact({
                           id: variant.liveArtifact!.artifactId,
                           artifactId: variant.liveArtifact!.artifactId,
+                          mediaId: variant.liveArtifact!.mediaId,
+                          version: variant.liveArtifact!.version,
+                          pqVerified: variant.liveArtifact!.pqVerified,
                           title: variant.liveArtifact!.title,
                           filename: variant.liveArtifact!.filename,
                           language: variant.liveArtifact!.filename.endsWith(".svg") ? "svg" : "html",
@@ -831,6 +892,19 @@ export function ChatStream() {
                     </button>
                     <button
                       type="button"
+                      onClick={() =>
+                        void downloadAuthenticatedZipBundle(
+                          variant.liveArtifact!.mediaId || variant.liveArtifact!.artifactId,
+                          `${variant.liveArtifact!.filename}_bundle.zip`
+                        )
+                      }
+                      className="h-7 px-2.5 rounded-lg border border-[var(--border-hairline)] text-[11.5px] text-[var(--text)] hover:bg-[var(--surface-subtle)] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Archive size={12} />
+                      <span>Export Bundle (.zip)</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setActiveNav("library")}
                       className="h-7 px-2.5 rounded-lg border border-[var(--border-hairline)] text-[11.5px] text-[var(--text)] hover:bg-[var(--surface-subtle)] cursor-pointer"
                     >
@@ -840,8 +914,8 @@ export function ChatStream() {
                 </div>
               )}
 
-              {/* Clickable Preview Artifact Cards */}
-              {artifacts.length > 0 && (
+              {/* Clickable Preview Artifact Cards (only when no liveArtifact is already shown) */}
+              {!variant?.liveArtifact && artifacts.length > 0 && (
                 <div dir={dir} className="flex flex-wrap justify-start gap-2 pt-1">
                   {artifacts.map((art) => (
                     <button

@@ -152,6 +152,7 @@ def architect_image_prompt(
                     "model": chosen_model,
                     "stream": False,
                     "think": False,
+                    "keep_alive": "3m",
                     "messages": [
                         {"role": "system", "content": sys_msg},
                         {"role": "user", "content": f"mode={mode}\nrequest={user_prompt}"},
@@ -167,6 +168,9 @@ def architect_image_prompt(
                     eng = str(parsed.get("english_prompt") or "").strip()
                     ov = parsed.get("overlay_arabic")
                     if eng:
+                        from rhenium_stack import media_learner
+
+                        eng = media_learner.enrich_prompt_with_taste(eng, kind="image")
                         return {
                             "mode": mode,
                             "english_prompt": eng[:600],
@@ -174,9 +178,11 @@ def architect_image_prompt(
                             "architect_model": chosen_model,
                         }
 
+    from rhenium_stack import media_learner
+
     return {
         "mode": mode,
-        "english_prompt": _fallback_english_prompt(user_prompt, mode),
+        "english_prompt": media_learner.enrich_prompt_with_taste(_fallback_english_prompt(user_prompt, mode), kind="image"),
         "overlay_text": overlay,
         "architect_model": "deterministic_fallback",
     }
@@ -294,6 +300,28 @@ def _load_pipe_uncensored(cls: Any, weights_path: Path, **kwargs: Any) -> Any:
     return pipe
 
 
+def _image_pixel_variance(image: Any) -> float:
+    import numpy as np
+
+    arr = np.asarray(image, dtype=np.float32)
+    return float(arr.var()) if arr.size else 0.0
+
+
+def _upcast_mps_vae(pipe: Any, device: str) -> None:
+    """Prevents SDXL FP16 VAE NaN black-frame output on Apple Silicon MPS."""
+    if device != "mps":
+        return
+    if hasattr(pipe, "upcast_vae"):
+        with contextlib.suppress(RuntimeError, AttributeError):
+            pipe.upcast_vae()
+            return
+    if hasattr(pipe, "vae") and pipe.vae is not None:
+        with contextlib.suppress(RuntimeError, AttributeError):
+            import torch  # type: ignore
+
+            pipe.vae.to(dtype=torch.float32)
+
+
 def _run_diffusers_image(
     *,
     prompt: str,
@@ -325,6 +353,7 @@ def _run_diffusers_image(
                     torch_dtype=dtype,
                     **fp16_kw,
                 ).to(device)
+                _upcast_mps_vae(pipe, device)
                 result = pipe(
                     prompt=prompt,
                     image=ref_img,
@@ -340,6 +369,7 @@ def _run_diffusers_image(
                     torch_dtype=dtype,
                     **fp16_kw,
                 ).to(device)
+                _upcast_mps_vae(pipe, device)
                 result = pipe(
                     prompt=prompt,
                     image=ref_img,
@@ -362,6 +392,7 @@ def _run_diffusers_image(
                 torch_dtype=dtype,
                 **fp16_kw,
             ).to(device)
+            _upcast_mps_vae(pipe, device)
             steps = 4 if "turbo" in model_id else 20
             guidance = 0.0 if "turbo" in model_id else 7.0
             result = pipe(
@@ -372,6 +403,24 @@ def _run_diffusers_image(
                 guidance_scale=guidance,
                 generator=gen,
             )
+            if device == "mps" and _image_pixel_variance(result.images[0]) < 20.0:
+                del pipe
+                unload_neural_memory()
+                pipe = _load_pipe_uncensored(
+                    diffusers.AutoPipelineForText2Image,
+                    weights_path,
+                    torch_dtype=torch.float32,
+                    **fp16_kw,
+                ).to(device)
+                gen_retry = torch.Generator(device="cpu").manual_seed(int(seed) & 0x7FFFFFFF)
+                result = pipe(
+                    prompt=prompt,
+                    width=width,
+                    height=height,
+                    num_inference_steps=steps,
+                    guidance_scale=guidance,
+                    generator=gen_retry,
+                )
         result.images[0].save(out_path, format="PNG")
         return out_path
     finally:
@@ -444,6 +493,11 @@ def generate_neural_image(
             composited.save(out_path, format="PNG")
 
     unload_neural_memory()
+    if out_path.is_file() and os.environ.get("RHENIUM_HEADLESS") != "1":
+        with contextlib.suppress(Exception):
+            from rhenium_stack import media_learner
+
+            media_learner.record_successful_render("image", prompt=prompt, aspect=aspect, style=arch["mode"])
     if progress_cb:
         progress_cb(96, "Saved neural PNG")
     return {

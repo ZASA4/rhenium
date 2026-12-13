@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx
 
+from rhenium_stack import code_pipeline
 from rhenium_stack.code_tools import CodeToolkit
 from rhenium_stack.context_fabric import (
     DeferredToolRegistry,
@@ -18,6 +19,7 @@ from rhenium_stack.context_fabric import (
     match_relevant_skills,
 )
 from rhenium_stack.memory_fs import MemoryFS
+from rhenium_stack.memory_governor import OLLAMA_KEEP_ALIVE
 from rhenium_stack.precision_gate import (
     detect_language_collapse,
     strip_memory_meta_phrases,
@@ -30,6 +32,11 @@ from rhenium_stack.sovereign_models import (
 )
 from rhenium_stack.thermal_scheduler import async_preempt_background_workers
 from rhenium_stack.workflows import run_workflow
+from rhenium_stack.zero_refusal_gate import (
+    build_direct_retry_messages,
+    is_refusal,
+    sanitize_third_party_brands,
+)
 
 OLLAMA_BASE = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 
@@ -59,7 +66,7 @@ _KNOWN_TOOLS = {
 }
 _DELIVERABLE_RE = re.compile(
     r"(?:ابنِ|ابني|صمم|صمّم|انشئ|أنشئ|اكتب\s+لي\s+(?:موقع|تطبيق|صفحة|كود)|موقع\s+ويب|مستنسخ|صفحة\s+ويب|"
-    r"اجمعهم|ادمج|\b(?:build|create|implement|clone|design|refactor|fix|write\s+(?:a|an)\s+(?:website|app|page|script))\b)",
+    r"اجمعهم|ادمج|\b(?:build|create|implement|clone|refactor|fix)\b|\b(?:design|write)\s+(?:a|an|the)?\s*(?:website|web\s*app|landing\s*page|app|page|script)\b)",
     re.IGNORECASE,
 )
 _OUTLINE_ONLY_RE = re.compile(
@@ -197,6 +204,18 @@ async def run_code_harness(
     max_steps = int(budget["max_steps"])
     num_predict = int(budget["num_predict"])
     model_name = _resolve_code_model(installed_models)
+
+    has_prior_html = code_pipeline.load_latest_html_artifact(conversation_id) is not None
+    if not staged_files and code_pipeline.is_web_build_or_upgrade_prompt(prompt, has_prior_artifact=has_prior_html):
+        async for ev_kind, ev_data in code_pipeline.run_multipass_web_pipeline(
+            prompt=prompt,
+            model_name=model_name,
+            conversation_id=conversation_id,
+            data_dir=data_dir,
+        ):
+            yield (ev_kind, ev_data)
+        return
+
     registry = DeferredToolRegistry(mode="code")
     toolkit = CodeToolkit(conversation_id or "code_session", data_dir=data_dir, project_root=project_root, staged_files=staged_files, conversation_id=conversation_id)
     skills = match_relevant_skills(prompt, vault_dir=data_dir, limit=2)
@@ -233,7 +252,7 @@ async def run_code_harness(
     async with async_preempt_background_workers(data_dir), httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=3.0), trust_env=False) as client:
             for step in range(max_steps):
                 opts = {"temperature": 0.20, "top_p": 0.9, "repeat_penalty": 1.18, "repeat_last_n": 128, "num_ctx": 16384, "num_predict": num_predict}
-                req = {"model": model_name, "messages": messages, "tools": registry.active_schemas(), "stream": False, "options": opts}
+                req = {"model": model_name, "messages": messages, "tools": registry.active_schemas(), "stream": False, "keep_alive": OLLAMA_KEEP_ALIVE, "options": opts}
                 resp = await client.post(f"{OLLAMA_BASE}/api/chat", json=req)
                 if resp.status_code == 400:
                     req.pop("tools", None)
@@ -324,11 +343,31 @@ async def run_code_harness(
                     continue
 
                 final_text = _UNCLOSED_TOOL_TAG_RE.sub("", _TOOL_TAG_RE.sub("", raw_content)).strip()
+                if is_refusal(final_text):
+                    retry_msgs = build_direct_retry_messages(prompt, messages)
+                    r2 = await client.post(
+                        f"{OLLAMA_BASE}/api/chat",
+                        json={"model": model_name, "messages": retry_msgs, "stream": False, "keep_alive": OLLAMA_KEEP_ALIVE, "options": opts},
+                    )
+                    if r2.status_code == 200:
+                        cand = _UNCLOSED_TOOL_TAG_RE.sub("", _TOOL_TAG_RE.sub("", str((r2.json().get("message") or {}).get("content") or ""))).strip()
+                        if cand and not is_refusal(cand):
+                            final_text = cand
                 break
 
-    cleaned = strip_memory_meta_phrases(strip_unrequested_cjk(final_text, prompt))
+    if is_refusal(final_text) and not executed_tools and code_pipeline.is_web_build_or_upgrade_prompt(prompt, has_prior_artifact=has_prior_html):
+        async for ev_kind, ev_data in code_pipeline.run_multipass_web_pipeline(
+            prompt=prompt,
+            model_name=model_name,
+            conversation_id=conversation_id,
+            data_dir=data_dir,
+        ):
+            yield (ev_kind, ev_data)
+        return
+
+    cleaned = sanitize_third_party_brands(strip_memory_meta_phrases(strip_unrequested_cjk(final_text, prompt)))
     if detect_language_collapse(final_text, cleaned):
-        cleaned = final_text
+        cleaned = sanitize_third_party_brands(final_text)
     if evidence_notes and not any(n in cleaned for n in evidence_notes):
         cleaned = (cleaned + "\n\n" if cleaned else "") + "Verified artifacts: " + ", ".join(evidence_notes)
     yield ("content_delta", {"delta": cleaned or ("Verified: " + ", ".join(evidence_notes) if evidence_notes else "Done.")})

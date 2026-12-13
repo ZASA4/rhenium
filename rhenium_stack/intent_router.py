@@ -68,17 +68,15 @@ def _strip_urls(text: str, urls: list[str]) -> str:
 
 
 def _pick_classifier_model() -> str | None:
+    from rhenium_stack.sovereign_models import route_specialist_model
+
     try:
         with httpx.Client(timeout=0.8) as client:
             r = client.get(f"{OLLAMA_BASE}/api/tags")
             if r.status_code != 200:
                 return None
             names = [str(m.get("name") or "") for m in r.json().get("models", []) if m.get("name")]
-            for pref in ("qwen2.5:7b", "qwen3:8b", "qwen2.5:14b", "gemma3"):
-                hit = next((n for n in names if pref in n.lower() and "coder" not in n.lower()), None)
-                if hit:
-                    return hit
-            return names[0] if names else None
+            return route_specialist_model("fast", names)
     except (httpx.HTTPError, ValueError, OSError):
         return None
 
@@ -100,6 +98,7 @@ def _classify_with_local_ollama(prompt: str, url: str | None, has_image_attachme
                     "model": model,
                     "stream": False,
                     "think": False,
+                    "keep_alive": "3m",
                     "format": "json",
                     "messages": [
                         {"role": "system", "content": sys_msg},

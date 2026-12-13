@@ -102,6 +102,34 @@ def pick_code_base_model(installed_names: list[str]) -> str | None:
     return fallback[0] if fallback else None
 
 
+def route_specialist_model(
+    task_kind: str,
+    installed_tags: list[str],
+    *,
+    arabic: bool = False,
+) -> str | None:
+    """Capability-based MoE local specialist router (code / chat / fast)."""
+    lowered = [(n, n.lower()) for n in installed_tags if n]
+    if not lowered:
+        return None
+    kind = (task_kind or "chat").lower()
+    if kind == "fast":
+        for pref in ("qwen2.5:7b-instruct-q4_k_m", "qwen2.5:7b", "qwen3:8b", RHENIUM_CHAT_MODEL):
+            hit = next((orig for orig, low in lowered if pref in low), None)
+            if hit:
+                return hit
+        non_coder = [orig for orig, low in lowered if "coder" not in low]
+        return non_coder[0] if non_coder else lowered[0][0]
+    if kind == "code":
+        if RHENIUM_CODE_MODEL in installed_tags:
+            return RHENIUM_CODE_MODEL
+        return pick_code_base_model(installed_tags) or lowered[0][0]
+    if RHENIUM_CHAT_MODEL in installed_tags:
+        return RHENIUM_CHAT_MODEL
+    _ = arabic
+    return pick_chat_base_model(installed_tags) or lowered[0][0]
+
+
 def _create_profile(client: httpx.Client, base_url: str, name: str, from_model: str, system: str, params: dict[str, Any]) -> bool:
     payload = {
         "model": name,

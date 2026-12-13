@@ -101,6 +101,9 @@ export interface ArtifactItem {
   code: string;
   previousCode?: string;
   artifactId?: string;
+  mediaId?: string;
+  version?: number;
+  pqVerified?: boolean;
   previewUrl?: string;
   storageUrl?: string;
   filename?: string;
@@ -121,6 +124,8 @@ export interface LiveArtifactMeta {
   previewUrl: string;
   storageUrl: string;
   bytes: number;
+  version?: number;
+  pqVerified?: boolean;
   code?: string;
 }
 
@@ -233,6 +238,9 @@ export interface MediaItem {
     preview_url?: string;
     storage_url?: string;
     media_domain?: string;
+    version?: number;
+    pq_verified?: boolean;
+    pq_seal?: Record<string, unknown> | null;
     motion?: number;
     width?: number;
     height?: number;
@@ -417,6 +425,12 @@ export interface TelemetryData {
   ram_total_gb: number;
   ram_used_gb: number;
   ram_percent: number;
+  free_memory_mb?: number;
+  thermal_state?: string;
+  resident_models?: { name: string; size_gb: number }[];
+  last_tokens_per_sec?: number;
+  last_model?: string;
+  keep_alive?: string;
   cpu_percent: number;
   cpu_count: number;
   disk_total_gb: number;

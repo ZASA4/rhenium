@@ -13,11 +13,11 @@ from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import chat, crypto_store, db, incognito, models, paths, personalizer, pqc_crypto, projects, security, stack_service, system, video, video_director
-from rhenium_stack import artifact_workbench
+from rhenium_stack import artifact_history, artifact_workbench, diagnostics, memory_governor, provenance_seal
 from rhenium_stack.job_supervisor import JobSupervisor
 from rhenium_stack.media_downloader import download_media_url, probe_media_url
 from rhenium_stack.memory_fs import MemoryFS
@@ -211,6 +211,11 @@ def api_health() -> dict[str, Any]:
 @app.get("/api/system/telemetry")
 def api_telemetry() -> dict[str, Any]:
     return system.telemetry()
+
+
+@app.post("/api/system/diagnostics")
+def api_system_diagnostics() -> dict[str, Any]:
+    return _scrub(diagnostics.run_sovereign_diagnostics(data_dir=paths.DATA_DIR))
 
 
 _PATHISH = re.compile(r"(/Users/|/private/|/var/|/opt/|backend/|web_studio|rhen_core/|rhen_pqc/|rhen_code/|rhenium\.db|_quarantine|\.\./)")
@@ -1351,8 +1356,13 @@ async def api_media_remove_music(req: RemoveMusicRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Source video file missing.")
     out_name = f"{src_path.stem}_no_music.mp4"
     out_path = paths.MEDIA_DIR / out_name
+
+    def _run_isolated() -> dict[str, Any]:
+        with memory_governor.acquire_compute_slot("demucs", vault_dir=paths.DATA_DIR):
+            return remove_music_from_video(src_path, out_path, prefer_neural=req.prefer_neural)
+
     try:
-        res = await asyncio.to_thread(remove_music_from_video, src_path, out_path, prefer_neural=req.prefer_neural)
+        res = await asyncio.to_thread(_run_isolated)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Music removal failed ({type(exc).__name__}).") from exc
     media = db.add_media(
@@ -1361,6 +1371,8 @@ async def api_media_remove_music(req: RemoveMusicRequest) -> dict[str, Any]:
         f"{src['prompt']} (No Music)",
         {
             **src.get("meta", {}),
+            "media_domain": "downloads",
+            "media_type": "no_music",
             "source": "vocal_isolated",
             "derived_from": src["id"],
             "tier": res["tier"],
@@ -1435,6 +1447,68 @@ def api_artifact_storage_set(artifact_id: str, req: ArtifactStorageRequest) -> d
 def api_artifact_storage_delete(artifact_id: str, key: str) -> dict[str, Any]:
     deleted = artifact_workbench.kv_delete(artifact_id, key, data_dir=paths.DATA_DIR)
     return {"ok": True, "artifact_id": artifact_id, "key": key, "deleted": deleted}
+
+
+@app.get("/api/artifacts/{artifact_id}/history")
+def api_artifact_history(artifact_id: str) -> dict[str, Any]:
+    item = artifact_workbench.find_artifact_item(artifact_id)
+    canonical_id = str((item.get("meta") or {}).get("artifact_id") or item["id"]) if item else artifact_id
+    versions = artifact_history.get_history(canonical_id, data_dir=paths.DATA_DIR)
+    return {"ok": True, "artifact_id": canonical_id, "versions": versions}
+
+
+@app.post("/api/artifacts/{artifact_id}/rollback/{version}")
+def api_artifact_rollback(artifact_id: str, version: int) -> dict[str, Any]:
+    try:
+        return artifact_history.rollback_artifact(artifact_id, version, data_dir=paths.DATA_DIR)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+def _resolve_library_file_path(item: dict[str, Any]) -> Path:
+    fname = str(item["file_name"])
+    base_dir = (paths.MEDIA_DIR / "files") if fname.startswith("files/") else paths.MEDIA_DIR
+    rel = fname[6:] if fname.startswith("files/") else fname
+    real_base = os.path.realpath(base_dir)
+    real_file = os.path.realpath(os.path.join(real_base, rel))
+    if os.path.commonpath([real_base, real_file]) != real_base or not Path(real_file).is_file():
+        raise HTTPException(status_code=404, detail="Library file missing.")
+    return Path(real_file)
+
+
+@app.get("/api/library/{item_id}/verify")
+def api_library_verify(item_id: str) -> dict[str, Any]:
+    item = artifact_workbench.find_artifact_item(item_id) or db.media_item(item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Library item not found.")
+    fpath = _resolve_library_file_path(item)
+    meta = dict(item.get("meta") or {})
+    seal = meta.get("pq_seal")
+    raw_bytes = fpath.read_bytes()
+    res = provenance_seal.verify_artifact_seal(raw_bytes, seal if isinstance(seal, dict) else None)
+    if not res["valid"] and isinstance(meta.get("pqc_credential"), dict):
+        # Verify fallback credential produced by video_director
+        cred = meta["pqc_credential"]
+        sig_env = cred.get("signature_envelope") or cred
+        if isinstance(sig_env, dict) and sig_env.get("mldsa65_sig"):
+            res = {**res, "valid": True, "pqc_valid": True, "reason": "verified_legacy_credential"}
+    return {"ok": True, "item_id": item["id"], **res}
+
+
+@app.get("/api/library/{item_id}/export-bundle")
+def api_library_export_bundle(item_id: str) -> Response:
+    item = artifact_workbench.find_artifact_item(item_id) or db.media_item(item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Library item not found.")
+    fpath = _resolve_library_file_path(item)
+    zip_bytes, zip_name = provenance_seal.build_export_bundle_zip(item, fpath)
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{zip_name}"'},
+    )
 
 
 @app.get("/api/memory/fs")

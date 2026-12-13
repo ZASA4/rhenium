@@ -214,6 +214,7 @@ interface RheniumStore {
   cancelOllamaPull: (tag: string) => Promise<void>;
   deleteOllamaModel: (tag: string) => Promise<void>;
   refreshMedia: () => Promise<void>;
+  refreshTelemetry: () => Promise<void>;
   refreshModels: () => Promise<void>;
   startOrRefreshLocalModels: () => Promise<void>;
   importMediaFile: (file: File) => Promise<MediaItem | null>;
@@ -620,9 +621,14 @@ export const useStore = create<RheniumStore>((set, get) => ({
           videoJobStatus: {
             jobId: job.job_id,
             progress: 5,
-            stage: job.plan_label ? `Starting (${job.plan_label})…` : "Starting…",
-            segmentCount: job.segment_count,
-            planLabel: job.plan_label,
+            stage:
+              state.composerMode === "video" && job.plan_label
+                ? `Starting (${job.plan_label})…`
+                : state.composerMode === "image"
+                ? "Preparing Neural Image Studio…"
+                : "Starting…",
+            segmentCount: state.composerMode === "video" ? job.segment_count : undefined,
+            planLabel: state.composerMode === "video" ? job.plan_label : undefined,
           },
           contextPanel: { kind: "video", jobId: job.job_id },
         });
@@ -634,8 +640,18 @@ export const useStore = create<RheniumStore>((set, get) => ({
                   jobId: job.job_id,
                   progress: Number(data.progress ?? 0),
                   stage: String(data.stage ?? ""),
-                  segmentCount: data.segment_count != null ? Number(data.segment_count) : job.segment_count,
-                  planLabel: data.plan_label ? String(data.plan_label) : job.plan_label,
+                  segmentCount:
+                    state.composerMode === "video"
+                      ? data.segment_count != null
+                        ? Number(data.segment_count)
+                        : job.segment_count
+                      : undefined,
+                  planLabel:
+                    state.composerMode === "video"
+                      ? data.plan_label
+                        ? String(data.plan_label)
+                        : job.plan_label
+                      : undefined,
                 },
               });
             } else if (ev === "done" && data.media) {
@@ -831,6 +847,8 @@ export const useStore = create<RheniumStore>((set, get) => ({
                 previewUrl: String(data.preview_url ?? ""),
                 storageUrl: String(data.storage_url ?? ""),
                 bytes: Number(data.bytes_written ?? 0),
+                version: data.version != null ? Number(data.version) : 1,
+                pqVerified: Boolean(data.pq_verified ?? (data.pq_seal as Record<string, unknown> | undefined)?.valid),
                 code: data.code ? String(data.code) : undefined,
               };
               updateActiveVariant((v) => ({ ...v, liveArtifact: artMeta }));
@@ -1341,6 +1359,11 @@ export const useStore = create<RheniumStore>((set, get) => ({
   refreshMedia: async () => {
     const res = await apiJson<{ items: MediaItem[] }>("/api/media/vault").catch(() => ({ items: [] }));
     set({ mediaItems: res.items });
+  },
+
+  refreshTelemetry: async () => {
+    const t = await apiJson<TelemetryData>("/api/system/telemetry").catch(() => null);
+    if (t) set({ telemetry: t });
   },
 
   refreshModels: async () => {

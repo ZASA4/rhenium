@@ -1,7 +1,9 @@
 """Atomic Content-Addressed Model Store for RHENIUM v1.0 (Pinned manifests, zero .onnx bloat, zero license blockers)."""
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -14,6 +16,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+
+if importlib.util.find_spec("hf_transfer") is not None:
+    os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")
 
 HF_BASE = "https://huggingface.co"
 READY_MARKER = ".ready.json"
@@ -250,6 +255,122 @@ def is_model_ready(model_id: str, models_root: Path | None = None) -> bool:
     return all((final_dir / rel).is_file() for rel in manifest.get("files", []))
 
 
+def _probe_remote_range(client: httpx.Client, url: str) -> tuple[int, bool]:
+    """Probes Content-Length and byte-range support via HEAD (with Range fallback)."""
+    try:
+        head = client.head(url)
+        if head.status_code < 400:
+            cl = int(head.headers.get("content-length") or 0)
+            accept_ranges = "bytes" in str(head.headers.get("accept-ranges") or "").lower()
+            if cl > 0:
+                return cl, accept_ranges
+    except httpx.HTTPError:
+        pass
+    try:
+        with client.stream("GET", url, headers={"Range": "bytes=0-0"}) as probe_r:
+            cr = str(probe_r.headers.get("content-range") or "")
+            if probe_r.status_code == 206 and "/" in cr:
+                total_str = cr.rsplit("/", 1)[-1].strip()
+                if total_str.isdigit():
+                    return int(total_str), True
+    except httpx.HTTPError:
+        pass
+    return 0, False
+
+
+def _download_file_parallel_ranged(
+    url: str,
+    part: Path,
+    dest: Path,
+    expected_size: int,
+    *,
+    connections: int = 16,
+    cancel_event: threading.Event | None = None,
+    progress_cb: Callable[[int], None] | None = None,
+) -> int:
+    """16-connection parallel HTTP byte-range downloader preserving existing sequential .part prefix bytes."""
+    ranged_flag = part.with_name(part.name + ".ranged")
+    if ranged_flag.is_file():
+        # Previous ranged run was interrupted mid-flight and may have sparse gaps; restart cleanly.
+        part.unlink(missing_ok=True)
+        ranged_flag.unlink(missing_ok=True)
+    existing = part.stat().st_size if part.is_file() else 0
+    if existing == expected_size and expected_size > 0:
+        part.replace(dest)
+        return expected_size
+    if existing > expected_size > 0:
+        part.unlink(missing_ok=True)
+        existing = 0
+
+    remaining = expected_size - existing
+    min_chunk = 2 * 1024 * 1024
+    worker_count = max(1, min(int(connections), max(1, remaining // min_chunk)))
+    if worker_count <= 1 or remaining < 4 * 1024 * 1024:
+        return 0
+
+    part.parent.mkdir(parents=True, exist_ok=True)
+    ranged_flag.write_text("1", encoding="utf-8")
+    fd = os.open(str(part), os.O_RDWR | os.O_CREAT, 0o644)
+    done_bytes = existing
+    done_lock = threading.Lock()
+    ranges: list[tuple[int, int]] = []
+    span = remaining // worker_count
+    cursor = existing
+    for idx in range(worker_count):
+        end = (expected_size - 1) if idx == worker_count - 1 else (cursor + span - 1)
+        ranges.append((cursor, end))
+        cursor = end + 1
+
+    def _fetch_range(start: int, end: int) -> None:
+        nonlocal done_bytes
+        pos = start
+        use_env = not url.startswith(("http://127.0.0.1", "http://localhost"))
+        for attempt in range(4):
+            if cancel_event and cancel_event.is_set():
+                raise InterruptedError("Download cancelled.")
+            try:
+                with (
+                    httpx.Client(timeout=httpx.Timeout(25.0, connect=10.0), follow_redirects=True, trust_env=use_env) as rc,
+                    rc.stream("GET", url, headers={"Range": f"bytes={pos}-{end}"}) as resp,
+                ):
+                    if resp.status_code != 206:
+                        raise RuntimeError(f"Expected 206 Partial Content, got {resp.status_code}")
+                    for chunk in resp.iter_bytes(1 << 18):
+                        if cancel_event and cancel_event.is_set():
+                            raise InterruptedError("Download cancelled.")
+                        if not chunk:
+                            continue
+                        os.pwrite(fd, chunk, pos)
+                        pos += len(chunk)
+                        with done_lock:
+                            done_bytes += len(chunk)
+                            cur_total = done_bytes
+                        if progress_cb:
+                            progress_cb(cur_total)
+                if pos > end:
+                    return
+            except InterruptedError:
+                raise
+            except (httpx.HTTPError, OSError, RuntimeError):
+                if attempt == 3:
+                    raise
+                time.sleep(0.4 * (attempt + 1))
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+            futs = [pool.submit(_fetch_range, s, e) for s, e in ranges]
+            for fut in futs:
+                fut.result()
+    finally:
+        os.close(fd)
+
+    if part.stat().st_size < expected_size:
+        raise RuntimeError(f"Ranged download incomplete ({part.stat().st_size} < {expected_size})")
+    part.replace(dest)
+    ranged_flag.unlink(missing_ok=True)
+    return expected_size
+
+
 def download_model_atomic(
     model_id: str,
     *,
@@ -257,6 +378,7 @@ def download_model_atomic(
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
     cancel_event: threading.Event | None = None,
     client_factory: Callable[[], httpx.Client] | None = None,
+    parallel_connections: int = 16,
 ) -> dict[str, Any]:
     """Downloads pinned files strictly into .staging/<id>, verifies headers, and promotes via os.replace."""
     mid = resolve_model_id(model_id)
@@ -282,7 +404,12 @@ def download_model_atomic(
                 raw_lic = (info.get("cardData") or {}).get("license") or "open"
                 license_id = str(raw_lic[0] if isinstance(raw_lic, list) and raw_lic else raw_lic)
                 size_map = {str(s.get("rfilename")): int(s.get("size") or 0) for s in info.get("siblings", [])}
+        elif len(files_list) == 1:
+            cl, _ = _probe_remote_range(client, str(direct_url))
+            if cl > 0:
+                size_map[files_list[0]] = cl
         total_bytes = sum(size_map.get(f, 0) for f in files_list)
+        completed_prefix = 0
         done_bytes = 0
         started = time.monotonic()
 
@@ -293,10 +420,57 @@ def download_model_atomic(
             dest.parent.mkdir(parents=True, exist_ok=True)
             exp_size = size_map.get(rel, 0)
             if dest.is_file() and exp_size > 0 and dest.stat().st_size == exp_size:
-                done_bytes += exp_size
+                completed_prefix += exp_size
+                done_bytes = completed_prefix
                 continue
             url = str(direct_url) if direct_url else f"{HF_BASE}/{manifest['repo']}/resolve/main/{rel}"
             part = dest.with_name(dest.name + ".part")
+
+            used_parallel = False
+            if client_factory is None and parallel_connections > 1 and exp_size >= 4 * 1024 * 1024:
+                probe_size, accepts_ranges = _probe_remote_range(client, url)
+                target_size = probe_size or exp_size
+                if accepts_ranges and target_size >= 4 * 1024 * 1024:
+                    last_p_emit = -1.0
+
+                    def _on_ranged_prog(
+                        cur_file_bytes: int,
+                        _prefix: int = completed_prefix,
+                        _total: int = total_bytes,
+                        _rel: str = rel,
+                    ) -> None:
+                        nonlocal last_p_emit, done_bytes
+                        done_bytes = _prefix + cur_file_bytes
+                        now = time.monotonic()
+                        if progress_cb and (last_p_emit < 0 or now - last_p_emit > 0.2):
+                            last_p_emit = now
+                            elapsed = max(0.05, now - started)
+                            progress_cb({
+                                "model_id": mid,
+                                "bytes": done_bytes,
+                                "total_bytes": _total,
+                                "percent": round(100.0 * done_bytes / _total, 1) if _total > 0 else None,
+                                "speed_mbps": round((done_bytes * 8.0) / (elapsed * 1_000_000.0), 2),
+                                "file": Path(_rel).name,
+                            })
+
+                    got = _download_file_parallel_ranged(
+                        url,
+                        part,
+                        dest,
+                        target_size,
+                        connections=parallel_connections,
+                        cancel_event=cancel_event,
+                        progress_cb=_on_ranged_prog,
+                    )
+                    if got == target_size:
+                        completed_prefix += got
+                        done_bytes = completed_prefix
+                        used_parallel = True
+
+            if used_parallel:
+                continue
+
             existing = part.stat().st_size if part.is_file() else 0
             headers = {"Range": f"bytes={existing}-"} if existing > 0 and (exp_size == 0 or existing < exp_size) else {}
             with client.stream("GET", url, headers=headers) as resp:
@@ -306,9 +480,10 @@ def download_model_atomic(
                 else:
                     resp.raise_for_status()
                 if resp.status_code == 206 and existing > 0:
-                    done_bytes += existing
+                    done_bytes = completed_prefix + existing
                     mode = "ab"
                 else:
+                    done_bytes = completed_prefix
                     mode = "wb"
                 if direct_url and total_bytes == 0:
                     total_bytes = int(resp.headers.get("content-length") or 0) + (existing if resp.status_code == 206 else 0)
@@ -333,6 +508,8 @@ def download_model_atomic(
                                 "file": Path(rel).name,
                             })
             part.replace(dest)
+            completed_prefix += dest.stat().st_size
+            done_bytes = completed_prefix
 
     final_dir = promote_staged_model(mid, models_root=models_root, license_info=license_id)
     return {"ok": True, "model_id": mid, "final_dir": str(final_dir), "license": license_id}

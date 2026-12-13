@@ -131,6 +131,24 @@ def save_artifact(
     raw_bytes = final_content.encode("utf-8")
     Path(real_target).write_bytes(raw_bytes)
 
+    from rhenium_stack import artifact_history, provenance_seal
+
+    snap = artifact_history.record_version(
+        art_id,
+        title.strip() or base_name,
+        base_name,
+        final_content,
+        note="Initial build",
+        data_dir=paths.DATA_DIR,
+    )
+    pq_seal = provenance_seal.seal_artifact_bytes(
+        raw_bytes,
+        artifact_id=art_id,
+        filename=base_name,
+        media_kind="file",
+        title=title.strip() or base_name,
+    )
+
     rel_name = f"files/{unique_name}"
     meta = {
         "media_domain": "files",
@@ -141,6 +159,9 @@ def save_artifact(
         "display_filename": base_name,
         "description": description.strip(),
         "size_bytes": len(raw_bytes),
+        "version": int(snap["version"]),
+        "pq_seal": pq_seal,
+        "pq_verified": bool(pq_seal.get("valid")),
         "preview_url": f"/api/artifacts/{art_id}/preview",
         "storage_url": f"/api/artifacts/{art_id}/storage",
     }
@@ -154,10 +175,81 @@ def save_artifact(
         "file_name": rel_name,
         "path": real_target,
         "bytes_written": len(raw_bytes),
+        "version": int(snap["version"]),
+        "pq_seal": pq_seal,
+        "pq_verified": bool(pq_seal.get("valid")),
         "preview_url": meta["preview_url"],
         "storage_url": meta["storage_url"],
         "media_domain": "files",
         "media": media,
+    }
+
+
+def update_artifact(
+    artifact_id: str,
+    content: str,
+    *,
+    title: str | None = None,
+    note: str = "upgrade",
+    data_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Atomically upgrades an existing artifact, records versioned diff, and re-seals provenance."""
+    from rhenium_stack import artifact_history, provenance_seal
+
+    item = find_artifact_item(artifact_id)
+    if not item:
+        raise KeyError(f"Artifact not found: {artifact_id}")
+    meta = dict(item.get("meta") or {})
+    art_id = str(meta.get("artifact_id") or item["id"])
+    disp_name = str(meta.get("display_filename") or Path(str(item["file_name"])).name)
+    files_root = os.path.realpath((paths.MEDIA_DIR / "files").resolve())
+    real_target = os.path.realpath((paths.MEDIA_DIR / item["file_name"]).resolve())
+    if os.path.commonpath([files_root, real_target]) != files_root:
+        raise ValueError("Artifact path escapes files directory.")
+
+    if not artifact_history.get_history(art_id, data_dir=data_dir or paths.DATA_DIR) and Path(real_target).is_file():
+        old_disk = Path(real_target).read_text(encoding="utf-8", errors="replace")
+        artifact_history.record_version(art_id, str(item.get("prompt") or disp_name), disp_name, old_disk, note="Initial snapshot", data_dir=data_dir or paths.DATA_DIR)
+
+    final_content = content
+    if disp_name.lower().endswith((".html", ".htm")):
+        final_content = inject_rhenium_storage_bridge(final_content, art_id)
+    raw_bytes = final_content.encode("utf-8")
+    Path(real_target).parent.mkdir(parents=True, exist_ok=True)
+    Path(real_target).write_bytes(raw_bytes)
+
+    new_title = (title or str(item.get("prompt") or disp_name)).strip()
+    snap = artifact_history.record_version(art_id, new_title, disp_name, final_content, note=note, data_dir=data_dir or paths.DATA_DIR)
+    pq_seal = provenance_seal.seal_artifact_bytes(raw_bytes, artifact_id=art_id, filename=disp_name, media_kind="file", title=new_title)
+    updated_media = db.update_media_meta(
+        item["id"],
+        {
+            "title": new_title,
+            "size_bytes": len(raw_bytes),
+            "version": int(snap["version"]),
+            "pq_seal": pq_seal,
+            "pq_verified": bool(pq_seal.get("valid")),
+            "last_diff": snap["diff_from_prev"][:4000],
+        },
+        prompt=new_title,
+    )
+    return {
+        "ok": True,
+        "artifact_id": art_id,
+        "media_id": item["id"],
+        "title": new_title,
+        "filename": disp_name,
+        "file_name": item["file_name"],
+        "path": real_target,
+        "bytes_written": len(raw_bytes),
+        "version": int(snap["version"]),
+        "unified_diff": snap["diff_from_prev"],
+        "pq_seal": pq_seal,
+        "pq_verified": bool(pq_seal.get("valid")),
+        "preview_url": meta.get("preview_url") or f"/api/artifacts/{art_id}/preview",
+        "storage_url": meta.get("storage_url") or f"/api/artifacts/{art_id}/storage",
+        "media_domain": "files",
+        "media": updated_media,
     }
 
 

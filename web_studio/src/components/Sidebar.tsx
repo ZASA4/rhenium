@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import {
   ChatCircleText,
   FolderSimple,
@@ -49,7 +49,17 @@ export function Sidebar() {
     toggleTheme,
     toggleLang,
     openSettings,
+    telemetry,
+    refreshTelemetry,
   } = useStore();
+
+  useEffect(() => {
+    void refreshTelemetry();
+    const id = window.setInterval(() => {
+      void refreshTelemetry();
+    }, 8000);
+    return () => window.clearInterval(id);
+  }, [refreshTelemetry]);
 
   const grouped = useMemo(() => groupByDate(conversations), [conversations]);
 
@@ -179,6 +189,31 @@ export function Sidebar() {
         {renderGroup(t(lang, "last7Days"), grouped.week)}
         {renderGroup(t(lang, "older"), grouped.older)}
       </div>
+
+      {/* Compact Live Apple Silicon Telemetry HUD Pill */}
+      {telemetry && (
+        <button
+          type="button"
+          onClick={() => openSettings("system")}
+          title="Apple Silicon Telemetry & Diagnostics"
+          className="mx-3 mb-2 px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] hover:bg-[var(--surface-subtle)] text-start text-[10.5px] font-mono tabular-nums text-[var(--text-muted)] transition-colors cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-1.5 text-[var(--text)]">
+            <span>
+              RAM {telemetry.ram_used_gb}/{telemetry.ram_total_gb}G
+            </span>
+            <span className="truncate">{telemetry.thermal_state || "nominal"}</span>
+          </div>
+          <div className="flex items-center justify-between gap-1.5 opacity-80 truncate">
+            <span className="truncate">
+              {telemetry.resident_models?.[0]?.name || "Idle"}
+            </span>
+            {telemetry.last_tokens_per_sec ? (
+              <span>{telemetry.last_tokens_per_sec} tok/s</span>
+            ) : null}
+          </div>
+        </button>
+      )}
 
       {/* Serene bottom profile row */}
       <div className="px-3 py-2.5 border-t border-[var(--border-hairline)] flex items-center justify-between gap-2">

@@ -1304,11 +1304,24 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
         )
     except Exception:
         pqc_cred = None
+    pq_seal = None
+    try:
+        from rhenium_stack import provenance_seal
+
+        pq_seal = provenance_seal.seal_file(
+            out_path,
+            artifact_id=out_path.stem,
+            media_kind=spec["kind"],
+            title=clean_label,
+        )
+    except Exception:
+        pq_seal = None
     is_cinema = bool(spec.get("cinema_stack"))
     actual_probe = probe(out_path) if spec["kind"] == "video" else {}
     actual_w = int(actual_probe.get("width") or w)
     actual_h = int(actual_probe.get("height") or h)
     meta = {
+        "media_domain": "generated_image" if spec["kind"] == "image" else "generated_video",
         "model_id": job["model_id"], "requested_engine_id": job.get("requested_engine_id", job["model_id"]),
         "is_neural": True,
         "render_mode": "cinema_stack" if is_cinema else "neural",
@@ -1321,6 +1334,8 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
         "scene_beats": job.get("scene_beats") or [],
         "framepack": job.get("framepack"),
         "pqc_credential": pqc_cred,
+        "pq_seal": pq_seal,
+        "pq_verified": bool((pq_seal or {}).get("valid") or pqc_cred),
         "size_bytes": out_path.stat().st_size,
     }
     media = db.add_media(spec["kind"], out_path.name, clean_label, meta, job["conversation_id"])

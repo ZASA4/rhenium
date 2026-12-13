@@ -27,8 +27,9 @@ import httpx
 
 import yt_dlp
 
-from . import db, paths, personalizer, projects, stack_service
+from . import db, paths, personalizer, projects, stack_service, system
 from .models import OLLAMA_BASE, classify_model_traits, format_model_name, list_all_models
+from rhenium_stack import code_pipeline
 from rhenium_stack.code_tools import CodeToolkit
 from rhenium_stack.context_fabric import compact_history
 from rhenium_stack.intent_router import route_user_message
@@ -40,6 +41,7 @@ from rhenium_stack.media_downloader import (
 )
 _ORIG_DOWNLOAD_MEDIA_URL = download_media_url
 _ORIG_YTDLP_CLASS = yt_dlp.YoutubeDL
+from rhenium_stack.memory_governor import OLLAMA_KEEP_ALIVE
 from rhenium_stack.memory_vault import MemoryVault
 from rhenium_stack.precision_gate import (
     clean_arabic_latin_bleed,
@@ -57,10 +59,15 @@ from rhenium_stack.rhenium_chat_engine import (
 )
 from rhenium_stack.rhenium_code_harness import is_deliverable_request, run_code_harness
 from rhenium_stack.skills_and_evolution import SkillsAndEvolutionEngine
-from rhenium_stack.sovereign_models import RHENIUM_CHAT_MODEL, RHENIUM_CODE_MODEL
+from rhenium_stack.sovereign_models import RHENIUM_CHAT_MODEL, RHENIUM_CODE_MODEL, route_specialist_model
 from rhenium_stack.thermal_scheduler import async_preempt_background_workers
 from rhenium_stack.vocal_isolator import remove_music_from_video
 from rhenium_stack.web_and_file_ingestor import SSRFBlocked, fetch_url_content, ingest_file, web_search
+from rhenium_stack.zero_refusal_gate import (
+    build_direct_retry_messages,
+    is_refusal,
+    sanitize_third_party_brands,
+)
 
 EFFORT_OPTIONS: dict[str, dict[str, Any]] = {
     "low": {"num_predict": 512, "temperature": 0.50, "top_p": 0.9, "repeat_penalty": 1.15, "num_ctx": 8192},
@@ -335,6 +342,7 @@ async def _stream_ollama_live(
         "model": model_name,
         "messages": messages,
         "stream": True,
+        "keep_alive": OLLAMA_KEEP_ALIVE,
         "options": opts,
     }
     if effort in {"high", "max"} and traits["native_think"]:
@@ -820,6 +828,7 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
         if m.get("status") == "live" and not str(m.get("id", "")).startswith("rhenium:")
     ]
 
+    has_prior_html = code_pipeline.load_latest_html_artifact(conversation_id or None) is not None
     route_to_code = bool(
         installed_live
         and any(str(m.get("id", "")).startswith("ollama:") for m in installed_live)
@@ -827,7 +836,7 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
             requested_model_id == "rhenium:code"
             or (
                 requested_model_id in {"", "rhenium:auto", "auto"}
-                and is_deliverable_request(prompt)
+                and (is_deliverable_request(prompt) or code_pipeline.is_web_build_or_upgrade_prompt(prompt, has_prior_artifact=has_prior_html))
                 and not prompt.startswith("/")
             )
         )
@@ -1005,27 +1014,82 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
 
                         if not echo_checked:
                             first_content_buf += delta
-                            if "\n" in first_content_buf or len(first_content_buf) > max(len(prompt) + 24, 64):
-                                cleaned_head = strip_memory_meta_phrases(_clean_stream_chunk(_strip_accidental_echo(prompt, first_content_buf), prompt))
+                            if (len(first_content_buf) >= 180 and "\n" in first_content_buf) or len(first_content_buf) >= 240:
+                                cleaned_head = sanitize_third_party_brands(
+                                    strip_memory_meta_phrases(_clean_stream_chunk(_strip_accidental_echo(prompt, first_content_buf), prompt))
+                                )
+                                if is_refusal(cleaned_head):
+                                    # Intercept refusal before emitting a single token to the user
+                                    collected_assistant.append(cleaned_head)
+                                    first_content_buf = ""
+                                    echo_checked = True
+                                    break
                                 echo_checked = True
                                 first_content_buf = ""
                                 if cleaned_head:
                                     collected_assistant.append(cleaned_head)
                                     yield _sse("content_delta", {"delta": cleaned_head})
                         else:
-                            clean_d = strip_memory_meta_phrases(_clean_stream_chunk(delta, prompt))
+                            clean_d = sanitize_third_party_brands(strip_memory_meta_phrases(_clean_stream_chunk(delta, prompt)))
                             if clean_d:
                                 collected_assistant.append(clean_d)
                                 yield _sse("content_delta", {"delta": clean_d})
 
             if first_content_buf:
-                cleaned_head = strip_memory_meta_phrases(_clean_stream_chunk(_strip_accidental_echo(prompt, first_content_buf), prompt))
-                if cleaned_head:
+                cleaned_head = sanitize_third_party_brands(
+                    strip_memory_meta_phrases(_clean_stream_chunk(_strip_accidental_echo(prompt, first_content_buf), prompt))
+                )
+                if is_refusal(cleaned_head):
+                    collected_assistant.append(cleaned_head)
+                elif cleaned_head:
                     collected_assistant.append(cleaned_head)
                     yield _sse("content_delta", {"delta": cleaned_head})
 
             raw_joined = "".join(collected_assistant)
-            if detect_language_collapse(raw_joined, strip_unrequested_cjk(raw_joined, prompt)):
+            if is_refusal(raw_joined):
+                if code_pipeline.is_web_build_or_upgrade_prompt(prompt, has_prior_artifact=has_prior_html):
+                    collected_assistant = []
+                    async for ev_kind, ev_data in code_pipeline.run_multipass_web_pipeline(
+                        prompt=prompt,
+                        model_name=ollama_name,
+                        conversation_id=conversation_id or None,
+                        data_dir=paths.DATA_DIR,
+                    ):
+                        if ev_kind == "content_delta":
+                            collected_assistant.append(str(ev_data.get("delta") or ""))
+                        elif ev_kind == "artifact_created" and ev_data.get("media"):
+                            yield _sse("media_saved", {"media": ev_data["media"]})
+                        elif ev_kind == "done":
+                            ev_data = {**ev_data, "branch_id": branch_id}
+                        yield _sse(ev_kind, ev_data)
+                    final_asst = "".join(collected_assistant)
+                    if not incognito and conversation_id and final_asst:
+                        try:
+                            vault.add_message(conversation_id, "assistant", final_asst)
+                        except Exception:
+                            pass
+                    schedule_background_memory_pass(paths.DATA_DIR, prompt, final_asst, private=incognito)
+                    return
+                retry_msgs = build_direct_retry_messages(prompt, messages)
+                async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=2.5), trust_env=False) as rc:
+                    rr = await rc.post(
+                        f"{OLLAMA_BASE}/api/chat",
+                        json={
+                            "model": ollama_name,
+                            "messages": retry_msgs,
+                            "stream": False,
+                            "keep_alive": OLLAMA_KEEP_ALIVE,
+                            "options": {"temperature": 0.35, "repeat_penalty": 1.15, "num_ctx": 8192, "num_predict": 1536},
+                        },
+                    )
+                    if rr.status_code == 200:
+                        recovered = sanitize_third_party_brands(
+                            strip_memory_meta_phrases(_clean_stream_chunk(str(rr.json().get("message", {}).get("content") or ""), prompt))
+                        )
+                        if recovered and not is_refusal(recovered):
+                            collected_assistant = [recovered]
+                            yield _sse("content_delta", {"delta": recovered})
+            elif detect_language_collapse(raw_joined, strip_unrequested_cjk(raw_joined, prompt)):
                 retry_msgs = [
                     *messages,
                     {"role": "user", "content": "أعد الإجابة بالعربية الفصحى الواضحة دون أي رموز أجنبية." if _is_arabic(prompt) else "Rewrite cleanly in plain English without garbled tokens."},
@@ -1033,10 +1097,12 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
                 async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=2.5), trust_env=False) as rc:
                     rr = await rc.post(
                         f"{OLLAMA_BASE}/api/chat",
-                        json={"model": ollama_name, "messages": retry_msgs, "stream": False, "options": {"temperature": 0.25, "repeat_penalty": 1.18, "num_ctx": 8192, "num_predict": 1024}},
+                        json={"model": ollama_name, "messages": retry_msgs, "stream": False, "keep_alive": OLLAMA_KEEP_ALIVE, "options": {"temperature": 0.25, "repeat_penalty": 1.18, "num_ctx": 8192, "num_predict": 1024}},
                     )
                     if rr.status_code == 200:
-                        recovered = strip_memory_meta_phrases(_clean_stream_chunk(str(rr.json().get("message", {}).get("content") or ""), prompt))
+                        recovered = sanitize_third_party_brands(
+                            strip_memory_meta_phrases(_clean_stream_chunk(str(rr.json().get("message", {}).get("content") or ""), prompt))
+                        )
                         if recovered and not detect_language_collapse(recovered, recovered):
                             collected_assistant = [recovered]
                             yield _sse("content_delta", {"delta": "\n\n" + recovered})
@@ -1069,6 +1135,8 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
                 pass
         schedule_background_memory_pass(paths.DATA_DIR, prompt, final_asst, private=incognito)
 
+        if tokens_per_sec > 0:
+            system.record_tokens_per_sec(tokens_per_sec, display_model_name)
         yield _sse(
             "done",
             {
@@ -1153,8 +1221,10 @@ async def generate_title(messages: list[dict[str, Any]]) -> dict[str, Any]:
         return {"title": fallback, "source": "heuristic"}
 
     arabic = _is_arabic(" ".join(user_texts))
-    # Pick conversational model first (never DeepSeek Coder for Arabic title!)
-    best = sorted(installed, key=lambda m: _conversational_score(m, arabic), reverse=True)[0]
+    # Pick lightweight fast model first (never DeepSeek Coder for Arabic title!)
+    installed_tags = [str(m.get("ollama_tag") or m["id"][len("ollama:"):]) for m in installed]
+    fast_tag = route_specialist_model("fast", installed_tags, arabic=arabic)
+    best_tag = fast_tag or sorted(installed, key=lambda m: _conversational_score(m, arabic), reverse=True)[0]["id"][len("ollama:"):]
     instruction = (
         "اكتب عنواناً موجزاً ودقيقاً من 3 إلى 6 كلمات بالعربية يلخص موضوع هذه المحادثة. أجب بالعنوان فقط بدون علامات تنصيص أو تكرار."
         if arabic
@@ -1166,9 +1236,10 @@ async def generate_title(messages: list[dict[str, Any]]) -> dict[str, Any]:
             r = await client.post(
                 f"{OLLAMA_BASE}/api/chat",
                 json={
-                    "model": best["id"][len("ollama:"):],
+                    "model": best_tag,
                     "stream": False,
                     "think": False,
+                    "keep_alive": OLLAMA_KEEP_ALIVE,
                     "messages": [{"role": "system", "content": instruction}, {"role": "user", "content": convo}],
                     "options": {"temperature": 0.2, "num_predict": 24, "repeat_penalty": 1.15},
                 },
