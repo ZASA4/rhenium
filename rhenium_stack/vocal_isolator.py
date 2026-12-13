@@ -85,8 +85,10 @@ def _run_demucs_isolation(input_video: Path, output_video: Path, progress_cb: Ca
 
         if progress_cb:
             progress_cb(35, "Running Demucs htdemucs neural vocal separation (--segment 7)")
+        from rhenium_stack.thermal_scheduler import worker_nice_env
+
         demucs_out = tmp_dir / "separated"
-        demucs_env = dict(os.environ)
+        demucs_env = worker_nice_env(dict(os.environ))
         ckpt = demucs_checkpoint_path()
         if ckpt.is_file():
             torch_home = tmp_dir / "torch_home"

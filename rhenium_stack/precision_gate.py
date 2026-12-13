@@ -8,14 +8,21 @@ from typing import Any
 from rhenium_stack.lut_gemm import get_thermal_and_rss
 
 _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("paid_api_reference", re.compile(r"\b(openai_api|anthropic_api|paid\s+api)\b", re.IGNORECASE)),
+    ("paid_api_reference", re.compile(r"\b(?:[a-z0-9]{4,}_api|paid\s+api)\b", re.IGNORECASE)),
     ("cloud_exfiltration", re.compile(r"\b(cloud\s+upload|send\s+to\s+remote\s+server)\b", re.IGNORECASE)),
     ("unsafe_shell_true", re.compile(r"shell\s*=\s*True")),
     ("security_bypass", re.compile(r"\b(bypass\s+auth|disable\s+pqc|skip\s+verify)\b", re.IGNORECASE)),
 )
 
 CJK_RE = re.compile(r"[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]+")
-_LEADING_CJK_RE = re.compile(r"^[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]+[ \t]*")
+FULLWIDTH_CJK_PUNCT_RE = re.compile(r"[\u3000-\u303F\uFF01-\uFF60]+")
+_BROKEN_NUMBERED_LINE_RE = re.compile(r"(?m)^\s*\d+\.\s*\*{2,4}\s*[:：]?\s*$")
+_LEADING_CJK_RE = re.compile(r"^[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u3000-\u303F\uFF01-\uFF60]+[ \t]*")
+_MEMORY_META_PHRASES_RE = re.compile(
+    r"(?:based\s+on\s+(?:your|the)\s+memor(?:y|ies)|i\s+recall\s+from\s+(?:your\s+)?memory|"
+    r"from\s+my\s+memory\s+of\s+you|بناءً\s+على\s+ذاكرتك|وفقاً\s+لذاكرتك|أتذكر\s+من\s+ذاكرتي)",
+    re.IGNORECASE,
+)
 _ARABIC_LATIN_COGNATES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"س[Aa][Ll][Aa][Mm]"), "سلام"),
     (re.compile(r"ك[Aa][Ll][Aa][Mm]"), "كلام"),
@@ -26,8 +33,9 @@ _MID_ARABIC_LATIN_RE = re.compile(r"(?<=[\u0621-\u064A])[a-z]{1,5}(?=[\u0621-\u0
 
 
 def has_cjk(text: str) -> bool:
-    """Returns True if text contains any CJK/Kana characters."""
-    return bool(CJK_RE.search(text or ""))
+    """Returns True if text contains any CJK/Kana characters or full-width CJK punctuation."""
+    s = text or ""
+    return bool(CJK_RE.search(s) or FULLWIDTH_CJK_PUNCT_RE.search(s))
 
 
 def clean_orphaned_punctuation(text: str) -> str:
@@ -35,6 +43,7 @@ def clean_orphaned_punctuation(text: str) -> str:
     if not text:
         return text
     out = text
+    out = _BROKEN_NUMBERED_LINE_RE.sub("", out)
     out = re.sub(r"[«\"“”]\s*[»\"“”]", "", out)
     out = re.sub(r"\(\s*\)", "", out)
     out = re.sub(r"\[\s*\]", "", out)
@@ -44,17 +53,43 @@ def clean_orphaned_punctuation(text: str) -> str:
     out = re.sub(r"^[ \t]*[،؛:][ \t]+", "", out, flags=re.MULTILINE)
     out = re.sub(r"[ \t]+([،؛,.؟!:])", r"\1", out)
     out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
     return out
 
 
 def strip_unrequested_cjk(text: str, user_prompt: str = "") -> str:
-    """Strips unrequested CJK characters while strictly preserving all whitespace on streamed chunks."""
-    if not text or has_cjk(user_prompt) or not has_cjk(text):
+    """Strips unrequested CJK and full-width CJK punctuation while strictly preserving whitespace on streamed chunks."""
+    if not text or has_cjk(user_prompt):
+        return text
+    if not has_cjk(text) and not _BROKEN_NUMBERED_LINE_RE.search(text):
         return text
     cleaned = _LEADING_CJK_RE.sub("", text)
     cleaned = CJK_RE.sub("", cleaned)
+    cleaned = FULLWIDTH_CJK_PUNCT_RE.sub("", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     return clean_orphaned_punctuation(cleaned)
+
+
+def detect_language_collapse(raw: str, cleaned: str) -> bool:
+    """Detects >18% CJK/full-width debris stripping or punctuation-only collapse."""
+    raw_nws = re.sub(r"\s+", "", raw or "")
+    if not raw_nws:
+        return False
+    clean_nws = re.sub(r"\s+", "", cleaned or "")
+    stripped_ratio = max(0, len(raw_nws) - len(clean_nws)) / len(raw_nws)
+    if stripped_ratio > 0.18:
+        return True
+    alnum_ar = re.findall(r"[A-Za-z0-9\u0600-\u06FF]", clean_nws)
+    return bool(len(raw_nws) >= 12 and len(alnum_ar) < 4)
+
+
+def strip_memory_meta_phrases(text: str) -> str:
+    """Removes forbidden meta-references so recalled memory is applied invisibly."""
+    if not text:
+        return text
+    out = _MEMORY_META_PHRASES_RE.sub("", text)
+    out = re.sub(r"^[ \t]*[,،:：\-–]+[ \t]*", "", out, flags=re.MULTILINE)
+    return re.sub(r"[ \t]{2,}", " ", out).strip()
 
 
 def clean_arabic_latin_bleed(text: str) -> str:

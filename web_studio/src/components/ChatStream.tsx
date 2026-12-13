@@ -577,7 +577,29 @@ export function ChatStream() {
                 </div>
               )}
 
-              {/* Rendered assistant reply with Claude/Cursor-grade interactive code blocks */}
+              {/* Live Tool/Phase Execution Chips */}
+              {variant?.toolChips && variant.toolChips.length > 0 && (
+                <div dir="ltr" className="flex flex-wrap items-center gap-1.5 pb-1">
+                  {variant.toolChips.map((chip) => (
+                    <span
+                      key={chip.id}
+                      title={chip.detail}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-mono ${
+                        chip.status === "error"
+                          ? "border-red-400/50 text-red-500 bg-red-500/5"
+                          : chip.status === "running"
+                          ? "border-[var(--border-strong)] text-[var(--text)] bg-[var(--surface-subtle)] animate-pulse"
+                          : "border-[var(--border-hairline)] text-[var(--text-muted)] bg-[var(--surface-elevated)]"
+                      }`}
+                    >
+                      <span>{chip.name}</span>
+                      {chip.detail ? <span className="opacity-70 truncate max-w-[140px]">· {chip.detail}</span> : null}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* Rendered assistant reply with interactive code blocks */}
               {content && (
                 <div dir={dir} className="rhenium-prose">
                   {segments ? (
@@ -773,6 +795,48 @@ export function ChatStream() {
                   {isolateNote[variant.savedMedia.id] && (
                     <div className="text-[11.5px] font-mono text-[var(--text-muted)]">{isolateNote[variant.savedMedia.id]}</div>
                   )}
+                </div>
+              )}
+
+              {/* Live Stateful Artifact Card */}
+              {variant?.liveArtifact && (
+                <div
+                  dir={dir}
+                  className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] p-3 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold truncate">{variant.liveArtifact.title}</div>
+                    <div className="text-[11px] font-mono text-[var(--text-muted)]">
+                      {variant.liveArtifact.filename} · {variant.liveArtifact.bytes.toLocaleString()} B
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openArtifact({
+                          id: variant.liveArtifact!.artifactId,
+                          artifactId: variant.liveArtifact!.artifactId,
+                          title: variant.liveArtifact!.title,
+                          filename: variant.liveArtifact!.filename,
+                          language: variant.liveArtifact!.filename.endsWith(".svg") ? "svg" : "html",
+                          code: variant.liveArtifact!.code || "",
+                          previewUrl: variant.liveArtifact!.previewUrl,
+                          storageUrl: variant.liveArtifact!.storageUrl,
+                        })
+                      }
+                      className="h-7 px-2.5 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] text-[11.5px] font-medium cursor-pointer"
+                    >
+                      {t(lang, "preview")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveNav("library")}
+                      className="h-7 px-2.5 rounded-lg border border-[var(--border-hairline)] text-[11.5px] text-[var(--text)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+                    >
+                      {t(lang, "library")}
+                    </button>
+                  </div>
                 </div>
               )}
 

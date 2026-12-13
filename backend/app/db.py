@@ -126,6 +126,7 @@ def init_db() -> None:
         if "favorite" not in [r[1] for r in c.execute("PRAGMA table_info(media)")]:
             c.execute("ALTER TABLE media ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
     migrate_plaintext()
+    migrate_media_domains()
     purge_procedural_media()
     sanitize_corrupted_titles()
 
@@ -353,21 +354,61 @@ def delete_media(mid: str) -> None:
     execute("DELETE FROM media WHERE id = ?", (mid,))
 
 
+_FILE_EXTS = {".html", ".htm", ".svg", ".txt", ".md", ".json", ".py", ".ts", ".tsx", ".js", ".css", ".csv"}
+
+
+def classify_media_domain(kind: str, file_name: str, meta: dict[str, Any]) -> str:
+    """Strictly classifies every library item into one of 4 isolated domains."""
+    explicit = str(meta.get("media_domain") or "")
+    if explicit in {"downloads", "generated_video", "generated_image", "files"}:
+        return explicit
+    source = str(meta.get("source") or "")
+    mtype = str(meta.get("media_type") or "")
+    lower_name = str(file_name or "").lower()
+    if kind == "file" or lower_name.startswith("files/") or any(lower_name.endswith(ext) for ext in _FILE_EXTS):
+        return "files"
+    if source in {"downloaded", "vocal_isolated"} or mtype in {"download", "no_music"} or "_no_music" in lower_name:
+        return "downloads"
+    if kind == "image":
+        return "generated_image"
+    return "generated_video"
+
+
+def migrate_media_domains() -> int:
+    """Tags existing library items with explicit media_domain so downloads never leak into Studio."""
+    migrated = 0
+    for r in rows("SELECT id, kind, file_name, meta_json FROM media"):
+        meta = json.loads(dec("media", "meta_json", r["id"], r["meta_json"]) or "{}")
+        dom = classify_media_domain(r["kind"], r["file_name"], meta)
+        if meta.get("media_domain") != dom:
+            meta["media_domain"] = dom
+            execute(
+                "UPDATE media SET meta_json = ? WHERE id = ?",
+                (enc("media", "meta_json", r["id"], json.dumps(meta, ensure_ascii=False)), r["id"]),
+            )
+            migrated += 1
+    return migrated
+
+
 def _media_public(r: dict[str, Any]) -> dict[str, Any]:
     meta = json.loads(dec("media", "meta_json", r["id"], r["meta_json"]) or "{}")
     source = str(meta.get("source") or "")
-    if meta.get("media_type") in {"download", "video", "image", "no_music"}:
+    media_domain = classify_media_domain(r["kind"], r["file_name"], meta)
+    if meta.get("media_type") in {"download", "video", "image", "no_music", "file"}:
         media_type = str(meta["media_type"])
     elif source == "vocal_isolated" or "_no_music" in str(r["file_name"]):
         media_type = "no_music"
     elif source == "downloaded":
         media_type = "download"
+    elif media_domain == "files":
+        media_type = "file"
     elif r["kind"] == "image":
         media_type = "image"
     else:
         media_type = "video"
     return {
-        "id": r["id"], "kind": r["kind"], "media_type": media_type, "file_name": r["file_name"],
+        "id": r["id"], "kind": r["kind"], "media_type": media_type, "media_domain": media_domain,
+        "file_name": r["file_name"],
         "url": f"/api/library/{urllib.parse.quote(r['id'], safe='._-')}/file",
         "legacy_url": f"/api/media/file/{urllib.parse.quote(r['file_name'], safe='._-')}",
         "prompt": dec("media", "prompt", r["id"], r["prompt"]), "meta": meta,
@@ -377,9 +418,11 @@ def _media_public(r: dict[str, Any]) -> dict[str, Any]:
 
 
 def purge_procedural_media() -> int:
-    """Delete every legacy procedural/noise clip (DB rows AND files). Neural/imported media is kept."""
+    """Delete every legacy procedural/noise clip (DB rows AND files). Neural/imported/artifact media is kept."""
     removed = 0
     for item in list_media():
+        if item.get("kind") == "file":
+            continue
         meta = item["meta"]
         legacy = meta.get("is_neural") is False or "PROCEDURAL" in str(meta.get("render_mode", "")).upper()
         if legacy:

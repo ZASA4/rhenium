@@ -13,15 +13,18 @@ from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import chat, crypto_store, db, incognito, models, paths, personalizer, pqc_crypto, projects, security, stack_service, system, video, video_director
+from rhenium_stack import artifact_workbench
 from rhenium_stack.job_supervisor import JobSupervisor
 from rhenium_stack.media_downloader import download_media_url, probe_media_url
+from rhenium_stack.memory_fs import MemoryFS
 from rhenium_stack.memory_vault import MemoryVault
 from rhenium_stack.precision_gate import build_integrity_headers
 from rhenium_stack.skills_and_evolution import SkillsAndEvolutionEngine
+from rhenium_stack.sovereign_models import ensure_sovereign_profiles
 from rhenium_stack.vocal_isolator import demucs_available, remove_music_from_video
 from rhenium_stack.web_and_file_ingestor import SSRFBlocked, fetch_url_content, ingest_file, web_search
 
@@ -35,7 +38,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     video.cleanup_stale_download_debris()
     JobSupervisor(vault_dir=paths.DATA_DIR).boot_sweep()
     vault = MemoryVault(vault_dir=paths.DATA_DIR)
+    MemoryFS(data_dir=paths.DATA_DIR)
     SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR)
+    asyncio.create_task(asyncio.to_thread(ensure_sovereign_profiles))
     yield
     video.reset_download_locks()
     incognito.wipe_all()
@@ -98,6 +103,7 @@ class ChatStreamRequest(BaseModel):
     incognito: bool = False
     project_id: str | None = None
     attachments: list[dict[str, Any]] = []
+    staged_ids: list[str] = []
     web_search: bool = False
     conversation_id: str | None = None
 
@@ -1108,6 +1114,9 @@ def _unavailable(exc: video.GenerationUnavailable) -> HTTPException:
 @app.post("/api/video/generate")
 def api_video_generate(req: VideoGenerateRequest) -> dict[str, Any]:
     try:
+        MemoryVault(vault_dir=paths.DATA_DIR).record_media_learning(
+            "video", style=req.model_id, aspect=req.aspect, motion=req.camera, prompt_sample=req.prompt
+        )
         return video.create_video_job(**req.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1203,6 +1212,9 @@ def api_video_export(req: VideoExportRequest) -> dict[str, Any]:
 @app.post("/api/image/generate")
 def api_image_generate(req: ImageGenerateRequest) -> dict[str, Any]:
     try:
+        MemoryVault(vault_dir=paths.DATA_DIR).record_media_learning(
+            "image", style=req.model_id, aspect=req.aspect, prompt_sample=req.prompt
+        )
         return video.create_video_job(
             req.prompt,
             model_id=req.model_id,
@@ -1370,9 +1382,14 @@ async def api_media_remove_music(req: RemoveMusicRequest) -> dict[str, Any]:
 
 
 @app.get("/api/library")
-def api_library_list(media_type: str | None = None) -> dict[str, Any]:
+def api_library_list(media_type: str | None = None, domain: str | None = None) -> dict[str, Any]:
     items = db.list_media()
-    if media_type and media_type != "all":
+    if domain and domain != "all":
+        if domain == "favorites":
+            items = [i for i in items if i.get("favorite")]
+        else:
+            items = [i for i in items if i.get("media_domain") == domain]
+    elif media_type and media_type != "all":
         items = [i for i in items if i.get("media_type") == media_type]
     return {"items": items}
 
@@ -1382,7 +1399,48 @@ def api_library_file(item_id: str) -> FileResponse:
     item = db.media_item(item_id)
     if not item:
         raise HTTPException(status_code=404, detail="Library item not found.")
-    return _serve(paths.MEDIA_DIR, item["file_name"])
+    fname = str(item["file_name"])
+    if fname.startswith("files/"):
+        return _serve(paths.MEDIA_DIR / "files", fname[6:])
+    return _serve(paths.MEDIA_DIR, fname)
+
+
+class ArtifactStorageRequest(BaseModel):
+    key: str = Field(min_length=1, max_length=128)
+    value: Any = None
+
+
+@app.get("/api/artifacts/{artifact_id}/preview")
+def api_artifact_preview(artifact_id: str) -> HTMLResponse:
+    res = artifact_workbench.get_artifact_preview_html(artifact_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Artifact not found.")
+    html_doc, _item = res
+    return HTMLResponse(content=html_doc, status_code=200)
+
+
+@app.get("/api/artifacts/{artifact_id}/storage")
+def api_artifact_storage_get(artifact_id: str, key: str | None = None, prefix: str = "") -> dict[str, Any]:
+    if key is not None:
+        return {"ok": True, "artifact_id": artifact_id, "key": key, "value": artifact_workbench.kv_get(artifact_id, key, data_dir=paths.DATA_DIR)}
+    return {"ok": True, "artifact_id": artifact_id, "items": artifact_workbench.kv_list(artifact_id, prefix=prefix, data_dir=paths.DATA_DIR)}
+
+
+@app.post("/api/artifacts/{artifact_id}/storage")
+def api_artifact_storage_set(artifact_id: str, req: ArtifactStorageRequest) -> dict[str, Any]:
+    return artifact_workbench.kv_set(artifact_id, req.key, req.value, data_dir=paths.DATA_DIR)
+
+
+@app.delete("/api/artifacts/{artifact_id}/storage/{key}")
+def api_artifact_storage_delete(artifact_id: str, key: str) -> dict[str, Any]:
+    deleted = artifact_workbench.kv_delete(artifact_id, key, data_dir=paths.DATA_DIR)
+    return {"ok": True, "artifact_id": artifact_id, "key": key, "deleted": deleted}
+
+
+@app.get("/api/memory/fs")
+def api_memory_fs_list(prefix: str = "/", preview: bool = False) -> dict[str, Any]:
+    mfs = MemoryFS(data_dir=paths.DATA_DIR)
+    return {"items": mfs.memory_list(prefix, include_preview=preview)}
 
 
 @app.delete("/api/media/vault/{mid}")

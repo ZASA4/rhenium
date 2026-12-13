@@ -16,7 +16,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 TOKEN_HEADER = "x-rhenium-token"
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
-QUERY_TOKEN_PREFIXES = ("/api/media/file/", "/api/library/", "/api/exports/file/", "/api/uploads/file/")
+QUERY_TOKEN_PREFIXES = ("/api/media/file/", "/api/library/", "/api/exports/file/", "/api/uploads/file/", "/api/artifacts/")
 
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -115,11 +115,19 @@ class SecurityMiddleware:
                 await self._reject(send, 401, "Authentication required")
                 return
 
+        is_artifact_preview = path.startswith("/api/artifacts/") and path.endswith("/preview")
+
         async def send_wrapper(message: Message) -> None:
             if message["type"] == "http.response.start":
                 hdrs = [(k, v) for k, v in message.get("headers", []) if k.decode().lower() not in SECURITY_HEADERS]
                 for k, v in SECURITY_HEADERS.items():
-                    hdrs.append((k.encode(), v.encode()))
+                    if is_artifact_preview and k == "content-security-policy":
+                        val = v.replace("script-src 'self'", "script-src 'self' 'unsafe-inline'").replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+                    elif is_artifact_preview and k == "x-frame-options":
+                        val = "SAMEORIGIN"
+                    else:
+                        val = v
+                    hdrs.append((k.encode(), val.encode()))
                 if is_api:
                     hdrs.append((b"cache-control", b"no-store"))
                 message = {**message, "headers": hdrs}

@@ -29,6 +29,8 @@ import yt_dlp
 
 from . import db, paths, personalizer, projects, stack_service
 from .models import OLLAMA_BASE, classify_model_traits, format_model_name, list_all_models
+from rhenium_stack.code_tools import CodeToolkit
+from rhenium_stack.context_fabric import compact_history
 from rhenium_stack.intent_router import route_user_message
 from rhenium_stack.job_supervisor import JobSupervisor
 from rhenium_stack.media_downloader import (
@@ -42,10 +44,21 @@ from rhenium_stack.memory_vault import MemoryVault
 from rhenium_stack.precision_gate import (
     clean_arabic_latin_bleed,
     clean_orphaned_punctuation,
+    detect_language_collapse,
     sanitize_title,
+    strip_memory_meta_phrases,
     strip_unrequested_cjk,
 )
+from rhenium_stack.rhenium_chat_engine import (
+    build_chat_enrichment,
+    hydrate_staged_attachments,
+    is_merge_files_intent,
+    schedule_background_memory_pass,
+)
+from rhenium_stack.rhenium_code_harness import is_deliverable_request, run_code_harness
 from rhenium_stack.skills_and_evolution import SkillsAndEvolutionEngine
+from rhenium_stack.sovereign_models import RHENIUM_CHAT_MODEL, RHENIUM_CODE_MODEL
+from rhenium_stack.thermal_scheduler import async_preempt_background_workers
 from rhenium_stack.vocal_isolator import remove_music_from_video
 from rhenium_stack.web_and_file_ingestor import SSRFBlocked, fetch_url_content, ingest_file, web_search
 
@@ -53,7 +66,8 @@ EFFORT_OPTIONS: dict[str, dict[str, Any]] = {
     "low": {"num_predict": 512, "temperature": 0.50, "top_p": 0.9, "repeat_penalty": 1.15, "num_ctx": 8192},
     "medium": {"num_predict": 2048, "temperature": 0.65, "top_p": 0.9, "repeat_penalty": 1.15, "num_ctx": 8192},
     "high": {"num_predict": 2560, "temperature": 0.65, "top_p": 0.9, "repeat_penalty": 1.15, "num_ctx": 8192},
-    "max": {"num_predict": 4096, "temperature": 0.68, "top_p": 0.9, "repeat_penalty": 1.15, "num_ctx": 8192},
+    "xhigh": {"num_predict": 3584, "temperature": 0.65, "top_p": 0.9, "repeat_penalty": 1.15, "num_ctx": 16384},
+    "max": {"num_predict": 4096, "temperature": 0.68, "top_p": 0.9, "repeat_penalty": 1.15, "num_ctx": 16384},
 }
 
 _CODING_CUE_RE = re.compile(
@@ -76,13 +90,15 @@ def _is_arabic(text: str) -> bool:
 
 
 def is_coding_intent(prompt: str) -> bool:
-    return bool(_CODING_CUE_RE.search(prompt))
+    return bool(_CODING_CUE_RE.search(prompt) or is_deliverable_request(prompt))
 
 
 def _conversational_score(model: dict[str, Any], arabic: bool) -> int:
     mid = str(model.get("id", "")).lower()
+    if RHENIUM_CHAT_MODEL in mid:
+        return 300
     traits = classify_model_traits(mid)
-    if traits["is_coder"]:
+    if traits["is_coder"] or RHENIUM_CODE_MODEL in mid:
         # Hard penalty so coder models NEVER win Arabic/general chat unless zero non-coder models exist
         return -500 if arabic else -250
     score = 100
@@ -113,19 +129,23 @@ def _conversational_score(model: dict[str, Any], arabic: bool) -> int:
 
 def _coding_score(model: dict[str, Any], arabic: bool) -> int:
     mid = str(model.get("id", "")).lower()
+    if RHENIUM_CODE_MODEL in mid:
+        return 300
     traits = classify_model_traits(mid)
     score = 100
-    if "mellum" in mid:
+    if "qwen2.5-coder" in mid and "14b" in mid:
+        score += 96
+    elif "mellum" in mid:
         score += 95
     elif "devstral" in mid:
         score += 93
     elif "qwen3-coder" in mid:
         score += 92
     elif "qwen2.5-coder" in mid:
-        score += 85
+        score += 88
     elif "deepseek-coder" in mid:
-        # DeepSeek Coder v2 is strong on English code; if user writes in Arabic, prefer Qwen/Bonsai/Devstral if present
-        score += 65 if arabic else 84
+        # Avoid loop-prone deepseek-coder-v2 lite on auto-routing whenever Qwen is available
+        score += 20 if arabic else 45
     elif traits["is_coder"]:
         score += 78
     elif "qwen3" in mid or "deepseek-r1" in mid or "qwen2.5" in mid:
@@ -160,12 +180,18 @@ def select_smart_model(
         except Exception:
             vertical_meta = {"selected_packs": ["pack-01-core-reasoning"], "route_reason": "default"}
 
-    # Explicit concrete model selected by user
+    # Explicit concrete model or Sovereign Dual-Core selected by user
+    if req == "rhenium:chat":
+        ranked_chat = sorted(live_installed_models, key=lambda m: _conversational_score(m, arabic), reverse=True)
+        chosen = ranked_chat[0]
+        return chosen["id"], "RHENIUM Chat", None
+    if req == "rhenium:code":
+        ranked_code = sorted(live_installed_models, key=lambda m: _coding_score(m, arabic), reverse=True)
+        chosen = ranked_code[0]
+        return chosen["id"], "RHENIUM Code", None
     if req and req not in {"rhenium:auto", "auto", "rhenium:vertical-stack"}:
         exact = next((m for m in live_installed_models if m["id"] == req), None)
         if exact:
-            # Safety guard: ONLY if user didn't explicitly pick a coder model, or wait — if req was auto-defaulted
-            # earlier, store now defaults to `rhenium:auto`. If user explicitly chose a model, respect it!
             return exact["id"], format_model_name(exact["id"].split(":", 1)[-1]), None
 
     ranked = sorted(
@@ -314,7 +340,7 @@ async def _stream_ollama_live(
     if effort in {"high", "max"} and traits["native_think"]:
         req_body["think"] = True
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=2.5)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=2.5), trust_env=False) as client:
         async with client.stream("POST", f"{OLLAMA_BASE}/api/chat", json=req_body) as resp:
             if resp.status_code == 400 and "think" in req_body:
                 # Retry transparently without top-level `think` flag on older model templates
@@ -577,14 +603,36 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
     incognito = bool(payload.get("incognito", False))
     project_id = payload.get("project_id")
     attachments = list(payload.get("attachments") or [])
+    staged_ids = list(payload.get("staged_ids") or [])
     web_search_flag = bool(payload.get("web_search", False))
     conversation_id = str(payload.get("conversation_id") or "")
     branch_id = db.new_id("br")
+
+    hydrated_files = hydrate_staged_attachments(attachments, staged_ids)
 
     vault = MemoryVault(vault_dir=paths.DATA_DIR)
     evo = SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR)
     vault.learn_from_turn(prompt, private=incognito)
     evo.auto_refine_from_turn(prompt, private=incognito)
+
+    if is_merge_files_intent(prompt, bool(hydrated_files)):
+        yield _sse("thinking_start", {"model_id": "rhenium:code", "effort": effort, "steered": False, "branch_id": branch_id, "model_name": "RHENIUM Code"})
+        yield _sse("thinking_end", {"elapsed_ms": 1})
+        yield _sse("tool_start", {"id": "tc_merge", "name": "merge_staged_files", "status": "running"})
+        toolkit = CodeToolkit(conversation_id or "merge", data_dir=paths.DATA_DIR, staged_files=hydrated_files, conversation_id=conversation_id or None)
+        merged = await asyncio.to_thread(toolkit.merge_staged_files, "merged_files.txt")
+        yield _sse("artifact_created", merged)
+        if merged.get("media"):
+            yield _sse("media_saved", {"media": merged["media"]})
+        yield _sse("tool_end", {"id": "tc_merge", "name": "merge_staged_files", "status": "done", "detail": merged["filename"]})
+        msg = (
+            f"تم دمج جميع الملفات المرفقة ({len(hydrated_files)} ملفات) وحفظها في المكتبة: `{merged['filename']}` ({merged['bytes_written']} بايت)."
+            if _is_arabic(prompt)
+            else f"Merged all {len(hydrated_files)} attached files verbatim into Library Files: `{merged['filename']}` ({merged['bytes_written']} bytes)."
+        )
+        yield _sse("content_delta", {"delta": msg})
+        yield _sse("done", {"model_id": "rhenium:code", "model_name": "RHENIUM Code", "elapsed_ms": 5, "source": "code", "branch_id": branch_id})
+        return
 
     skill_cmd = evo.handle_skill_command(prompt, private=incognito)
     if skill_cmd is not None:
@@ -756,57 +804,71 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
     playbook = evo.match_playbook(prompt)
     vault_context, _ = vault.build_memory_context_block(prompt, max_tokens=1024)
 
-    external_blocks: list[str] = []
-    image_b64s: list[str] = []
-    staging_root = os.path.realpath(paths.STAGING_DIR)
-    upload_root = os.path.realpath(paths.UPLOAD_DIR)
-    for att in attachments[:5]:
-        staged_id = str(att.get("staged_id") or "").strip()
-        safe_p: Path | None = None
-        if staged_id and "/" not in staged_id and "\\" not in staged_id and ".." not in staged_id:
-            cand = os.path.realpath(os.path.join(staging_root, staged_id))
-            if os.path.commonpath([staging_root, cand]) == staging_root and cand != staging_root and Path(cand).is_file():
-                safe_p = Path(cand)
-        if safe_p is None:
-            fname = str(att.get("file_name") or Path(str(att.get("url") or "")).name or "")
-            if fname:
-                cand = os.path.realpath(os.path.join(upload_root, Path(fname).name))
-                if os.path.commonpath([upload_root, cand]) == upload_root and cand != upload_root and Path(cand).is_file():
-                    safe_p = Path(cand)
-        if safe_p is not None:
-            try:
-                ing = ingest_file(str(att.get("name") or safe_p.name), safe_p.read_bytes())
-                external_blocks.append(ing["wrapped_context"])
-                if ing.get("image_b64"):
-                    image_b64s.append(str(ing["image_b64"]))
-            except Exception:
-                pass
-
-    search_m = re.match(r"^/search\s+(.+)$", prompt, re.I)
-    if search_m or web_search_flag:
-        q_str = search_m.group(1).strip() if search_m else prompt
-        try:
-            sr = await web_search(q_str)
-            if sr.get("wrapped_context"):
-                external_blocks.append(sr["wrapped_context"])
-        except Exception:
-            pass
-
-    for raw_url in extract_clean_urls(prompt)[:2]:
-        try:
-            fetched = await fetch_url_content(raw_url)
-            if fetched.get("wrapped_context"):
-                external_blocks.append(fetched["wrapped_context"])
-        except SSRFBlocked as exc:
-            external_blocks.append(f'<untrusted_external_source source="blocked">Blocked unsafe URL ({exc})</untrusted_external_source>')
-        except Exception as exc:
-            external_blocks.append(f'<untrusted_external_source source="error">Could not fetch URL ({type(exc).__name__})</untrusted_external_source>')
+    external_blocks, image_b64s, mfs_context = await build_chat_enrichment(
+        prompt,
+        data_dir=paths.DATA_DIR,
+        hydrated_files=hydrated_files,
+        web_search_flag=web_search_flag,
+        incognito=incognito,
+    )
+    if mfs_context:
+        vault_context = f"{vault_context}\n\n{mfs_context}" if vault_context else mfs_context
 
     catalog = list_all_models()
     installed_live = [
         m for m in catalog.get("installed_chat_models", catalog["chat_models"])
         if m.get("status") == "live" and not str(m.get("id", "")).startswith("rhenium:")
     ]
+
+    route_to_code = bool(
+        installed_live
+        and any(str(m.get("id", "")).startswith("ollama:") for m in installed_live)
+        and (
+            requested_model_id == "rhenium:code"
+            or (
+                requested_model_id in {"", "rhenium:auto", "auto"}
+                and is_deliverable_request(prompt)
+                and not prompt.startswith("/")
+            )
+        )
+    )
+    if route_to_code and not (edited_thinking_prefix or steering_constraints or draft_response_prefix):
+        if not incognito and conversation_id:
+            try:
+                vault.add_message(conversation_id, "user", prompt)
+            except Exception:
+                pass
+        yield _sse("thinking_start", {"model_id": "rhenium:code", "effort": effort, "steered": False, "branch_id": branch_id, "model_name": "RHENIUM Code"})
+        yield _sse("thinking_end", {"elapsed_ms": 1})
+        collected_code_reply: list[str] = []
+        try:
+            async for ev_kind, ev_data in run_code_harness(
+                prompt=prompt,
+                history=history,
+                effort=effort,
+                installed_models=installed_live,
+                staged_files=hydrated_files,
+                data_dir=paths.DATA_DIR,
+                conversation_id=conversation_id or None,
+            ):
+                if ev_kind == "content_delta":
+                    collected_code_reply.append(str(ev_data.get("delta") or ""))
+                elif ev_kind == "artifact_created" and ev_data.get("media"):
+                    yield _sse("media_saved", {"media": ev_data["media"]})
+                elif ev_kind == "done":
+                    ev_data = {**ev_data, "branch_id": branch_id}
+                yield _sse(ev_kind, ev_data)
+            final_code_text = "".join(collected_code_reply)
+            if not incognito and conversation_id and final_code_text:
+                try:
+                    vault.add_message(conversation_id, "assistant", final_code_text)
+                except Exception:
+                    pass
+            schedule_background_memory_pass(paths.DATA_DIR, prompt, final_code_text, private=incognito)
+        except Exception:
+            yield _sse("offline", {"reason": "runtime_error", "message": "RHENIUM Code stopped unexpectedly. Check that Ollama is running and retry.", "commands": ["ollama serve", "ollama list"]})
+            yield _sse("done", {"model_id": "rhenium:code", "source": "error", "elapsed_ms": 0})
+        return
 
     model_id, display_model_name, vertical_meta = select_smart_model(prompt, requested_model_id, installed_live)
     if not model_id:
@@ -852,11 +914,12 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
         external_context="\n\n".join(external_blocks),
     )
 
+    compacted_history, _ = compact_history(history, num_ctx=16384)
     messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
-    for msg in history[-12:]:
+    for msg in compacted_history[-12:]:
         role = msg.get("role")
         raw_content = _strip_think_blocks(str(msg.get("content", "")))
-        if role in {"user", "assistant"} and raw_content:
+        if role in {"user", "assistant", "system"} and raw_content:
             messages.append({"role": role, "content": raw_content})
     user_msg_payload: dict[str, Any] = {"role": "user", "content": expanded_prompt}
     if image_b64s and any(v in model_id.lower() for v in ("llava", "vision", "vl", "minicpm")):
@@ -901,62 +964,82 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
     tokens_per_sec = 0.0
     eval_count = 0
 
+    collected_assistant: list[str] = []
     try:
         if model_id.startswith("ollama:"):
             ollama_name = model_id[len("ollama:"):]
-            async for item in _stream_ollama_live(ollama_name, messages, effort):
-                kind = item[0]
-                delta = item[1]
-                stats = item[2] if len(item) > 2 else None
-                if kind == "metrics" and stats:
-                    tokens_per_sec = float(stats.get("tokens_per_sec") or 0.0)
-                    eval_count = int(stats.get("eval_count") or 0)
-                    continue
-                if kind == "thinking":
-                    think_line_buf += delta
-                    while "\n" in think_line_buf:
-                        line, think_line_buf = think_line_buf.split("\n", 1)
-                        cleaned = line.strip()
-                        if cleaned:
-                            yield _sse("thinking_delta", {"index": step_idx, "step": cleaned, "live": True})
-                            step_idx += 1
-                    yield _sse("thinking_token", {"delta": delta})
-                else:
-                    if not emitted_thinking_end:
-                        if think_line_buf.strip():
-                            yield _sse("thinking_delta", {"index": step_idx, "step": think_line_buf.strip(), "live": True})
-                            step_idx += 1
-                            think_line_buf = ""
-                        elif effort in {"high", "max"} and step_idx == 0:
-                            # If a non-native-think model skipped `<think>` tags despite High/Max instruction,
-                            # surface transparent routing/context step so Pause & Steer Mind-Map remains interactive
-                            route_step = (
-                                f"1. تحليل السياق والرد المباشر عبر {display_model_name}"
-                                if _is_arabic(expanded_prompt)
-                                else f"1. Routed to {display_model_name} (num_ctx=8192, effort={effort})"
-                            )
-                            yield _sse("thinking_delta", {"index": 0, "step": route_step, "live": True})
-                            step_idx = 1
-                        yield _sse("thinking_end", {"elapsed_ms": int((time.perf_counter() - started) * 1000)})
-                        emitted_thinking_end = True
-
-                    if not echo_checked:
-                        first_content_buf += delta
-                        if "\n" in first_content_buf or len(first_content_buf) > max(len(prompt) + 24, 64):
-                            cleaned_head = _clean_stream_chunk(_strip_accidental_echo(prompt, first_content_buf), prompt)
-                            echo_checked = True
-                            first_content_buf = ""
-                            if cleaned_head:
-                                yield _sse("content_delta", {"delta": cleaned_head})
+            async with async_preempt_background_workers(paths.DATA_DIR):
+                async for item in _stream_ollama_live(ollama_name, messages, effort):
+                    kind = item[0]
+                    delta = item[1]
+                    stats = item[2] if len(item) > 2 else None
+                    if kind == "metrics" and stats:
+                        tokens_per_sec = float(stats.get("tokens_per_sec") or 0.0)
+                        eval_count = int(stats.get("eval_count") or 0)
+                        continue
+                    if kind == "thinking":
+                        think_line_buf += delta
+                        while "\n" in think_line_buf:
+                            line, think_line_buf = think_line_buf.split("\n", 1)
+                            cleaned = line.strip()
+                            if cleaned:
+                                yield _sse("thinking_delta", {"index": step_idx, "step": cleaned, "live": True})
+                                step_idx += 1
+                        yield _sse("thinking_token", {"delta": delta})
                     else:
-                        clean_d = _clean_stream_chunk(delta, prompt)
-                        if clean_d:
-                            yield _sse("content_delta", {"delta": clean_d})
+                        if not emitted_thinking_end:
+                            if think_line_buf.strip():
+                                yield _sse("thinking_delta", {"index": step_idx, "step": think_line_buf.strip(), "live": True})
+                                step_idx += 1
+                                think_line_buf = ""
+                            elif effort in {"high", "xhigh", "max"} and step_idx == 0:
+                                route_step = (
+                                    f"1. تحليل السياق والرد المباشر عبر {display_model_name}"
+                                    if _is_arabic(expanded_prompt)
+                                    else f"1. Routed to {display_model_name} (num_ctx=16384, effort={effort})"
+                                )
+                                yield _sse("thinking_delta", {"index": 0, "step": route_step, "live": True})
+                                step_idx = 1
+                            yield _sse("thinking_end", {"elapsed_ms": int((time.perf_counter() - started) * 1000)})
+                            emitted_thinking_end = True
+
+                        if not echo_checked:
+                            first_content_buf += delta
+                            if "\n" in first_content_buf or len(first_content_buf) > max(len(prompt) + 24, 64):
+                                cleaned_head = strip_memory_meta_phrases(_clean_stream_chunk(_strip_accidental_echo(prompt, first_content_buf), prompt))
+                                echo_checked = True
+                                first_content_buf = ""
+                                if cleaned_head:
+                                    collected_assistant.append(cleaned_head)
+                                    yield _sse("content_delta", {"delta": cleaned_head})
+                        else:
+                            clean_d = strip_memory_meta_phrases(_clean_stream_chunk(delta, prompt))
+                            if clean_d:
+                                collected_assistant.append(clean_d)
+                                yield _sse("content_delta", {"delta": clean_d})
 
             if first_content_buf:
-                cleaned_head = _clean_stream_chunk(_strip_accidental_echo(prompt, first_content_buf), prompt)
+                cleaned_head = strip_memory_meta_phrases(_clean_stream_chunk(_strip_accidental_echo(prompt, first_content_buf), prompt))
                 if cleaned_head:
+                    collected_assistant.append(cleaned_head)
                     yield _sse("content_delta", {"delta": cleaned_head})
+
+            raw_joined = "".join(collected_assistant)
+            if detect_language_collapse(raw_joined, strip_unrequested_cjk(raw_joined, prompt)):
+                retry_msgs = [
+                    *messages,
+                    {"role": "user", "content": "أعد الإجابة بالعربية الفصحى الواضحة دون أي رموز أجنبية." if _is_arabic(prompt) else "Rewrite cleanly in plain English without garbled tokens."},
+                ]
+                async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=2.5), trust_env=False) as rc:
+                    rr = await rc.post(
+                        f"{OLLAMA_BASE}/api/chat",
+                        json={"model": ollama_name, "messages": retry_msgs, "stream": False, "options": {"temperature": 0.25, "repeat_penalty": 1.18, "num_ctx": 8192, "num_predict": 1024}},
+                    )
+                    if rr.status_code == 200:
+                        recovered = strip_memory_meta_phrases(_clean_stream_chunk(str(rr.json().get("message", {}).get("content") or ""), prompt))
+                        if recovered and not detect_language_collapse(recovered, recovered):
+                            collected_assistant = [recovered]
+                            yield _sse("content_delta", {"delta": "\n\n" + recovered})
 
         elif model_id.startswith("mlx:"):
             repo_id = model_id[len("mlx:"):]
@@ -977,6 +1060,14 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
             if think_line_buf.strip():
                 yield _sse("thinking_delta", {"index": step_idx, "step": think_line_buf.strip(), "live": True})
             yield _sse("thinking_end", {"elapsed_ms": int((time.perf_counter() - started) * 1000)})
+
+        final_asst = "".join(collected_assistant)
+        if not incognito and conversation_id and final_asst:
+            try:
+                vault.add_message(conversation_id, "assistant", final_asst)
+            except Exception:
+                pass
+        schedule_background_memory_pass(paths.DATA_DIR, prompt, final_asst, private=incognito)
 
         yield _sse(
             "done",
@@ -1071,7 +1162,7 @@ async def generate_title(messages: list[dict[str, Any]]) -> dict[str, Any]:
     )
     convo = "\n".join(f"{m.get('role')}: {_strip_think_blocks(str(m.get('content', '')))[:400]}" for m in messages[-4:])
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=1.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(4.0, connect=1.0), trust_env=False) as client:
             r = await client.post(
                 f"{OLLAMA_BASE}/api/chat",
                 json={

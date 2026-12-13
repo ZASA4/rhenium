@@ -44,11 +44,12 @@ export function LibraryView() {
     toggleFavoriteMedia,
     deleteMediaItem,
     exportVideo,
+    openArtifact,
     setContextPanel,
     setActiveNav,
   } = useStore();
 
-  const [filter, setFilter] = useState<"all" | "download" | "video" | "image" | "no_music" | "favorites">("all");
+  const [filter, setFilter] = useState<"all" | "downloads" | "generated_video" | "generated_image" | "files" | "favorites">("all");
   const [previewItem, setPreviewItem] = useState<MediaItem | null>(null);
   const [urlInput, setUrlInput] = useState("");
   const [safariCookies, setSafariCookies] = useState(false);
@@ -66,24 +67,34 @@ export function LibraryView() {
   }, [refreshMedia]);
 
   const filtered = mediaItems.filter((item) => {
-    const mtype =
-      item.media_type ??
-      (item.meta.source === "vocal_isolated"
-        ? "no_music"
-        : item.meta.source === "downloaded"
-        ? "download"
+    const dom =
+      item.media_domain ??
+      (item.kind === "file"
+        ? "files"
+        : item.meta.source === "downloaded" || item.meta.source === "vocal_isolated"
+        ? "downloads"
         : item.kind === "image"
-        ? "image"
-        : "video");
-    if (filter === "download") return mtype === "download";
-    if (filter === "no_music") return mtype === "no_music";
-    if (filter === "video") return item.kind === "video";
-    if (filter === "image") return item.kind === "image";
+        ? "generated_image"
+        : "generated_video");
     if (filter === "favorites") return item.favorite;
-    return true;
+    if (filter === "all") return true;
+    return dom === filter;
   });
 
   const handleOpen = (item: MediaItem) => {
+    if (item.kind === "file" && item.file_name.toLowerCase().endsWith(".html")) {
+      openArtifact({
+        id: item.meta.artifact_id || item.id,
+        artifactId: item.meta.artifact_id || item.id,
+        title: item.prompt,
+        filename: item.meta.display_filename || item.file_name,
+        language: "html",
+        code: "",
+        previewUrl: item.meta.preview_url || `/api/artifacts/${encodeURIComponent(item.meta.artifact_id || item.id)}/preview`,
+        storageUrl: item.meta.storage_url,
+      });
+      return;
+    }
     setPreviewItem(item);
   };
 
@@ -192,11 +203,11 @@ export function LibraryView() {
           <div className="flex items-center gap-1.5 rounded-xl bg-[var(--surface-subtle)] p-1">
             {(
               [
-                { id: "all", label: lang === "ar" ? "الكل" : t(lang, "allMedia") },
-                { id: "download", label: lang === "ar" ? "التحميلات" : "Downloads" },
-                { id: "video", label: lang === "ar" ? "فيديو" : t(lang, "videos") },
-                { id: "image", label: lang === "ar" ? "صور" : t(lang, "images") },
-                { id: "no_music", label: lang === "ar" ? "بدون موسيقى" : "No Music" },
+                { id: "all", label: t(lang, "allMedia") },
+                { id: "downloads", label: lang === "ar" ? "التحميلات" : "Downloads" },
+                { id: "generated_video", label: t(lang, "videos") },
+                { id: "generated_image", label: t(lang, "images") },
+                { id: "files", label: t(lang, "filesAndApps") },
                 { id: "favorites", label: t(lang, "favorites") },
               ] as const
             ).map((tab) => (
@@ -348,12 +359,21 @@ export function LibraryView() {
                       preload="metadata"
                       className="w-full h-full object-cover"
                     />
-                  ) : (
+                  ) : item.kind === "image" ? (
                     <img
                       src={mediaUrl(item.url)}
                       alt={item.prompt}
                       className="w-full h-full object-cover"
                     />
+                  ) : (
+                    <div className="w-full h-full flex flex-col items-center justify-center bg-[var(--surface-subtle)] text-[var(--text)] p-3 text-center">
+                      <span className="text-[12px] font-mono font-semibold truncate max-w-full">
+                        {item.meta.display_filename || item.file_name}
+                      </span>
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        {item.meta.size_bytes ? `${item.meta.size_bytes.toLocaleString()} B` : "Artifact"}
+                      </span>
+                    </div>
                   )}
                   <button
                     type="button"
@@ -367,7 +387,7 @@ export function LibraryView() {
                   </button>
                   <span className="absolute bottom-2 start-2 rounded-md bg-black/60 text-white px-1.5 py-0.5 text-[10.5px] inline-flex items-center gap-1">
                     {item.kind === "video" ? <FilmStrip size={11} /> : <ImageIcon size={11} />}
-                    <span>{item.kind === "video" ? "MP4" : "PNG"}</span>
+                    <span>{item.kind === "video" ? "MP4" : item.kind === "image" ? "PNG" : "FILE"}</span>
                     {item.meta.tier_label ? <span className="opacity-75">· {item.meta.tier_label}</span> : null}
                   </span>
                 </div>

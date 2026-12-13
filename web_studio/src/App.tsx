@@ -86,7 +86,7 @@ export default function App() {
           {activeNav === "chats" && (
             <main className="flex-1 flex flex-col min-w-0 h-full">
               {isNewChatScreen ? (
-                /* Serene Centered New-Chat Screen (Claude / ChatGPT craft — ZERO promo cards) */
+                /* Serene Centered New-Chat Screen (ZERO promo cards) */
                 <motion.div
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}

@@ -56,8 +56,10 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
     setContextPanel,
   } = useStore();
 
-  const videos = mediaItems.filter((m) => m.kind === "video");
-  const images = mediaItems.filter((m) => m.kind === "image");
+  const videos = mediaItems.filter(
+    (m) => (m.media_domain ? m.media_domain === "generated_video" : m.kind === "video" && m.meta.source !== "downloaded" && m.meta.source !== "vocal_isolated")
+  );
+  const images = mediaItems.filter((m) => (m.media_domain ? m.media_domain === "generated_image" : m.kind === "image"));
   const activeMedia =
     mediaItems.find((m) => m.id === mediaId) ??
     (composerMode === "image" ? images[0] : videos[0]) ??

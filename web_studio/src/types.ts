@@ -2,7 +2,7 @@ export type ThemeMode = "light" | "dark";
 export type Lang = "en" | "ar";
 export type NavSection = "chats" | "projects" | "library" | "customize";
 export type ComposerMode = "chat" | "video" | "image";
-export type EffortLevel = "low" | "medium" | "high" | "max";
+export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 export type VideoPreset = 1 | 2;
 export type VideoAspect = "16:9" | "9:16" | "1:1";
 export type VideoCamera = "static" | "zoom_in" | "pan_left" | "orbit";
@@ -100,6 +100,28 @@ export interface ArtifactItem {
   language: string;
   code: string;
   previousCode?: string;
+  artifactId?: string;
+  previewUrl?: string;
+  storageUrl?: string;
+  filename?: string;
+}
+
+export interface ToolChip {
+  id: string;
+  name: string;
+  status: "running" | "done" | "error";
+  detail?: string;
+}
+
+export interface LiveArtifactMeta {
+  artifactId: string;
+  mediaId?: string;
+  title: string;
+  filename: string;
+  previewUrl: string;
+  storageUrl: string;
+  bytes: number;
+  code?: string;
 }
 
 export interface DownloadQualityOption {
@@ -147,6 +169,8 @@ export interface MessageVariant {
     message: string;
     commands?: string[];
   };
+  toolChips?: ToolChip[];
+  liveArtifact?: LiveArtifactMeta;
 }
 
 export interface ChatMessage {
@@ -156,7 +180,7 @@ export interface ChatMessage {
   createdAt: number;
   variants?: MessageVariant[];
   activeVariant?: number;
-  attachments?: { name: string; file_name?: string; url: string; contentType?: string }[];
+  attachments?: { name: string; file_name?: string; staged_id?: string; url: string; contentType?: string }[];
   mediaIds?: string[];
   quotedText?: string;
   isStreaming?: boolean;
@@ -181,8 +205,9 @@ export interface ConversationDetail extends ConversationSummary {
 
 export interface MediaItem {
   id: string;
-  kind: "video" | "image";
-  media_type?: "download" | "video" | "image" | "no_music";
+  kind: "video" | "image" | "file";
+  media_type?: "download" | "video" | "image" | "no_music" | "file";
+  media_domain?: "downloads" | "generated_video" | "generated_image" | "files";
   file_name: string;
   url: string;
   legacy_url?: string;
@@ -203,6 +228,11 @@ export interface MediaItem {
     seed_locked?: boolean;
     duration_sec?: number;
     fps?: number;
+    artifact_id?: string;
+    display_filename?: string;
+    preview_url?: string;
+    storage_url?: string;
+    media_domain?: string;
     motion?: number;
     width?: number;
     height?: number;

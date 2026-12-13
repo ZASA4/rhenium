@@ -378,6 +378,8 @@ export function PromptComposer({ centered = false }: Props) {
       ? t(lang, "effortMedium")
       : e === "high"
       ? t(lang, "effortHigh")
+      : e === "xhigh"
+      ? t(lang, "effortXHigh")
       : t(lang, "effortMax");
 
   const activeProject = projects.find((p) => p.id === activeProjectId);
@@ -409,7 +411,7 @@ export function PromptComposer({ centered = false }: Props) {
         </div>
       )}
 
-      {/* Main Claude-style floating composer */}
+      {/* Main floating composer */}
       <div
         onDragOver={(e) => {
           e.preventDefault();
@@ -1210,7 +1212,7 @@ export function PromptComposer({ centered = false }: Props) {
                       sideOffset={8}
                       className="z-50 w-36 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg)] p-1 shadow-xl"
                     >
-                      {(["low", "medium", "high", "max"] as EffortLevel[]).map((lvl) => (
+                      {(["low", "medium", "high", "xhigh", "max"] as EffortLevel[]).map((lvl) => (
                         <button
                           key={lvl}
                           type="button"

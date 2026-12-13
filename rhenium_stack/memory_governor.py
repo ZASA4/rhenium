@@ -39,7 +39,7 @@ def evict_ollama(ollama_base: str | None = None) -> dict[str, Any]:
     base = (ollama_base or OLLAMA_BASE).rstrip("/")
     evicted: list[str] = []
     try:
-        with httpx.Client(timeout=2.5) as client:
+        with httpx.Client(timeout=2.5, trust_env=False) as client:
             ps_resp = client.get(f"{base}/api/ps")
             if ps_resp.status_code != 200:
                 return {"ok": True, "ollama_online": False, "evicted": []}

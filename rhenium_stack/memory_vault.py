@@ -147,6 +147,15 @@ class MemoryVault:
                     params_json TEXT NOT NULL DEFAULT '{}',
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS media_learning (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    style TEXT NOT NULL DEFAULT '',
+                    aspect TEXT NOT NULL DEFAULT '',
+                    motion TEXT NOT NULL DEFAULT '',
+                    prompt_sample TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             rcnt = conn.execute("SELECT COUNT(*) FROM generation_recipes").fetchone()[0]
@@ -649,3 +658,23 @@ class MemoryVault:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM generation_recipes WHERE id = ?", (recipe_id,))
             return cur.rowcount > 0
+
+    def record_media_learning(self, kind: str, style: str = "", aspect: str = "", motion: str = "", prompt_sample: str = "") -> dict[str, Any]:
+        mid = f"ml_{secrets.token_hex(5)}"
+        now = datetime.now(UTC).isoformat()
+        clean_kind = kind if kind in {"video", "image"} else "image"
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO media_learning(id, kind, style, aspect, motion, prompt_sample, updated_at) VALUES (?,?,?,?,?,?,?)",
+                (mid, clean_kind, style.strip()[:80], aspect.strip()[:16], motion.strip()[:32], prompt_sample.strip()[:240], now),
+            )
+        return {"id": mid, "kind": clean_kind, "style": style, "aspect": aspect, "motion": motion, "updated_at": now}
+
+    def get_media_learning_preferences(self, kind: str = "image", limit: int = 8) -> list[dict[str, Any]]:
+        clean_kind = kind if kind in {"video", "image"} else "image"
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM media_learning WHERE kind = ? ORDER BY updated_at DESC LIMIT ?",
+                (clean_kind, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]

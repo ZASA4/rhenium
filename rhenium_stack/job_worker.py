@@ -163,6 +163,10 @@ def main(argv: list[str]) -> int:
     vault_dir = Path(argv[2]).resolve()
     os.environ["RHENIUM_DATA_DIR"] = str(vault_dir)
     os.environ["RHENIUM_VAULT_DIR"] = str(vault_dir)
+    from rhenium_stack.thermal_scheduler import apply_background_nice, worker_nice_env
+
+    apply_background_nice(10)
+    os.environ.update(worker_nice_env())
     signal.signal(signal.SIGTERM, _handle_term)
 
     from rhenium_stack.job_supervisor import JobSupervisor

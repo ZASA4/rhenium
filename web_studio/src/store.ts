@@ -745,6 +745,10 @@ export const useStore = create<RheniumStore>((set, get) => ({
       }));
     };
 
+    const stagedIds = attachments
+      .map((a) => a.staged_id)
+      .filter((id): id is string => Boolean(id));
+
     try {
       await streamPostSSE(
         "/api/chat/stream",
@@ -755,6 +759,7 @@ export const useStore = create<RheniumStore>((set, get) => ({
           cited_research: state.citedMode,
           web_search: state.webSearchMode,
           attachments,
+          staged_ids: stagedIds,
           conversation_id: cid,
           history,
           lang: state.lang,
@@ -802,6 +807,39 @@ export const useStore = create<RheniumStore>((set, get) => ({
                   qualities: (data.qualities as MessageVariant["downloadOptions"] extends { qualities: infer Q } ? Q : never) ?? [],
                 },
               }));
+            } else if (ev === "tool_start") {
+              const chipId = String(data.id ?? `tc_${Date.now()}`);
+              const chipName = String(data.name ?? "tool");
+              updateActiveVariant((v) => ({
+                ...v,
+                toolChips: [...(v.toolChips ?? []), { id: chipId, name: chipName, status: "running" }],
+              }));
+            } else if (ev === "tool_end") {
+              const chipId = String(data.id ?? "");
+              const st = data.status === "error" ? "error" : "done";
+              const detail = data.detail ? String(data.detail) : undefined;
+              updateActiveVariant((v) => ({
+                ...v,
+                toolChips: (v.toolChips ?? []).map((c) => (c.id === chipId ? { ...c, status: st, detail } : c)),
+              }));
+            } else if (ev === "artifact_created") {
+              const artMeta = {
+                artifactId: String(data.artifact_id ?? ""),
+                mediaId: data.media_id ? String(data.media_id) : undefined,
+                title: String(data.title ?? "Artifact"),
+                filename: String(data.filename ?? "index.html"),
+                previewUrl: String(data.preview_url ?? ""),
+                storageUrl: String(data.storage_url ?? ""),
+                bytes: Number(data.bytes_written ?? 0),
+                code: data.code ? String(data.code) : undefined,
+              };
+              updateActiveVariant((v) => ({ ...v, liveArtifact: artMeta }));
+              if (data.media) {
+                const med = data.media as MediaItem;
+                set((s) => ({ mediaItems: [med, ...s.mediaItems.filter((m) => m.id !== med.id)] }));
+              } else {
+                void get().refreshMedia();
+              }
             } else if (ev === "media_saved" && data.media) {
               const med = data.media as MediaItem;
               updateActiveVariant((v) => ({ ...v, savedMedia: med, downloadError: undefined, activeDownload: undefined }));

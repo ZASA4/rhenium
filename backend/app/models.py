@@ -110,6 +110,22 @@ CURATED_2026_HUB: list[dict[str, Any]] = [
         "description": "MoE coding powerhouse for C++, Python, TypeScript & multi-file refactoring",
     },
     {
+        "hub_id": "qwen2.5-coder-14b",
+        "ollama_tag": "qwen2.5-coder:14b",
+        "fallback_tag": "qwen2.5-coder:7b",
+        "name": "Qwen2.5-Coder · 14B (Code Flagship)",
+        "provider": "Ollama",
+        "ram_gb": 9.0,
+        "context_window": "128K ctx",
+        "fit_18gb": "optimal",
+        "fit_label": "Optimal on 18GB (9.0 GB)",
+        "arabic_fluency": "strong",
+        "arabic_badge": "Code Flagship ★",
+        "role": "code",
+        "license": "Apache-2.0",
+        "description": "14B local software engineering flagship · tool calling, multi-file synthesis & refactoring",
+    },
+    {
         "hub_id": "qwen2.5-coder-7b",
         "ollama_tag": "qwen2.5-coder:7b",
         "name": "Qwen2.5-Coder · 7B",
@@ -384,7 +400,7 @@ def classify_model_traits(model_id: str) -> dict[str, Any]:
 def _probe_ollama() -> tuple[bool, list[dict[str, Any]]]:
     discovered: list[dict[str, Any]] = []
     try:
-        with httpx.Client(timeout=0.9) as client:
+        with httpx.Client(timeout=0.9, trust_env=False) as client:
             resp = client.get(f"{OLLAMA_BASE}/api/tags")
             if resp.status_code != 200:
                 return False, []
@@ -508,15 +524,57 @@ def _auto_router_entry(any_live_llm: bool) -> dict[str, Any]:
         "ram_gb": 0.0,
         "fit_18gb": "optimal",
         "arabic_fluency": "native",
-        "arabic_badge": "Smart BiDi + Anti-Echo",
+        "arabic_badge": "Dual-Core Smart Router",
         "is_coder": False,
         "native_think": True,
         "status": "live" if any_live_llm else "offline",
         "weights_installed": True,
         "license": "Sovereign Local",
-        "description": "Automatically routes Arabic & chat to conversational models and code to coding specialists",
+        "description": "Routes dialogue/search to RHENIUM Chat and builds/debugging/artifacts to RHENIUM Code",
         "capabilities": ["chat", "thinking", "code", "auto-router"],
     }
+
+
+def _sovereign_dual_core_entries(any_live_llm: bool) -> list[dict[str, Any]]:
+    st = "live" if any_live_llm else "offline"
+    return [
+        {
+            "id": "rhenium:chat",
+            "name": "RHENIUM Chat",
+            "family": "rhenium-chat",
+            "category": "chat",
+            "provider": "Sovereign Dual-Core · Reasoning, Search & Memory FS",
+            "ram_gb": 4.7,
+            "fit_18gb": "optimal",
+            "arabic_fluency": "native",
+            "arabic_badge": "Native Arabic ★",
+            "is_coder": False,
+            "native_think": True,
+            "status": st,
+            "weights_installed": True,
+            "license": "Sovereign Local",
+            "description": "Direct bilingual Arabic/English reasoning, web search, cached URLs & Memory FS",
+            "capabilities": ["chat", "thinking", "search", "memory"],
+        },
+        {
+            "id": "rhenium:code",
+            "name": "RHENIUM Code",
+            "family": "rhenium-code",
+            "category": "chat",
+            "provider": "Sovereign Dual-Core · Autonomous Tool Harness",
+            "ram_gb": 4.7,
+            "fit_18gb": "optimal",
+            "arabic_fluency": "strong",
+            "arabic_badge": "Tool Harness ★",
+            "is_coder": True,
+            "native_think": True,
+            "status": st,
+            "weights_installed": True,
+            "license": "Sovereign Local",
+            "description": "Autonomous local engineering core with deferred ToolSearch, artifacts & verification",
+            "capabilities": ["code", "tools", "artifacts", "verify"],
+        },
+    ]
 
 
 def _media_engines() -> list[dict[str, Any]]:
@@ -549,6 +607,7 @@ def list_all_models() -> dict[str, Any]:
     chat_models: list[dict[str, Any]] = []
     if any_live:
         chat_models.append(_auto_router_entry(True))
+        chat_models.extend(_sovereign_dual_core_entries(True))
         chat_models.append(_vertical_stack_chat_entry(True))
     chat_models.extend(raw_chat)
 
@@ -602,7 +661,7 @@ async def stream_ollama_pull(ollama_tag: str) -> AsyncIterator[str]:
             await asyncio.to_thread(start_or_refresh_local_models, 3.0)
 
         last_error = ""
-        async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=5.0)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=5.0), trust_env=False) as client:
             for attempt_idx, pull_tag in enumerate(tags_to_try):
                 if attempt_idx > 0:
                     yield sse("progress", {
@@ -674,7 +733,7 @@ def delete_ollama_model(ollama_tag: str) -> dict[str, Any]:
     if not tag or "/" in tag or ".." in tag:
         raise ValueError("Invalid model tag.")
     try:
-        with httpx.Client(timeout=8.0) as client:
+        with httpx.Client(timeout=8.0, trust_env=False) as client:
             resp = client.request("DELETE", f"{OLLAMA_BASE}/api/delete", json={"model": tag})
             if resp.status_code in (200, 204):
                 return {"ok": True, "deleted": tag}
