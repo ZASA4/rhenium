@@ -51,6 +51,7 @@ export function Sidebar() {
     openSettings,
     telemetry,
     refreshTelemetry,
+    freeSystemRam,
   } = useStore();
 
   useEffect(() => {
@@ -190,29 +191,55 @@ export function Sidebar() {
         {renderGroup(t(lang, "older"), grouped.older)}
       </div>
 
-      {/* Compact Live Apple Silicon Telemetry HUD Pill */}
+      {/* Compact Live Apple Silicon Telemetry HUD Card */}
       {telemetry && (
-        <button
-          type="button"
-          onClick={() => openSettings("system")}
-          title="Apple Silicon Telemetry & Diagnostics"
-          className="mx-3 mb-2 px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] hover:bg-[var(--surface-subtle)] text-start text-[10.5px] font-mono tabular-nums text-[var(--text-muted)] transition-colors cursor-pointer"
-        >
-          <div className="flex items-center justify-between gap-1.5 text-[var(--text)]">
-            <span>
-              RAM {telemetry.ram_used_gb}/{telemetry.ram_total_gb}G
+        <div className="mx-3 mb-2 px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg)] text-[10.5px] font-mono tabular-nums text-[var(--text-muted)] space-y-1">
+          <button
+            type="button"
+            onClick={() => openSettings("system")}
+            title="Apple Silicon Telemetry & Diagnostics"
+            className="w-full text-start hover:opacity-90 transition-opacity cursor-pointer space-y-0.5"
+          >
+            <div className="flex items-center justify-between gap-1.5 text-[var(--text)]">
+              <span>
+                {telemetry.app_rss_mb != null
+                  ? `RSS ${Math.round(telemetry.app_rss_mb)}M`
+                  : `RAM ${telemetry.ram_used_gb}/${telemetry.ram_total_gb}G`}
+              </span>
+              <span className="truncate">
+                {telemetry.memory_pressure
+                  ? telemetry.memory_pressure.charAt(0).toUpperCase() + telemetry.memory_pressure.slice(1)
+                  : "Normal"}{" "}
+                · {telemetry.thermal_state || "nominal"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-1.5 opacity-80 truncate">
+              <span className="truncate">
+                {telemetry.active_metal_role
+                  ? `Metal: ${telemetry.active_metal_role}`
+                  : telemetry.resident_models?.[0]?.name || "Idle"}
+              </span>
+              {telemetry.last_tokens_per_sec ? (
+                <span>{telemetry.last_tokens_per_sec} tok/s</span>
+              ) : null}
+            </div>
+          </button>
+          <div className="flex items-center justify-between gap-1.5 pt-0.5 border-t border-[var(--border-hairline)]">
+            <span className="opacity-70">
+              MPS {telemetry.mps_watermark_ratio != null ? `${Math.round(telemetry.mps_watermark_ratio * 100)}%` : "auto"}
             </span>
-            <span className="truncate">{telemetry.thermal_state || "nominal"}</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void freeSystemRam(false);
+              }}
+              className="px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--text)] hover:opacity-85 cursor-pointer text-[10px] font-medium"
+            >
+              {lang === "ar" ? "تنظيف الرام" : "Free RAM"}
+            </button>
           </div>
-          <div className="flex items-center justify-between gap-1.5 opacity-80 truncate">
-            <span className="truncate">
-              {telemetry.resident_models?.[0]?.name || "Idle"}
-            </span>
-            {telemetry.last_tokens_per_sec ? (
-              <span>{telemetry.last_tokens_per_sec} tok/s</span>
-            ) : null}
-          </div>
-        </button>
+        </div>
       )}
 
       {/* Serene bottom profile row */}

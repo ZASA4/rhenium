@@ -1,6 +1,7 @@
 """Real Video Music Removal & Vocal Isolation (Demucs Tier 1 + FFmpeg Spectral Tier 2, zero video re-encode)."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import logging
@@ -84,7 +85,8 @@ def _run_demucs_isolation(input_video: Path, output_video: Path, progress_cb: Ca
             raise RuntimeError("Could not extract audio stream for Demucs.")
 
         if progress_cb:
-            progress_cb(35, "Running Demucs htdemucs neural vocal separation (--segment 7)")
+            progress_cb(35, "Running Demucs htdemucs neural vocal separation (--segment 5)")
+        from rhenium_stack.silicon_governor import acquire_metal_lease
         from rhenium_stack.thermal_scheduler import worker_nice_env
 
         demucs_out = tmp_dir / "separated"
@@ -103,10 +105,26 @@ def _run_demucs_isolation(input_video: Path, output_video: Path, progress_cb: Ca
             demucs_env["TORCH_HOME"] = str(torch_home)
         demucs_cmd = [
             sys.executable, "-m", "demucs.separate",
-            "-n", "htdemucs", "--two-stems=vocals", "--segment", "7",
+            "-n", "htdemucs", "--two-stems=vocals", "--segment", "5",
             "-o", str(demucs_out), str(wav_path),
         ]
-        d_proc = subprocess.run(demucs_cmd, check=False, capture_output=True, text=True, timeout=600, env=demucs_env)
+
+        def _demucs_preexec() -> None:
+            with contextlib.suppress(OSError, AttributeError):
+                os.nice(12)
+
+        with acquire_metal_lease("demucs", required_gb=3.0) as lease:
+            demucs_env["PYTORCH_MPS_HIGH_WATERMARK_RATIO"] = f"{float(lease.get('mps_watermark_ratio', 0.48)):.2f}"
+            demucs_env["PYTORCH_MPS_LOW_WATERMARK_RATIO"] = "0.0"
+            d_proc = subprocess.run(
+                demucs_cmd,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=600,
+                env=demucs_env,
+                preexec_fn=_demucs_preexec if os.name == "posix" else None,
+            )
         vocals_wav = demucs_out / "htdemucs" / "audio" / "vocals.wav"
         if d_proc.returncode != 0 or not vocals_wav.is_file():
             raise RuntimeError("Demucs separation failed.")

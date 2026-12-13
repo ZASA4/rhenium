@@ -32,9 +32,44 @@ import {
 import { t } from "../i18n";
 import { apiJson, mediaUrl } from "../lib/api";
 import { detectDominantDirection, segmentBidiRuns } from "../lib/bidi";
+import { claimPlayback, registerMedia } from "../lib/mediaSessionController";
 import { downloadAuthenticatedZipBundle } from "./ContextPanel";
 import { useStore } from "../store";
-import type { ArtifactItem, ChatMessage } from "../types";
+import type { ArtifactItem, ChatMessage, MediaItem } from "../types";
+
+function ManagedChatVideo({ item }: { item: MediaItem }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const ownerId = `chat-video:${item.id}:${item.content_sha256 ?? ""}`;
+  useEffect(() => registerMedia(ownerId, ref.current), [ownerId]);
+  return (
+    <video
+      key={`${item.id}-${item.content_sha256 ?? item.created_at}`}
+      ref={ref}
+      controls
+      playsInline
+      preload="metadata"
+      onPlay={() => claimPlayback(ownerId, { hardDetachOthers: false })}
+      src={mediaUrl(item.url)}
+      className="w-full h-full object-contain"
+    />
+  );
+}
+
+function ManagedChatAudio({ item }: { item: MediaItem }) {
+  const ref = useRef<HTMLAudioElement>(null);
+  const ownerId = `chat-audio:${item.id}:${item.content_sha256 ?? ""}`;
+  useEffect(() => registerMedia(ownerId, ref.current), [ownerId]);
+  return (
+    <audio
+      key={`${item.id}-${item.content_sha256 ?? item.created_at}`}
+      ref={ref}
+      controls
+      onPlay={() => claimPlayback(ownerId, { hardDetachOthers: false })}
+      src={mediaUrl(item.url)}
+      className="w-full"
+    />
+  );
+}
 
 function formatMediaBytes(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return "";
@@ -736,19 +771,14 @@ export function ChatStream() {
                       </span>
                     </div>
                   ) : variant.savedMedia.meta.media_subkind === "audio" ? (
-                    <audio controls src={mediaUrl(variant.savedMedia.url)} className="w-full" />
+                    <ManagedChatAudio item={variant.savedMedia} />
                   ) : variant.savedMedia.kind === "video" ? (
                     <div className="rounded-xl overflow-hidden bg-[var(--surface-subtle)] aspect-video">
-                      <video
-                        controls
-                        playsInline
-                        preload="metadata"
-                        src={mediaUrl(variant.savedMedia.url)}
-                        className="w-full h-full object-contain"
-                      />
+                      <ManagedChatVideo item={variant.savedMedia} />
                     </div>
                   ) : variant.savedMedia.kind === "image" && /\.(png|jpe?g|webp|gif|svg)$/i.test(variant.savedMedia.file_name) ? (
                     <img
+                      key={`${variant.savedMedia.id}-${variant.savedMedia.content_sha256 ?? variant.savedMedia.created_at}`}
                       src={mediaUrl(variant.savedMedia.url)}
                       alt={variant.savedMedia.prompt}
                       className="w-full max-h-[320px] rounded-xl object-contain bg-[var(--surface-subtle)]"

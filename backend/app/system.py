@@ -12,7 +12,11 @@ import httpx
 import psutil
 
 from rhenium_stack.lut_gemm import get_thermal_and_rss
-from rhenium_stack.memory_governor import OLLAMA_BASE, OLLAMA_KEEP_ALIVE, get_free_memory_mb
+from rhenium_stack.silicon_governor import (
+    OLLAMA_BASE,
+    OLLAMA_KEEP_ALIVE,
+    read_silicon_memory_telemetry,
+)
 
 _chip_name: str | None = None
 _last_tokens_per_sec: float = 0.0
@@ -75,13 +79,20 @@ def telemetry() -> dict[str, Any]:
     vm = psutil.virtual_memory()
     disk = shutil.disk_usage(os.path.expanduser("~"))
     gb = 1024 ** 3
+    si = read_silicon_memory_telemetry()
     return {
         "chip": chip_name(),
         "ram_total_gb": round(vm.total / gb, 2),
         # "used" = total minus what the OS reports as available (matches Activity Monitor pressure better than vm.used).
         "ram_used_gb": round((vm.total - vm.available) / gb, 2),
         "ram_percent": vm.percent,
-        "free_memory_mb": get_free_memory_mb(),
+        "free_memory_mb": si["available_mb"],
+        "app_rss_mb": si["app_rss_mb"],
+        "memory_pressure": si["memory_pressure"],
+        "memory_pressure_level": si["memory_pressure_level"],
+        "swap_used_mb": si["swap_used_mb"],
+        "mps_watermark_ratio": si["mps_watermark_ratio"],
+        "active_metal_role": si["active_metal_role"],
         "thermal_state": _cached_thermal_state(),
         "resident_models": _resident_ollama_models(),
         "last_tokens_per_sec": _last_tokens_per_sec,

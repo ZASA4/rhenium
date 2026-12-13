@@ -8,7 +8,18 @@ export type VideoAspect = "16:9" | "9:16" | "1:1";
 export type VideoCamera = "static" | "zoom_in" | "pan_left" | "orbit";
 export type VideoModelId = "rhenium-cinema-stack" | "ltx-video-2b" | "wan2.1-t2v-1.3b";
 export type ImageModelId = "sdxl-turbo-local" | "flux-1-schnell-local" | "instruct-pix2pix-local";
+export type NarratorVoiceId =
+  | "ar-SA-HamedNeural"
+  | "ar-IQ-BasselNeural"
+  | "ar-EG-ShakirNeural"
+  | "ar-SA-ZariyahNeural"
+  | "piper-ar-kareem";
 export type VideoExportPreset = "shorts_reels" | "youtube_1080p" | "square_1080";
+
+export type ActiveStudioSlot =
+  | { kind: "none" }
+  | { kind: "video"; item: MediaItem; playbackToken: number }
+  | { kind: "image"; item: MediaItem; playbackToken: number };
 
 export interface SceneBeat {
   id: string;
@@ -214,6 +225,7 @@ export interface MediaItem {
   media_type?: "download" | "video" | "image" | "no_music" | "file";
   media_domain?: "downloads" | "generated_video" | "generated_image" | "files";
   file_name: string;
+  content_sha256?: string;
   url: string;
   legacy_url?: string;
   prompt: string;
@@ -420,12 +432,20 @@ export interface PrivacyStatus {
   csp: string;
 }
 
+export type LibraryItem = MediaItem;
+
 export interface TelemetryData {
   chip: string;
   ram_total_gb: number;
   ram_used_gb: number;
   ram_percent: number;
   free_memory_mb?: number;
+  app_rss_mb?: number;
+  memory_pressure?: "normal" | "warn" | "critical";
+  memory_pressure_level?: number;
+  swap_used_mb?: number;
+  mps_watermark_ratio?: number;
+  active_metal_role?: string | null;
   thermal_state?: string;
   resident_models?: { name: string; size_gb: number }[];
   last_tokens_per_sec?: number;

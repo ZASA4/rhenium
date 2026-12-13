@@ -19,6 +19,7 @@ import {
 } from "@phosphor-icons/react";
 import { t } from "../i18n";
 import { apiJson, mediaUrl, ApiError } from "../lib/api";
+import { claimPlayback, registerMedia } from "../lib/mediaSessionController";
 import { useStore } from "../store";
 import type { MediaItem, VideoExportPreset } from "../types";
 
@@ -43,6 +44,12 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
     lang,
     composerMode,
     mediaItems,
+    activeVideoItem,
+    activeImageItem,
+    activePlaybackToken,
+    selectVideoStudioItem,
+    selectImageStudioItem,
+    stopAllMedia,
     videoPreset,
     setVideoPreset,
     videoJobStatus,
@@ -57,12 +64,15 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
     (m) => (m.media_domain ? m.media_domain === "generated_video" : m.kind === "video" && m.meta.source !== "downloaded" && m.meta.source !== "vocal_isolated")
   );
   const images = mediaItems.filter((m) => (m.media_domain ? m.media_domain === "generated_image" : m.kind === "image"));
-  const activeMedia =
-    mediaItems.find((m) => m.id === mediaId) ??
-    (composerMode === "image" ? images[0] : videos[0]) ??
-    null;
 
-  const [selectedId, setSelectedId] = useState<string | undefined>(activeMedia?.id);
+  const isJobRunning = Boolean(videoJobStatus && !videoJobStatus.error);
+  const isImageTab = composerMode === "image";
+
+  const requestedByProp = mediaId ? mediaItems.find((m) => m.id === mediaId) ?? null : null;
+  const item: MediaItem | null = isImageTab
+    ? (requestedByProp && requestedByProp.kind === "image" ? requestedByProp : activeImageItem && images.some((i) => i.id === activeImageItem.id) ? activeImageItem : images[0] ?? null)
+    : (requestedByProp && requestedByProp.kind === "video" ? requestedByProp : activeVideoItem && videos.some((v) => v.id === activeVideoItem.id) ? activeVideoItem : videos[0] ?? null);
+
   const [playing, setPlaying] = useState(true);
   const [loop, setLoop] = useState(true);
   const [muted, setMuted] = useState(false);
@@ -82,20 +92,21 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
   const playheadRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (mediaId) {
-      setSelectedId(mediaId);
-    } else if (composerMode === "image") {
-      setSelectedId(images[0]?.id);
-    } else {
-      setSelectedId(videos[0]?.id);
-    }
-  }, [mediaId, composerMode]);
-
-  const item = mediaItems.find((m) => m.id === selectedId) ?? activeMedia;
-  const isImageMode = item ? item.kind === "image" : composerMode === "image";
+  const isImageMode = isImageTab || (item ? item.kind === "image" : false);
   const takeList = isImageMode ? images : videos;
   const fps = item?.meta.fps ?? 24;
+  const mediaSessionOwnerId = item && item.kind === "video" ? `studio-video:${item.id}:${item.content_sha256 ?? ""}` : "";
+
+  useEffect(() => {
+    if (isJobRunning || isImageMode || !item || item.kind !== "video" || !videoRef.current) {
+      return;
+    }
+    const unregister = registerMedia(mediaSessionOwnerId, videoRef.current);
+    claimPlayback(mediaSessionOwnerId, { hardDetachOthers: true });
+    return () => {
+      unregister();
+    };
+  }, [isJobRunning, isImageMode, item?.id, item?.content_sha256, activePlaybackToken, mediaSessionOwnerId]);
 
   // GSAP smooth playhead glide
   useEffect(() => {
@@ -120,7 +131,8 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
     if (!files || !files[0]) return;
     const imported = await importMediaFile(files[0]);
     if (imported) {
-      setSelectedId(imported.id);
+      if (imported.kind === "image") selectImageStudioItem(imported);
+      else selectVideoStudioItem(imported);
       setLastExportBytes(undefined);
       setContextPanel({ kind: "video", mediaId: imported.id });
     }
@@ -151,6 +163,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
 
   const handleRemoveMusic = async () => {
     if (!item || item.kind !== "video" || isolating) return;
+    stopAllMedia();
     setIsolating(true);
     setStatusMsg(lang === "ar" ? "جاري حذف الموسيقى وعزل الصوت (-c:v copy)…" : "Removing music & isolating vocals (-c:v copy)…");
     try {
@@ -159,7 +172,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
         body: JSON.stringify({ media_id: item.id, prefer_neural: true }),
       });
       await refreshMedia();
-      setSelectedId(res.media.id);
+      selectVideoStudioItem(res.media);
       setContextPanel({ kind: "video", mediaId: res.media.id });
       setStatusMsg(`${res.tier_label} · ${res.media.file_name}`);
     } catch (err) {
@@ -222,8 +235,10 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
               key={v.id}
               type="button"
               onClick={() => {
-                setSelectedId(v.id);
+                if (v.kind === "image") selectImageStudioItem(v);
+                else selectVideoStudioItem(v);
                 setLastExportBytes(undefined);
+                setContextPanel({ kind: "video", mediaId: v.id });
               }}
               className="px-2.5 py-1 rounded-md text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer"
               style={{
@@ -321,19 +336,21 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
           </div>
         )}
 
-        {item ? (
-          item.kind === "video" ? (
+        {isJobRunning ? null : item ? (
+          !isImageMode && item.kind === "video" ? (
             <div
               className={`w-full ${aspectClass} rounded-xl overflow-hidden border border-[var(--vs-border)] flex items-center justify-center`}
               style={{ backgroundColor: "var(--vs-media-bg)" }}
             >
               <video
+                key={`${item.id}-${item.content_sha256 ?? item.created_at}-${activePlaybackToken}`}
                 ref={videoRef}
                 src={mediaUrl(item.url)}
                 autoPlay
                 loop={loop}
                 muted={muted}
                 playsInline
+                onPlay={() => claimPlayback(mediaSessionOwnerId, { hardDetachOthers: true })}
                 onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                 onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
                 onClick={togglePlay}
@@ -347,6 +364,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                 style={{ backgroundColor: "var(--vs-media-bg)" }}
               >
                 <img
+                  key={`${item.id}-${item.content_sha256 ?? item.created_at}`}
                   src={mediaUrl(item.url)}
                   alt={item.prompt}
                   className="max-h-[420px] rounded-lg object-contain"
@@ -411,7 +429,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
       </div>
 
       {/* Scrubbable GSAP Frame Timeline & Controls */}
-      {item && item.kind === "video" && (
+      {!isJobRunning && !isImageMode && item && item.kind === "video" && (
         <div className="px-4 py-3 border-t border-[var(--vs-border)] space-y-3" style={{ backgroundColor: "var(--vs-secondary)" }}>
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">

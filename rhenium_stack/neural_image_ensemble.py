@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import re
+import sys
 import textwrap
 from collections.abc import Callable
 from pathlib import Path
@@ -27,9 +28,14 @@ ASPECT_IMAGE_DIMS: dict[str, tuple[int, int]] = {
     "9:16": (576, 1024),
     "1:1": (768, 768),
 }
+SDXL_TURBO_DIMS: dict[str, tuple[int, int]] = {
+    "16:9": (768, 432),
+    "9:16": (432, 768),
+    "1:1": (640, 640),
+}
 
 _THUMBNAIL_CUE_RE = re.compile(
-    r"(?:youtube|thumbnail|poster|cover|map|خريطة|ثامبنيل|غلاف|صورة\s*مصغرة|يوتيوب|عنوان\s*على\s*الصورة)",
+    r"(?:youtube|thumbnail|poster|cover|ثامبنيل|غلاف|صورة\s*مصغرة|يوتيوب|عنوان\s*على\s*الصورة)",
     re.IGNORECASE,
 )
 _PORTRAIT_EDIT_CUE_RE = re.compile(
@@ -40,18 +46,20 @@ _QUOTED_ARABIC_RE = re.compile(r"[«\"“]([^»\"”\n]{2,90})[»\"”]")
 
 
 def unload_neural_memory() -> None:
-    """Releases MPS/MLX caches and runs GC between ensemble stages for 18GB M3 Pro safety."""
+    """Releases loaded MPS/MLX caches and runs GC between ensemble stages for 18GB M3 Pro safety."""
     gc.collect()
-    with contextlib.suppress(ImportError, RuntimeError, AttributeError):
-        import torch  # type: ignore
-
-        if hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache") and torch.backends.mps.is_available():
-            torch.mps.empty_cache()
-    with contextlib.suppress(ImportError, RuntimeError, AttributeError):
-        import mlx.core as mx  # type: ignore
-
-        if hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
-            mx.metal.clear_cache()
+    if "torch" in sys.modules:
+        with contextlib.suppress(RuntimeError, AttributeError):
+            torch = sys.modules["torch"]
+            if hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache") and torch.backends.mps.is_available():
+                torch.mps.empty_cache()
+    if "mlx.core" in sys.modules:
+        with contextlib.suppress(RuntimeError, AttributeError):
+            mx = sys.modules["mlx.core"]
+            if hasattr(mx, "clear_cache"):
+                mx.clear_cache()
+            elif hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
+                mx.metal.clear_cache()
 
 
 def mflux_available() -> bool:
@@ -112,12 +120,12 @@ def _pick_local_ollama_model() -> str | None:
     if os.environ.get("RHENIUM_HEADLESS") == "1":
         return None
     try:
-        with httpx.Client(timeout=1.0) as client:
+        with httpx.Client(timeout=1.5, trust_env=False) as client:
             r = client.get(f"{OLLAMA_BASE}/api/tags")
             if r.status_code != 200:
                 return None
             names = [str(m.get("name") or "") for m in r.json().get("models", []) if m.get("name")]
-            for pref in ("qwen2.5:14b", "qwen3:14b", "qwen2.5:7b", "qwen3:8b", "gemma3"):
+            for pref in ("rhenium-chat:v1", "qwen2.5:14b", "qwen3:14b", "qwen2.5:7b", "qwen3:8b", "gemma3"):
                 match = next((n for n in names if pref in n.lower() and "coder" not in n.lower()), None)
                 if match:
                     return match
@@ -127,6 +135,62 @@ def _pick_local_ollama_model() -> str | None:
         return None
 
 
+_PHOTO_CUE_MAP: dict[str, str] = {
+    "فوتوغرافية": "photorealistic 35mm DSLR photograph",
+    "سينمائية": "dramatic cinematic film frame, golden rim light, crisp textures",
+    "غروب": "warm golden sunset sky, long shadows",
+    "الغروب": "warm golden sunset sky, long shadows",
+    "فجر": "soft dawn sunrise mist, morning golden light",
+    "ليل": "moody twilight night atmosphere, warm lantern glow",
+    "الليل": "moody twilight night atmosphere, warm lantern glow",
+    "تاريخية": "authentic historical documentary composition",
+    "معمارية": "architectural wide-angle perspective, crisp geometric stonework",
+}
+
+
+def _translate_arabic_anchors_to_english(
+    user_prompt: str,
+    mode: str,
+    anchors: list[str],
+) -> tuple[str | None, int]:
+    """Fast zero-VRAM bilingual prompt translation from Arabic entities & photographic cues."""
+    from rhenium_stack.narrative_compiler import (
+        ARABIC_TO_ENGLISH_ENTITY_MAP,
+        _normalize_ar,
+    )
+
+    norm = _normalize_ar(user_prompt)
+    tokens = set(norm.split())
+    entity_phrases: list[str] = []
+    for a in anchors:
+        if a and a not in entity_phrases:
+            entity_phrases.append(a)
+    for ar_key, en_candidates in ARABIC_TO_ENGLISH_ENTITY_MAP.items():
+        k_norm = _normalize_ar(ar_key)
+        k_bare = k_norm[2:] if k_norm.startswith("ال") and len(k_norm) > 4 else k_norm
+        if (k_norm in norm or (len(k_bare) >= 3 and k_bare in tokens)) and en_candidates:
+            phrase = en_candidates[0]
+            if phrase not in entity_phrases:
+                entity_phrases.append(phrase)
+
+    cues: list[str] = []
+    for ar_cue, en_cue in _PHOTO_CUE_MAP.items():
+        c_norm = _normalize_ar(ar_cue)
+        if c_norm in norm and en_cue not in cues:
+            cues.append(en_cue)
+
+    if not entity_phrases:
+        return None, 0
+
+    style_prefix = (
+        "dramatic high-contrast YouTube thumbnail photograph, sharp focus, no embedded text"
+        if mode == "youtube_thumbnail"
+        else "ultra-detailed photorealistic 35mm DSLR documentary photograph, sharp focus, no text"
+    )
+    parts = [style_prefix, *entity_phrases[:6], *(cues[:3] or ["natural golden-hour lighting"])]
+    return ", ".join(parts)[:600], len(entity_phrases)
+
+
 def architect_image_prompt(
     user_prompt: str,
     *,
@@ -134,8 +198,41 @@ def architect_image_prompt(
     ollama_model: str | None = None,
 ) -> dict[str, Any]:
     """Stage 1: Translates Arabic/English request into diffusion-grade English prompt + optional Arabic overlay."""
+    from rhenium_stack import media_learner
+    from rhenium_stack.narrative_compiler import elevate_creative_spec
+    from rhenium_stack.silicon_governor import get_ollama_ps
+
     mode = _detect_image_mode(user_prompt, has_reference=has_reference)
     overlay = _extract_requested_overlay(user_prompt, mode)
+    elevated = elevate_creative_spec(user_prompt, domain="image")
+
+    if not _has_arabic(user_prompt):
+        eng = media_learner.enrich_prompt_with_taste(str(elevated.get("elevated_brief") or _fallback_english_prompt(user_prompt, mode)), kind="image")
+        return {
+            "mode": mode,
+            "english_prompt": eng[:600],
+            "overlay_text": overlay,
+            "architect_model": "bilingual_anchor_fast",
+        }
+
+    # Avoid cold-loading 4.7 GB Ollama under an evicted Metal state when concrete Arabic anchors translate directly
+    translated, anchor_hits = _translate_arabic_anchors_to_english(
+        user_prompt, mode, list(elevated.get("anchors") or [])
+    )
+    if translated and anchor_hits >= 2:
+        if os.environ.get("RHENIUM_HEADLESS") == "1":
+            ps_models: list[dict[str, Any]] = []
+        else:
+            _, ps_models = get_ollama_ps()
+        if not ps_models:
+            eng = media_learner.enrich_prompt_with_taste(translated, kind="image")
+            return {
+                "mode": mode,
+                "english_prompt": eng[:600],
+                "overlay_text": overlay,
+                "architect_model": "bilingual_anchor_fast",
+            }
+
     chosen_model = ollama_model or _pick_local_ollama_model()
 
     if chosen_model and os.environ.get("RHENIUM_HEADLESS") != "1":
@@ -143,21 +240,29 @@ def architect_image_prompt(
             "You are a photographic prompt architect for local diffusion models (FLUX / SDXL-Turbo / InstructPix2Pix). "
             'Return ONLY valid JSON: {"english_prompt": "...", "overlay_arabic": null or "..."}. '
             "Translate the user's request into vivid, concrete photographic English (camera, lens, lighting, textures, composition). "
-            "Never include text inside english_prompt. Only set overlay_arabic when the user explicitly requests Arabic text on a YouTube thumbnail or map."
+            "Never include text inside english_prompt. Only set overlay_arabic when the user explicitly requests Arabic text on a YouTube thumbnail."
         )
-        with contextlib.suppress(httpx.HTTPError, ValueError, OSError), httpx.Client(timeout=15.0) as client:
+        with contextlib.suppress(httpx.HTTPError, ValueError, OSError), httpx.Client(timeout=15.0, trust_env=False) as client:
             resp = client.post(
                 f"{OLLAMA_BASE}/api/chat",
                 json={
                     "model": chosen_model,
                     "stream": False,
                     "think": False,
-                    "keep_alive": "3m",
+                    "keep_alive": 0,
+                    "format": {
+                        "type": "object",
+                        "required": ["english_prompt"],
+                        "properties": {
+                            "english_prompt": {"type": "string"},
+                            "overlay_arabic": {"type": ["string", "null"]},
+                        },
+                    },
                     "messages": [
                         {"role": "system", "content": sys_msg},
-                        {"role": "user", "content": f"mode={mode}\nrequest={user_prompt}"},
+                        {"role": "user", "content": f"mode={mode}\nbrief={elevated['elevated_brief']}"},
                     ],
-                    "options": {"temperature": 0.25, "num_predict": 220},
+                    "options": {"temperature": 0.2, "num_predict": 70, "num_ctx": 1024},
                 },
             )
             if resp.status_code == 200:
@@ -168,8 +273,6 @@ def architect_image_prompt(
                     eng = str(parsed.get("english_prompt") or "").strip()
                     ov = parsed.get("overlay_arabic")
                     if eng:
-                        from rhenium_stack import media_learner
-
                         eng = media_learner.enrich_prompt_with_taste(eng, kind="image")
                         return {
                             "mode": mode,
@@ -178,11 +281,9 @@ def architect_image_prompt(
                             "architect_model": chosen_model,
                         }
 
-    from rhenium_stack import media_learner
-
     return {
         "mode": mode,
-        "english_prompt": media_learner.enrich_prompt_with_taste(_fallback_english_prompt(user_prompt, mode), kind="image"),
+        "english_prompt": media_learner.enrich_prompt_with_taste(translated or _fallback_english_prompt(user_prompt, mode), kind="image"),
         "overlay_text": overlay,
         "architect_model": "deterministic_fallback",
     }
@@ -251,14 +352,17 @@ def composite_arabic_overlay(image: Any, overlay_text: str) -> Any:
 
 
 def _run_mflux_t2i(prompt: str, width: int, height: int, seed: int, out_path: Path) -> Path:
-    from mflux import Config, Flux1  # type: ignore
+    from mflux.models.common.config.model_config import ModelConfig  # type: ignore
+    from mflux.models.flux.variants.txt2img.flux import Flux1  # type: ignore
 
-    flux = Flux1.from_name(model_name="schnell", quantize=4)
+    flux = Flux1(quantize=4, model_config=ModelConfig.schnell())
     try:
         image = flux.generate_image(
             seed=seed,
             prompt=prompt,
-            config=Config(num_inference_steps=4, height=height, width=width),
+            num_inference_steps=4,
+            height=height,
+            width=width,
         )
         image.save(path=str(out_path))
         return out_path
@@ -429,6 +533,9 @@ def _run_diffusers_image(
         unload_neural_memory()
 
 
+_DEFAULT_DIFFUSERS_RUNNER = _run_diffusers_image
+
+
 def generate_neural_image(
     *,
     prompt: str,
@@ -442,22 +549,58 @@ def generate_neural_image(
     backend_runner: Callable[..., Path] | None = None,
     manage_memory: bool = True,
 ) -> dict[str, Any]:
-    """Executes the 3-stage Neural Image Ensemble without any fake text-on-grid fallback."""
-    width, height = ASPECT_IMAGE_DIMS.get(aspect, (768, 768))
+    """Executes the 3-stage Neural Image Ensemble or Cartography v2 without fake cards."""
+    from rhenium_stack import cartographic_engine, mlx_image_engine
+    from rhenium_stack.silicon_governor import (
+        acquire_metal_lease,
+        evict_ollama_blocking,
+        read_silicon_memory_telemetry,
+    )
+
+    if reference_image is None and backend_runner is None and cartographic_engine.is_cartography_prompt(prompt):
+        map_dims = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1440, 1440)}.get(aspect, (1920, 1080))
+        if progress_cb:
+            progress_cb(35, "Rendering 2x-supersampled 50m Arabic Cartography")
+        res_map = cartographic_engine.render_historical_map(
+            prompt,
+            out_path,
+            width=map_dims[0],
+            height=map_dims[1],
+        )
+        if progress_cb:
+            progress_cb(96, "Saved 50m Arabic Cartography PNG")
+        return {
+            "ok": True,
+            "mode": "cartography",
+            "english_prompt": f"Natural Earth 50m cartography: {res_map['title_ar']}",
+            "overlay_text": None,
+            "architect_model": "cartographic_engine_v2",
+            "width": res_map["width"],
+            "height": res_map["height"],
+            "out_path": str(out_path),
+            "cartography": res_map,
+        }
+
+    dims_map = SDXL_TURBO_DIMS if model_id == "sdxl-turbo-local" else ASPECT_IMAGE_DIMS
+    width, height = dims_map.get(aspect, (768, 432) if model_id == "sdxl-turbo-local" else (768, 768))
     if progress_cb:
         progress_cb(18, "Stage 1/3: Architecting photographic diffusion prompt")
     arch = architect_image_prompt(prompt, has_reference=reference_image is not None)
     unload_neural_memory()
+    if (
+        backend_runner is None
+        and os.environ.get("RHENIUM_HEADLESS") != "1"
+        and str(arch.get("architect_model") or "") not in {"deterministic_fallback", "bilingual_anchor_fast"}
+    ):
+        evict_ollama_blocking(timeout_s=8.0)
 
     if progress_cb:
         label = "Portrait Retouch (Img2Img)" if reference_image else model_id
         progress_cb(42, f"Stage 2/3: Running neural diffusion ({label})")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    from rhenium_stack.memory_governor import acquire_compute_slot
-
-    ctx = acquire_compute_slot("diffusion") if (manage_memory and backend_runner is None) else contextlib.nullcontext()
-    with ctx:
+    ctx = acquire_metal_lease("diffusion", required_gb=6.5) if (manage_memory and backend_runner is None) else contextlib.nullcontext()
+    with ctx as lease:
         if backend_runner is not None:
             backend_runner(
                 prompt=arch["english_prompt"],
@@ -470,7 +613,25 @@ def generate_neural_image(
                 out_path=out_path,
             )
         elif model_id == "flux-1-schnell-local" and reference_image is None and mflux_available():
-            _run_mflux_t2i(arch["english_prompt"], width, height, seed, out_path)
+            mlx_image_engine.render_flux_schnell_mlx(
+                arch["english_prompt"],
+                width,
+                height,
+                seed,
+                out_path,
+                weights_path=weights_path if weights_path.is_dir() else None,
+            )
+        elif model_id == "sdxl-turbo-local" and reference_image is None and (weights_path / "model_index.json").is_file() and _run_diffusers_image is _DEFAULT_DIFFUSERS_RUNNER:
+            wm = (
+                float(lease["mps_watermark_ratio"])
+                if isinstance(lease, dict) and lease.get("mps_watermark_ratio") is not None
+                else float(read_silicon_memory_telemetry()["mps_watermark_ratio"])
+            )
+            mlx_image_engine.render_sdxl_turbo_batch(
+                [{"prompt": arch["english_prompt"], "width": width, "height": height, "seed": seed, "out_path": str(out_path)}],
+                weights_path,
+                watermark_ratio=wm,
+            )
         else:
             _run_diffusers_image(
                 prompt=arch["english_prompt"],
@@ -509,4 +670,5 @@ def generate_neural_image(
         "width": width,
         "height": height,
         "out_path": str(out_path),
+        "metal_lease": lease if isinstance(lease, dict) else None,
     }

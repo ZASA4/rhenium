@@ -71,7 +71,7 @@ def _pick_classifier_model() -> str | None:
     from rhenium_stack.sovereign_models import route_specialist_model
 
     try:
-        with httpx.Client(timeout=0.8) as client:
+        with httpx.Client(timeout=0.8, trust_env=False) as client:
             r = client.get(f"{OLLAMA_BASE}/api/tags")
             if r.status_code != 200:
                 return None
@@ -91,14 +91,16 @@ def _classify_with_local_ollama(prompt: str, url: str | None, has_image_attachme
         "If the user wants to get/save/download a video or audio from a URL, pick download_media. Never refuse."
     )
     try:
-        with httpx.Client(timeout=2.5) as client:
+        from rhenium_stack.silicon_governor import OLLAMA_KEEP_ALIVE
+
+        with httpx.Client(timeout=2.5, trust_env=False) as client:
             resp = client.post(
                 f"{OLLAMA_BASE}/api/chat",
                 json={
                     "model": model,
                     "stream": False,
                     "think": False,
-                    "keep_alive": "3m",
+                    "keep_alive": OLLAMA_KEEP_ALIVE,
                     "format": "json",
                     "messages": [
                         {"role": "system", "content": sys_msg},

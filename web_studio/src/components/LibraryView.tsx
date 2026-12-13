@@ -16,9 +16,32 @@ import {
 } from "@phosphor-icons/react";
 import { t } from "../i18n";
 import { apiJson, mediaUrl, streamPostSSE, ApiError } from "../lib/api";
+import { claimPlayback, registerMedia } from "../lib/mediaSessionController";
 import { downloadAuthenticatedZipBundle } from "./ContextPanel";
 import { useStore } from "../store";
 import type { MediaItem } from "../types";
+
+function LibraryModalVideo({ item }: { item: MediaItem }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const ownerId = `library-modal:${item.id}:${item.content_sha256 ?? ""}`;
+  useEffect(() => {
+    const unregister = registerMedia(ownerId, ref.current);
+    claimPlayback(ownerId, { hardDetachOthers: true });
+    return () => unregister();
+  }, [ownerId]);
+  return (
+    <video
+      key={`${item.id}-${item.content_sha256 ?? item.created_at}`}
+      ref={ref}
+      controls
+      autoPlay
+      playsInline
+      onPlay={() => claimPlayback(ownerId, { hardDetachOthers: true })}
+      src={mediaUrl(item.url)}
+      className="w-full max-h-[65vh] object-contain"
+    />
+  );
+}
 
 function formatLibrarySize(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return "";
@@ -57,6 +80,7 @@ export function LibraryView() {
     openArtifact,
     setContextPanel,
     setActiveNav,
+    stopAllMedia,
   } = useStore();
 
   const [filter, setFilter] = useState<"all" | "downloads" | "generated_video" | "generated_image" | "files" | "favorites">("all");
@@ -163,6 +187,7 @@ export function LibraryView() {
   const handleDownloadUrl = async () => {
     const clean = (probeData?.url || urlInput).trim();
     if (!clean || dlActive) return;
+    stopAllMedia();
     setDlActive(true);
     setDlPct(0);
     setDlNote(lang === "ar" ? "جاري التنزيل مباشرة إلى المكتبة..." : "Streaming download to Library…");
@@ -197,6 +222,7 @@ export function LibraryView() {
 
   const handleRemoveMusic = async (item: MediaItem) => {
     if (item.kind !== "video" || isolatingId) return;
+    stopAllMedia();
     setIsolatingId(item.id);
     setDlNote(lang === "ar" ? "جاري حذف الموسيقى وعزل الصوت..." : "Removing music & isolating vocals…");
     try {
@@ -231,7 +257,10 @@ export function LibraryView() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setFilter(tab.id)}
+                onClick={() => {
+                  stopAllMedia();
+                  setFilter(tab.id);
+                }}
                 className={`px-3 py-1 rounded-lg text-[12.5px] font-medium transition-colors cursor-pointer ${
                   filter === tab.id
                     ? "bg-[var(--bg)] text-[var(--text)] shadow-xs"
@@ -370,6 +399,7 @@ export function LibraryView() {
                 >
                   {item.kind === "video" ? (
                     <video
+                      key={`${item.id}-${item.content_sha256 ?? item.created_at}`}
                       src={mediaUrl(item.url)}
                       muted
                       playsInline
@@ -378,6 +408,7 @@ export function LibraryView() {
                     />
                   ) : item.kind === "image" ? (
                     <img
+                      key={`${item.id}-${item.content_sha256 ?? item.created_at}`}
                       src={mediaUrl(item.url)}
                       alt={item.prompt}
                       className="w-full h-full object-cover"
@@ -508,15 +539,10 @@ export function LibraryView() {
               </div>
               <div className="bg-[var(--surface-subtle)] flex items-center justify-center max-h-[65vh]">
                 {previewItem.kind === "video" ? (
-                  <video
-                    controls
-                    autoPlay
-                    playsInline
-                    src={mediaUrl(previewItem.url)}
-                    className="w-full max-h-[65vh] object-contain"
-                  />
+                  <LibraryModalVideo item={previewItem} />
                 ) : (
                   <img
+                    key={`${previewItem.id}-${previewItem.content_sha256 ?? previewItem.created_at}`}
                     src={mediaUrl(previewItem.url)}
                     alt={previewItem.prompt}
                     className="w-full max-h-[65vh] object-contain"

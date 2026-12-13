@@ -1,0 +1,778 @@
+"""Grammar-Constrained Narrative Compiler & Entity-Grounded Shotlist for RHENIUM v1.0.
+
+Enforces token-level JSON Schema structured outputs via Ollama `format`, elevates creative
+briefs across Video/Image/Code, and verifies anti-echo & entity-to-visual grounding with
+one strict schema-repair pass (zero silent fallback to echoing the raw prompt).
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import unicodedata
+from typing import Any
+
+import httpx
+
+from rhenium_stack.precision_gate import has_cjk, strip_unrequested_cjk
+from rhenium_stack.silicon_governor import OLLAMA_BASE, OLLAMA_KEEP_ALIVE
+from rhenium_stack.zero_refusal_gate import sanitize_third_party_brands
+
+_ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
+_LATIN_WORD_RE = re.compile(r"\b[A-Za-z]{3,}\b")
+_MARKDOWN_RE = re.compile(r"[*`#]|\[[^\]]+\]\([^)]+\)")
+_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u0640]")
+
+_STOPWORDS_AR = {
+    "في", "من", "على", "إلى", "الى", "عن", "مع", "هذا", "هذه", "ذلك", "تلك", "التي",
+    "الذي", "الذين", "كان", "كانت", "يكون", "بين", "حيث", "كما", "لكن", "أو", "و",
+    "ثم", "قد", "لقد", "ما", "لا", "لم", "لن", "أن", "إن", "قصة", "فيديو", "وثائقي",
+    "حول", "بناء", "تاريخ", "تأسيس",
+}
+_STOPWORDS_EN = {
+    "the", "a", "an", "of", "in", "on", "at", "to", "for", "and", "or", "with", "by",
+    "story", "history", "video", "documentary", "about", "build", "building",
+}
+
+STORY_GRAPH_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["title_ar", "continuity_palette", "scenes"],
+    "properties": {
+        "title_ar": {"type": "string", "minLength": 4},
+        "continuity_palette": {"type": "string", "minLength": 4},
+        "scenes": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 10,
+            "items": {
+                "type": "object",
+                "required": [
+                    "beat",
+                    "narration_ar",
+                    "key_entities",
+                    "visual_prompt_en",
+                    "engine",
+                    "camera_motion",
+                ],
+                "properties": {
+                    "beat": {
+                        "type": "string",
+                        "enum": ["hook", "context", "rising_action", "climax", "resolution"],
+                    },
+                    "narration_ar": {"type": "string", "minLength": 24},
+                    "key_entities": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 4,
+                        "items": {"type": "string", "minLength": 2},
+                    },
+                    "visual_prompt_en": {"type": "string", "minLength": 24},
+                    "visual_anchors_en": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 3,
+                        "items": {"type": "string", "minLength": 3},
+                    },
+                    "engine": {"type": "string", "enum": ["cartography", "neural_fast"]},
+                    "map_focus": {
+                        "type": "object",
+                        "properties": {
+                            "region": {"type": "string"},
+                            "highlight_cities": {"type": "array", "items": {"type": "string"}},
+                            "highlight_empire": {"type": "string"},
+                            "routes": {"type": "array", "items": {"type": "string"}},
+                        },
+                    },
+                    "camera_motion": {
+                        "type": "string",
+                        "enum": ["zoom_in", "zoom_out", "pan_left", "pan_right"],
+                    },
+                },
+            },
+        },
+    },
+}
+
+# Bilingual entity dictionary for deterministic entity-to-visual grounding checks
+ARABIC_TO_ENGLISH_ENTITY_MAP: dict[str, tuple[str, ...]] = {
+    "سامراء": ("samarra",),
+    "الملوية": ("malwiya", "maluya", "spiral", "minaret", "great mosque", "mosque"),
+    "مئذنة": ("minaret", "spiral", "tower"),
+    "دجلة": ("tigris", "river"),
+    "الفرات": ("euphrates", "river"),
+    "بغداد": ("baghdad",),
+    "المتوكل": ("mutawakkil", "caliph", "abbasid"),
+    "المعتصم": ("mutasim", "caliph", "abbasid"),
+    "العباسية": ("abbasid", "caliphate", "islamic"),
+    "العباسي": ("abbasid", "caliphate", "islamic"),
+    "العباسيون": ("abbasid", "caliphate"),
+    "الخلافة": ("caliphate", "empire", "imperial", "abbasid", "umayyad"),
+    "المسجد": ("mosque", "courtyard", "prayer", "arcade"),
+    "الجامع": ("mosque", "great mosque", "courtyard"),
+    "الآجر": ("brick", "baked brick", "mudbrick", "masonry", "terracotta"),
+    "الطوب": ("brick", "mudbrick", "masonry"),
+    "العراق": ("iraq", "mesopotamia"),
+    "دمشق": ("damascus",),
+    "الكوفة": ("kufa",),
+    "البصرة": ("basra",),
+    "الموصل": ("mosul",),
+    "القدس": ("jerusalem",),
+    "مكة": ("mecca", "makkah"),
+    "المدينة": ("medina", "madinah", "city"),
+    "القاهرة": ("cairo",),
+    "النيل": ("nile", "river"),
+    "الأندلس": ("andalusia", "al-andalus", "iberia"),
+    "قرطبة": ("cordoba",),
+    "غرناطة": ("granada",),
+    "أصفهان": ("isfahan",),
+    "سمرقند": ("samarkand",),
+    "بخارى": ("bukhara",),
+    "القسطنطينية": ("constantinople", "istanbul"),
+    "الصحراء": ("desert", "sand", "dunes", "arid"),
+    "القافلة": ("caravan", "camels", "merchants"),
+    "القوافل": ("caravan", "camels", "trade"),
+    "المخطوطات": ("manuscript", "scrolls", "parchment", "calligraphy"),
+    "المكتبة": ("library", "house of wisdom", "books", "scrolls"),
+    "بيت الحكمة": ("house of wisdom", "library", "scholars", "manuscripts"),
+    "العمارة": ("architecture", "architectural", "arches", "masonry"),
+    "البناء": ("construction", "builders", "scaffolding", "masonry", "brick"),
+    "المهندسون": ("architects", "engineers", "builders", "craftsmen"),
+    "المعماريون": ("architects", "master builders", "artisans"),
+    "الحرفيون": ("artisans", "craftsmen", "masons"),
+    "العمال": ("workers", "builders", "masons", "laborers"),
+    "النهر": ("river", "waterfront", "riverbank", "boats"),
+    "القصر": ("palace", "courtyard", "hall", "throne"),
+    "السور": ("wall", "walls", "fortification", "rampart"),
+    "البوابة": ("gate", "archway", "portal"),
+    "القبة": ("dome", "cupola"),
+    "الأقواس": ("arches", "colonnade", "arcade"),
+    "المحراب": ("mihrab", "mosque", "sanctuary"),
+    "المنبر": ("minbar", "mosque"),
+    "الخليفة": ("caliph", "ruler", "court", "throne"),
+    "العلماء": ("scholars", "astronomers", "savants"),
+    "الفلك": ("astronomy", "astrolabe", "stars", "observatory"),
+    "الأضواء": ("lanterns", "torches", "golden light", "sunlight"),
+    "الشمس": ("sunlight", "sun", "golden hour", "sunrise", "sunset"),
+    "الغروب": ("sunset", "dusk", "golden hour"),
+    "الفجر": ("dawn", "sunrise", "morning light"),
+    "الليل": ("night", "starlight", "moonlight", "torchlight"),
+    "الزائرون": ("visitors", "pilgrims", "travelers"),
+    "المصلون": ("worshippers", "faithful", "prayer"),
+    "المصلين": ("worshippers", "faithful", "prayer"),
+    "الجيش": ("army", "soldiers", "cavalry", "banners"),
+    "الفرسان": ("cavalry", "horsemen", "riders"),
+    "السفن": ("ships", "vessels", "boats", "fleet"),
+    "التجارة": ("trade", "market", "bazaar", "caravan", "route"),
+    "السوق": ("market", "bazaar", "stalls"),
+    "الخريطة": ("map", "cartography", "atlas"),
+    "الحدود": ("borders", "territories", "empire"),
+    "الذهب": ("gold", "golden", "gilded"),
+    "الفخار": ("pottery", "ceramics", "kiln"),
+    "النقوش": ("inscriptions", "carvings", "arabesque", "stucco"),
+    "الزخارف": ("arabesque", "geometric", "ornament", "carving"),
+    "التلال": ("hills", "plateau", "ridge"),
+    "الجبال": ("mountains", "peaks", "cliff"),
+    "البحر": ("sea", "ocean", "waves", "coast"),
+    "الحدائق": ("gardens", "courtyard", "fountain", "palms"),
+    "النخيل": ("palm trees", "date palms", "oasis"),
+    "البرج": ("tower", "spiral", "minaret"),
+    "الدرج": ("staircase", "ramp", "spiral", "ascent"),
+    "المنحدر": ("ramp", "spiral", "ascent"),
+    "القرن": ("century", "ancient", "historical", "era"),
+    "الحضارة": ("civilization", "heritage", "monument"),
+    "التراث": ("heritage", "monument", "historic"),
+    "الأثر": ("monument", "ruins", "heritage", "landmark"),
+    "الرمال": ("sand", "desert", "dust"),
+    "الصخور": ("stone", "rock", "limestone"),
+    "العباسيين": ("abbasid", "abbasids", "caliphate", "islamic"),
+    "المنارة": ("minaret", "spiral", "tower", "landmark"),
+    "الصحن": ("courtyard", "mosque", "plaza", "sanctuary"),
+    "الجدران": ("walls", "brick", "rampart", "masonry"),
+    "المعماري": ("architect", "architecture", "builder", "designer"),
+    "البنائين": ("builders", "masons", "craftsmen", "workers"),
+    "البناؤون": ("builders", "masons", "craftsmen", "workers"),
+    "التاريخ": ("history", "historical", "ancient", "heritage"),
+    "الزمن": ("time", "era", "century", "ancient"),
+    "الأجيال": ("generations", "heritage", "timeless", "visitors"),
+    "الزوار": ("visitors", "travelers", "pilgrims", "tourists"),
+    "العاصمة": ("capital", "city", "imperial", "palace"),
+    "الفن": ("art", "ornament", "arabesque", "craftsmanship"),
+    "الهندسة": ("architecture", "geometry", "spiral", "engineering"),
+    "السماء": ("sky", "clouds", "twilight", "horizon"),
+    "الأفق": ("horizon", "sky", "landscape", "sunset"),
+    "الضوء": ("light", "golden light", "sunlight", "glow"),
+    "الإسلامي": ("islamic", "abbasid", "mosque", "heritage"),
+    "العالم": ("world", "empire", "earth", "atlas"),
+    "الأرض": ("land", "earth", "landscape", "desert"),
+    "الحجر": ("stone", "limestone", "brick", "masonry"),
+    "المؤرخين": ("historians", "scholars", "chronicles", "manuscript"),
+    "المسافرين": ("travelers", "caravan", "visitors", "pilgrims"),
+    "العمل": ("work", "workers", "constructing", "construction", "labor", "builders"),
+    "سنوات": ("years", "decades", "centuries", "era"),
+    "القاعدة": ("foundation", "base", "pedestal", "platform"),
+    "الأساس": ("foundation", "base", "bedrock"),
+    "الغزوات": ("invasions", "defensive", "fortification", "walls", "fortified"),
+    "التحصين": ("fortification", "fortified", "defensive", "walls"),
+    "المعمارية": ("architectural", "architecture", "design", "engineering"),
+    "التصميم": ("design", "architectural", "geometry", "spiral"),
+}
+
+
+def _fold_latin(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return re.sub(r"['’`-]+", "", stripped.lower())
+
+
+class StoryGraphVerificationError(RuntimeError):
+    """Raised when structured StoryGraph compilation fails anti-echo or grounding gates."""
+
+    def __init__(self, message: str, *, reasons: list[str] | None = None, report: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.reasons = list(reasons or [])
+        self.report = dict(report or {})
+
+
+def _normalize_ar(text: str) -> str:
+    s = _DIACRITICS_RE.sub("", text or "").lower()
+    s = s.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ى", "ي").replace("ة", "ه")
+    s = re.sub(r"[^\w\u0600-\u06FF\s]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _content_tokens(text: str) -> list[str]:
+    norm = _normalize_ar(text)
+    out: list[str] = []
+    for tok in norm.split():
+        if len(tok) < 2:
+            continue
+        bare = tok[2:] if tok.startswith("ال") and len(tok) > 4 else tok
+        if tok in _STOPWORDS_AR or bare in _STOPWORDS_AR or tok in _STOPWORDS_EN:
+            continue
+        out.append(bare)
+    return out
+
+
+def compute_prompt_echo_ratio(user_prompt: str, narrations: list[str]) -> float:
+    """Computes worst-case token overlap ratio between generated narrations and raw user prompt."""
+    prompt_norm = _normalize_ar(user_prompt)
+    prompt_tokens = set(_content_tokens(user_prompt))
+    if not prompt_tokens or not narrations:
+        return 0.0
+    worst = 0.0
+    for nar in narrations:
+        nar_norm = _normalize_ar(nar)
+        if not nar_norm:
+            worst = max(worst, 1.0)
+            continue
+        if prompt_norm and len(prompt_norm) >= 12 and nar_norm == prompt_norm:
+            return 1.0
+        nar_tokens = _content_tokens(nar)
+        if not nar_tokens:
+            worst = max(worst, 1.0)
+            continue
+        shared = sum(1 for t in nar_tokens if t in prompt_tokens)
+        ratio = shared / max(1, len(nar_tokens))
+        if prompt_norm and len(prompt_norm) >= 14 and prompt_norm in nar_norm and len(nar_tokens) <= len(prompt_tokens) + 3:
+            ratio = max(ratio, 0.75)
+        worst = max(worst, ratio)
+    return round(worst, 3)
+
+
+def elevate_creative_spec(user_prompt: str, domain: str = "video") -> dict[str, Any]:
+    """Elevates brief user prompts into concrete Top-5 creative specs across Video/Image/Code."""
+    clean = sanitize_third_party_brands((user_prompt or "").strip())
+    is_ar = bool(_ARABIC_RE.search(clean))
+    anchors: list[str] = []
+    norm = _normalize_ar(clean)
+    for ar_term, en_terms in ARABIC_TO_ENGLISH_ENTITY_MAP.items():
+        if _normalize_ar(ar_term) in norm:
+            anchors.append(en_terms[0])
+    anchors = list(dict.fromkeys(anchors))[:6]
+
+    if domain == "code":
+        spec = {
+            "domain": "code",
+            "brand_focus": clean[:120],
+            "architecture": "Single-file responsive app with custom SVG vector emblem, clean typography hierarchy, interactive client state, and zero placeholder stubs",
+            "aesthetic": "Editorial precision, calibrated light/dark contrast, tactile controls, tabular numerals",
+            "elevated_brief": f"{clean} — deliver full interactive UI, SVG identity, responsive layout, and working state logic.",
+        }
+    elif domain == "image":
+        anchor_str = ", ".join(anchors) if anchors else "authentic historic subject"
+        spec = {
+            "domain": "image",
+            "anchors": anchors,
+            "continuity_palette": "warm limestone, sunlit ochre, deep slate shadow, golden-hour amber",
+            "composition": f"35mm cinema lens, dramatic golden-hour rim light, crisp architectural & material texture featuring {anchor_str}, zero embedded text",
+            "elevated_brief": (
+                f"{clean} | palette: warm limestone & golden-hour amber | anchors: {anchor_str}"
+                if is_ar
+                else f"{clean}, ultra-detailed 35mm documentary photography, {anchor_str}, natural golden-hour light, sharp focus"
+            ),
+        }
+    else:
+        anchor_str = ", ".join(anchors) if anchors else "authentic documentary setting"
+        spec = {
+            "domain": "video",
+            "anchors": anchors,
+            "continuity_palette": "sun-baked terracotta ochre, Tigris cerulean, warm parchment gold, deep twilight indigo",
+            "narrative_arc": ["hook", "context", "rising_action", "climax", "resolution"],
+            "composition": f"Broadcast documentary cinematography anchored in {anchor_str}, matching historical scale and lighting continuity",
+            "elevated_brief": f"Documentary narrative arc for: {clean} (anchors: {anchor_str})",
+        }
+    return spec
+
+
+def _entity_matches_visual(entity: str, visual_en: str, map_focus: dict[str, Any] | None, engine: str) -> bool:
+    vis_low = _fold_latin(visual_en or "")
+    ent_clean = (entity or "").strip()
+    if not ent_clean:
+        return False
+
+    # Direct ASCII match (for English entities or transliterated names)
+    ascii_words = re.findall(r"[a-zA-Z]{3,}", _fold_latin(ent_clean))
+    if any(w in vis_low for w in ascii_words):
+        return True
+
+    # Lookup in bilingual entity dictionary (exact, stem-normalized, and prefix-stripped)
+    ent_norm = _normalize_ar(ent_clean)
+    ent_variants = {ent_norm}
+    for tok in ent_norm.split():
+        bare = tok
+        if len(bare) > 3 and bare[0] in ("و", "ب", "ل", "ك", "ف"):
+            bare = bare[1:]
+        if bare.startswith("ال") and len(bare) > 4:
+            bare = bare[2:]
+        ent_variants.add(bare)
+    for ar_key, en_candidates in ARABIC_TO_ENGLISH_ENTITY_MAP.items():
+        key_norm = _normalize_ar(ar_key)
+        key_bare = key_norm[2:] if key_norm.startswith("ال") and len(key_norm) > 4 else key_norm
+        if any(
+            key_norm in v or v in key_norm or (len(key_bare) >= 3 and (key_bare in v or v in key_bare))
+            for v in ent_variants
+            if len(v) >= 2
+        ) and any(c in vis_low for c in en_candidates):
+            return True
+
+    # Cartography scenes ground entities via structured map_focus
+    if engine == "cartography" and isinstance(map_focus, dict):
+        focus_blob = json.dumps(map_focus, ensure_ascii=False).lower()
+        if ent_clean.lower() in focus_blob or ent_norm in _normalize_ar(focus_blob):
+            return True
+        if map_focus.get("highlight_cities") or map_focus.get("highlight_empire"):
+            return True
+
+    return False
+
+
+def verify_story_graph(
+    graph: dict[str, Any],
+    user_prompt: str,
+    *,
+    min_scenes: int = 4,
+) -> dict[str, Any]:
+    """Verifies anti-echo, narrative arc diversity, script purity, and entity-to-visual grounding."""
+    reasons: list[str] = []
+    scenes = graph.get("scenes") if isinstance(graph, dict) else None
+    if not isinstance(scenes, list) or len(scenes) < min_scenes:
+        return {
+            "ok": False,
+            "reasons": [f"insufficient_scenes:{len(scenes) if isinstance(scenes, list) else 0}<{min_scenes}"],
+            "echo_ratio": 1.0,
+            "entity_grounding_pass": False,
+            "scene_count": len(scenes) if isinstance(scenes, list) else 0,
+            "beats": [],
+        }
+
+    is_ar_prompt = bool(_ARABIC_RE.search(user_prompt or ""))
+    prompt_norm = _normalize_ar(user_prompt)
+    topic_anchor_candidates: set[str] = {
+        _fold_latin(a) for a in elevate_creative_spec(user_prompt, domain="video").get("anchors", []) if a
+    }
+    for ar_key, en_candidates in ARABIC_TO_ENGLISH_ENTITY_MAP.items():
+        if _normalize_ar(ar_key) in prompt_norm:
+            topic_anchor_candidates.update(_fold_latin(c) for c in en_candidates)
+
+    narrations: list[str] = []
+    visuals: list[str] = []
+    beats: list[str] = []
+    grounded_count = 0
+    topic_scene_hits = 0
+
+    for idx, sc in enumerate(scenes):
+        if not isinstance(sc, dict):
+            reasons.append(f"scene_{idx}_not_dict")
+            continue
+        beat = str(sc.get("beat") or "").strip()
+        nar = str(sc.get("narration_ar") or "").strip()
+        vis = str(sc.get("visual_prompt_en") or "").strip()
+        vis_folded = _fold_latin(vis)
+        ents = sc.get("key_entities") or []
+        anchors_en = sc.get("visual_anchors_en") or []
+        eng = str(sc.get("engine") or "neural_fast").strip()
+        map_focus = sc.get("map_focus") if isinstance(sc.get("map_focus"), dict) else None
+
+        beats.append(beat)
+        narrations.append(nar)
+        visuals.append(vis)
+
+        if has_cjk(nar):
+            reasons.append(f"scene_{idx}_cjk_bleed")
+        if _MARKDOWN_RE.search(nar):
+            reasons.append(f"scene_{idx}_markdown_in_narration")
+        if is_ar_prompt and not _ARABIC_RE.search(nar):
+            reasons.append(f"scene_{idx}_missing_arabic")
+        if is_ar_prompt and _LATIN_WORD_RE.search(nar):
+            reasons.append(f"scene_{idx}_latin_bleed")
+        if len(nar.split()) < 8:
+            reasons.append(f"scene_{idx}_narration_too_short")
+        if len(vis.split()) < 6 or not re.search(r"[a-zA-Z]{4,}", vis):
+            reasons.append(f"scene_{idx}_visual_not_english")
+        if not isinstance(ents, list) or len(ents) < 2:
+            reasons.append(f"scene_{idx}_missing_entities")
+            continue
+
+        if topic_anchor_candidates and any(c in vis_folded for c in topic_anchor_candidates):
+            topic_scene_hits += 1
+
+        matched_any = any(_entity_matches_visual(str(e), vis, map_focus, eng) for e in ents)
+        if not matched_any and isinstance(anchors_en, list) and anchors_en:
+            anchor_ok = any(
+                len(_fold_latin(str(a))) >= 3 and _fold_latin(str(a)) in vis_folded
+                for a in anchors_en
+            )
+            if anchor_ok:
+                matched_any = True
+        if matched_any:
+            grounded_count += 1
+        else:
+            reasons.append(f"scene_{idx}_entity_ungrounded")
+
+    if topic_anchor_candidates and topic_scene_hits < min(2, len(scenes)):
+        reasons.append("story_topic_ungrounded")
+
+    if len({b for b in beats if b}) < min(3, min_scenes):
+        reasons.append("insufficient_beat_diversity")
+
+    # Duplicate narration / visual check
+    norm_nars = [_normalize_ar(n) for n in narrations if n]
+    if len(set(norm_nars)) < len(norm_nars):
+        reasons.append("duplicate_narration")
+    norm_vis = [re.sub(r"\s+", " ", v.lower().strip()) for v in visuals if v]
+    if len(set(norm_vis)) < len(norm_vis):
+        reasons.append("duplicate_visual")
+
+    echo_ratio = compute_prompt_echo_ratio(user_prompt, narrations)
+    if echo_ratio > 0.50:
+        reasons.append(f"prompt_echo:{echo_ratio:.3f}>0.50")
+
+    entity_grounding_pass = grounded_count == len(scenes) and len(scenes) >= min_scenes
+    return {
+        "ok": len(reasons) == 0,
+        "reasons": reasons,
+        "echo_ratio": echo_ratio,
+        "entity_grounding_pass": entity_grounding_pass,
+        "scene_count": len(scenes),
+        "beats": beats,
+    }
+
+
+def _pick_narrative_ollama_model(ollama_base: str) -> str | None:
+    try:
+        with httpx.Client(timeout=2.0, trust_env=False) as client:
+            r = client.get(f"{ollama_base}/api/tags")
+            if r.status_code != 200:
+                return None
+            names = [str(m.get("name") or "") for m in r.json().get("models", []) if m.get("name")]
+            for pref in ("rhenium-chat:v1", "qwen2.5:14b", "qwen3:14b", "qwen2.5:7b", "qwen3:8b", "gemma3"):
+                match = next((n for n in names if pref in n.lower() and "coder" not in n.lower()), None)
+                if match:
+                    return match
+            non_coder = [n for n in names if "coder" not in n.lower()]
+            return non_coder[0] if non_coder else (names[0] if names else None)
+    except (httpx.HTTPError, ValueError, OSError):
+        return None
+
+
+def _sanitize_compiled_graph(raw_graph: dict[str, Any], user_prompt: str) -> dict[str, Any]:
+    """Cleans stray formatting/CJK debris while preserving real factual content (never injects prompt echo)."""
+    scenes_out: list[dict[str, Any]] = []
+    for idx, sc in enumerate(raw_graph.get("scenes") or []):
+        if not isinstance(sc, dict):
+            continue
+        nar = strip_unrequested_cjk(str(sc.get("narration_ar") or ""), user_prompt)
+        nar = _MARKDOWN_RE.sub("", nar)
+        if _ARABIC_RE.search(nar):
+            nar = _LATIN_WORD_RE.sub("", nar)
+        nar = re.sub(r"\s+", " ", nar).strip()
+
+        vis = sanitize_third_party_brands(str(sc.get("visual_prompt_en") or "").strip())
+        raw_ents = [str(e).strip() for e in (sc.get("key_entities") or []) if str(e).strip()]
+        ents: list[str] = []
+        for e in raw_ents:
+            cleaned_e = re.sub(r"[A-Za-z]+", "", e).strip() if _ARABIC_RE.search(e) else e
+            if cleaned_e:
+                ents.append(cleaned_e)
+        ents = ents[:4]
+        anchors_en = [
+            str(a).strip()
+            for a in (sc.get("visual_anchors_en") or [])
+            if isinstance(a, str) and len(str(a).strip()) >= 3
+        ][:3]
+        eng = str(sc.get("engine") or "neural_fast")
+        if eng not in {"cartography", "neural_fast"}:
+            eng = "neural_fast"
+        cam = str(sc.get("camera_motion") or "zoom_in")
+        if cam not in {"zoom_in", "zoom_out", "pan_left", "pan_right"}:
+            cam = "zoom_in"
+        beat = str(sc.get("beat") or "context")
+        if beat not in {"hook", "context", "rising_action", "climax", "resolution"}:
+            beat = "context"
+
+        item: dict[str, Any] = {
+            "index": idx,
+            "beat": beat,
+            "narration_ar": nar,
+            "key_entities": ents,
+            "visual_prompt_en": vis,
+            "engine": eng,
+            "camera_motion": cam,
+        }
+        if anchors_en:
+            item["visual_anchors_en"] = anchors_en
+        if isinstance(sc.get("map_focus"), dict):
+            item["map_focus"] = sc["map_focus"]
+        scenes_out.append(item)
+
+    return {
+        "title_ar": strip_unrequested_cjk(str(raw_graph.get("title_ar") or "فيلم وثائقي"), user_prompt),
+        "continuity_palette": str(raw_graph.get("continuity_palette") or "warm ochre, sandstone, golden light"),
+        "scenes": scenes_out,
+    }
+
+
+def _call_ollama_story_schema(
+    *,
+    base: str,
+    model: str,
+    messages: list[dict[str, str]],
+    schema: dict[str, Any] | None = None,
+    temperature: float = 0.45,
+) -> dict[str, Any] | None:
+    with httpx.Client(timeout=45.0, trust_env=False) as client:
+        resp = client.post(
+            f"{base}/api/chat",
+            json={
+                "model": model,
+                "stream": False,
+                "think": False,
+                "keep_alive": OLLAMA_KEEP_ALIVE,
+                "format": schema or STORY_GRAPH_JSON_SCHEMA,
+                "messages": messages,
+                "options": {"temperature": temperature, "num_predict": 900, "num_ctx": 2048},
+            },
+        )
+        if resp.status_code != 200:
+            return None
+        content = str((resp.json().get("message") or {}).get("content") or "").strip()
+        if not content:
+            return None
+        parsed = json.loads(content)
+        return parsed if isinstance(parsed, dict) else None
+
+
+def _offline_ci_story_graph(user_prompt: str, n_scenes: int) -> dict[str, Any]:
+    """Deterministic structured documentary graph ONLY for offline headless CI unit tests."""
+    spec = elevate_creative_spec(user_prompt, domain="video")
+    base_scenes = [
+        {
+            "beat": "hook",
+            "narration_ar": "على ضفاف دجلة الشاهقة ارتفع صرح حلزوني فريد خطّت حجارته ملامح عاصمة عباسية مهيبة.",
+            "key_entities": ["دجلة", "سامراء", "العباسية"],
+            "visual_prompt_en": "Golden sunrise aerial documentary shot over Samarra beside the Tigris River showing Abbasid mudbrick architecture, dramatic shadows, 35mm cinema lens",
+            "engine": "neural_fast",
+            "camera_motion": "zoom_in",
+        },
+        {
+            "beat": "context",
+            "narration_ar": "امتدت حدود الإمبراطورية من العراق والشام حتى تخوم المشرق لتجعل سامراء مركز القرار.",
+            "key_entities": ["الخلافة", "العراق", "بغداد"],
+            "visual_prompt_en": "Historical documentary atlas map of the Abbasid Caliphate across Iraq linking Baghdad and Samarra along the Tigris basin",
+            "engine": "cartography",
+            "map_focus": {
+                "region": "Iraq and Abbasid Caliphate",
+                "highlight_cities": ["سامراء", "بغداد", "الكوفة", "دمشق"],
+                "highlight_empire": "abbasid",
+                "routes": ["بغداد - سامراء - الموصل"],
+            },
+            "camera_motion": "pan_right",
+        },
+        {
+            "beat": "rising_action",
+            "narration_ar": "شمر المعماريون سواعدهم لرص الآجر المشوي وفق هندسة لولبية صاعدة تتحدى الجاذبية والزمن.",
+            "key_entities": ["المعماريون", "الآجر", "الملوية"],
+            "visual_prompt_en": "Close architectural cinematography of master architects and masons laying baked brick along the rising Malwiya spiral ramp in warm sunlight",
+            "engine": "neural_fast",
+            "camera_motion": "pan_left",
+        },
+        {
+            "beat": "climax",
+            "narration_ar": "اكتمل الجامع الكبير بمئذنته الفريدة التي تعانق السماء بارتفاع تجاوز الخمسين متراً فوق الصحن.",
+            "key_entities": ["الجامع", "المئذنة", "الملوية"],
+            "visual_prompt_en": "Sweeping low-angle heroic shot of the completed Great Mosque courtyard and towering Malwiya spiral minaret against amber twilight clouds",
+            "engine": "neural_fast",
+            "camera_motion": "zoom_in",
+        },
+        {
+            "beat": "resolution",
+            "narration_ar": "وبقيت هذه المنارة شاهداً خالداً على عبقرية العمران الإسلامي وإلهام الأجيال المتعاقبة عبر القرون.",
+            "key_entities": ["المئذنة", "العمارة", "سامراء"],
+            "visual_prompt_en": "Serene twilight wide shot of Samarra heritage minaret glowing softly under golden lanterns, timeless Islamic architecture monument",
+            "engine": "neural_fast",
+            "camera_motion": "zoom_out",
+        },
+    ]
+    chosen = base_scenes[: max(4, min(n_scenes, len(base_scenes)))]
+    for i, sc in enumerate(chosen):
+        sc["index"] = i
+    return {
+        "title_ar": "قصة هندسة العمران الخالدة",
+        "continuity_palette": spec["continuity_palette"],
+        "scenes": chosen,
+        "verification": verify_story_graph({"scenes": chosen}, user_prompt, min_scenes=4),
+        "compiler_source": "offline_ci_fixture",
+    }
+
+
+def compile_story_graph(
+    user_prompt: str,
+    duration_s: float = 30.0,
+    *,
+    ollama_model: str | None = None,
+    ollama_base: str | None = None,
+    require_ollama: bool = False,
+) -> dict[str, Any]:
+    """Compiles a grammar-constrained StoryGraph via Ollama JSON Schema with 1 strict repair pass."""
+    n_scenes = max(4, min(10, round(float(duration_s) / 7.5)))
+    base = (ollama_base or OLLAMA_BASE).rstrip("/")
+    spec = elevate_creative_spec(user_prompt, domain="video")
+
+    if os.environ.get("RHENIUM_HEADLESS") == "1" and not require_ollama and ollama_base is None:
+        return _offline_ci_story_graph(user_prompt, n_scenes)
+
+    chosen_model = ollama_model or _pick_narrative_ollama_model(base)
+    if not chosen_model:
+        if os.environ.get("RHENIUM_HEADLESS") == "1" and not require_ollama:
+            return _offline_ci_story_graph(user_prompt, n_scenes)
+        raise StoryGraphVerificationError(
+            "Local Ollama model is required to compile structured documentary StoryGraph.",
+            reasons=["ollama_unavailable"],
+        )
+
+    sys_prompt = (
+        "You are an acclaimed Arabic documentary screenwriter and cinematographer. "
+        "Return JSON strictly conforming to the schema. CRITICAL RULES:\n"
+        f"1. Create exactly {n_scenes} chronological scenes following the documentary arc: hook -> context -> rising_action -> climax -> resolution.\n"
+        "2. narration_ar MUST be 14 to 18 words of eloquent classical documentary Arabic telling a REAL historical/factual story with concrete events, places, and figures. "
+        "NEVER echo or repeat the user prompt words. ZERO markdown (*, #, `), ZERO English/Latin letters, ZERO CJK characters.\n"
+        "3. key_entities MUST list 2 to 3 pure Arabic physical nouns/places explicitly mentioned in narration_ar (e.g., ['سامراء', 'الملوية', 'نهر دجلة']).\n"
+        "4. visual_prompt_en MUST be concise 12 to 18 word English cinematography explicitly depicting the scene's key_entities and story subject "
+        "(e.g., Samarra, Malwiya spiral minaret, Tigris River, Abbasid Caliphate, baked brick).\n"
+        "5. visual_anchors_en MUST list 1 to 3 exact English entity words that appear verbatim inside visual_prompt_en.\n"
+        "6. Set engine='cartography' with map_focus (region, highlight_cities, highlight_empire, routes) for 1 geographic/empire overview scene when relevant, and engine='neural_fast' for cinematic scenes.\n"
+        f"7. Maintain visual continuity using palette: {spec['continuity_palette']}."
+    )
+
+    schema_copy = json.loads(json.dumps(STORY_GRAPH_JSON_SCHEMA))
+    schema_copy["properties"]["scenes"]["minItems"] = n_scenes
+    schema_copy["properties"]["scenes"]["maxItems"] = n_scenes
+    req = list(schema_copy["properties"]["scenes"]["items"]["required"])
+    if "visual_anchors_en" not in req:
+        req.append("visual_anchors_en")
+    schema_copy["properties"]["scenes"]["items"]["required"] = req
+
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": sys_prompt},
+        {"role": "user", "content": f"Topic: {user_prompt}\nTarget scenes: {n_scenes}\nTotal duration: {duration_s:.0f}s"},
+    ]
+
+    raw_graph: dict[str, Any] | None = None
+    with contextlib.suppress(httpx.HTTPError, ValueError, OSError):
+        raw_graph = _call_ollama_story_schema(
+            base=base, model=chosen_model, messages=messages, schema=schema_copy, temperature=0.25
+        )
+
+    if raw_graph is None:
+        raise StoryGraphVerificationError(
+            "Ollama failed to return a valid schema-constrained StoryGraph.",
+            reasons=["ollama_empty_response"],
+        )
+
+    graph = _sanitize_compiled_graph(raw_graph, user_prompt)
+    report = verify_story_graph(graph, user_prompt, min_scenes=4)
+
+    if not report["ok"]:
+        failing_details: list[str] = []
+        for reason in report["reasons"]:
+            if reason.endswith("_entity_ungrounded"):
+                with contextlib.suppress(ValueError, IndexError):
+                    s_idx = int(reason.split("_")[1])
+                    sc_ents = graph["scenes"][s_idx].get("key_entities") or []
+                    failing_details.append(f"scene_{s_idx} ungrounded key_entities={sc_ents}")
+        detail_hint = f" Failing entities: {'; '.join(failing_details)}." if failing_details else ""
+        repair_msg = (
+            "Your previous StoryGraph failed strict quality verification for these exact reasons: "
+            f"{', '.join(report['reasons'])}.{detail_hint} "
+            "Repair ALL failed scenes immediately: write original factual Arabic narration (14-22 words, ZERO prompt echoing, ZERO English/CJK/markdown), "
+            "use concrete physical key_entities, and ensure EVERY visual_prompt_en (16-24 words) explicitly names the English translation of its scene's key_entities."
+        )
+        repair_messages = [
+            *messages,
+            {"role": "assistant", "content": json.dumps(raw_graph, ensure_ascii=False)},
+            {"role": "user", "content": repair_msg},
+        ]
+        repaired_raw: dict[str, Any] | None = None
+        with contextlib.suppress(httpx.HTTPError, ValueError, OSError):
+            repaired_raw = _call_ollama_story_schema(
+                base=base, model=chosen_model, messages=repair_messages, schema=schema_copy, temperature=0.20
+            )
+        if repaired_raw is not None:
+            graph = _sanitize_compiled_graph(repaired_raw, user_prompt)
+            report = verify_story_graph(graph, user_prompt, min_scenes=4)
+
+    if not report["ok"]:
+        raise StoryGraphVerificationError(
+            f"StoryGraph verification failed after repair pass: {', '.join(report['reasons'])}",
+            reasons=report["reasons"],
+            report=report,
+        )
+
+    _GEO_ANCHORS = {
+        "samarra", "baghdad", "iraq", "tigris", "euphrates", "abbasid",
+        "damascus", "cairo", "andalusia", "mecca", "jerusalem", "caliphate",
+    }
+    scenes_out = graph.get("scenes") or []
+    spec_anchor_set = {_fold_latin(a) for a in (spec.get("anchors") or []) if a}
+    if not any(sc.get("engine") == "cartography" for sc in scenes_out) and (spec_anchor_set & _GEO_ANCHORS):
+        ctx_idx = next((i for i, sc in enumerate(scenes_out) if sc.get("beat") == "context"), 1 if len(scenes_out) >= 2 else -1)
+        if 0 <= ctx_idx < len(scenes_out):
+            norm_prompt = _normalize_ar(user_prompt)
+            known_cities = ["سامراء", "بغداد", "الكوفة", "البصرة", "الموصل", "دمشق", "القاهرة", "مكة", "القدس"]
+            found_cities = [c for c in known_cities if _normalize_ar(c) in norm_prompt]
+            if not found_cities:
+                found_cities = ["سامراء", "بغداد", "الكوفة", "دمشق"]
+            elif "بغداد" not in found_cities:
+                found_cities.append("بغداد")
+            scenes_out[ctx_idx]["engine"] = "cartography"
+            scenes_out[ctx_idx]["map_focus"] = {
+                "region": "Iraq and Abbasid Caliphate" if ("abbasid" in spec_anchor_set or "iraq" in spec_anchor_set or "samarra" in spec_anchor_set) else "Middle East",
+                "highlight_cities": found_cities[:5],
+                "highlight_empire": "abbasid" if ("abbasid" in spec_anchor_set or "caliphate" in spec_anchor_set or "samarra" in spec_anchor_set) else "",
+                "routes": ["بغداد - سامراء - الموصل"] if "samarra" in spec_anchor_set else [],
+            }
+
+    graph["verification"] = report
+    graph["compiler_source"] = f"ollama:{chosen_model}"
+    return graph

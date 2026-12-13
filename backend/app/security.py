@@ -110,7 +110,10 @@ class SecurityMiddleware:
         if is_api:
             supplied = headers.get(TOKEN_HEADER)
             if supplied is None and scope["method"] == "GET" and path.startswith(QUERY_TOKEN_PREFIXES):
-                supplied = (parse_qs(scope.get("query_string", b"").decode("latin-1")).get("rt") or [None])[0]
+                raw_qs = scope.get("query_string", b"").decode("latin-1")
+                supplied = (parse_qs(raw_qs).get("rt") or [None])[0]
+                if supplied is None and "rt=" in raw_qs:
+                    supplied = raw_qs.rsplit("rt=", 1)[-1].split("&", 1)[0] or None
             if not token_valid(supplied):
                 await self._reject(send, 401, "Authentication required")
                 return
@@ -128,7 +131,7 @@ class SecurityMiddleware:
                     else:
                         val = v
                     hdrs.append((k.encode(), val.encode()))
-                if is_api:
+                if is_api and not any(k.decode().lower() == "cache-control" for k, _ in hdrs):
                     hdrs.append((b"cache-control", b"no-store"))
                 message = {**message, "headers": hdrs}
             await send(message)

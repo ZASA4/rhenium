@@ -16,8 +16,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import chat, crypto_store, db, incognito, models, paths, personalizer, pqc_crypto, projects, security, stack_service, system, video, video_director
-from rhenium_stack import artifact_history, artifact_workbench, diagnostics, memory_governor, provenance_seal
+from . import chat, crypto_store, db, incognito, library, models, paths, personalizer, pqc_crypto, projects, security, stack_service, system, video, video_director
+from rhenium_stack import artifact_history, artifact_workbench, diagnostics, memory_governor, neural_tts, provenance_seal, silicon_governor
 from rhenium_stack.job_supervisor import JobSupervisor
 from rhenium_stack.media_downloader import download_media_url, probe_media_url
 from rhenium_stack.memory_fs import MemoryFS
@@ -156,10 +156,15 @@ class VideoGenerateRequest(BaseModel):
     duration_sec: float = 4.0
     fps: int = 24
     motion: float = 0.5
+    voice_id: str = neural_tts.DEFAULT_VOICE_ID
     scene_beats: list[SceneBeatInput] | None = None
     conversation_id: str | None = None
     take_number: int = 1
     auto_bootstrap: bool = False
+
+
+class FreeRamRequest(BaseModel):
+    evict_ollama_only: bool = False
 
 
 class VideoRemixRequest(BaseModel):
@@ -211,6 +216,13 @@ def api_health() -> dict[str, Any]:
 @app.get("/api/system/telemetry")
 def api_telemetry() -> dict[str, Any]:
     return system.telemetry()
+
+
+@app.post("/api/system/free-ram")
+def api_system_free_ram(req: FreeRamRequest | None = None) -> dict[str, Any]:
+    evict_only = bool(req.evict_ollama_only) if req else False
+    res = silicon_governor.free_ram_now(evict_ollama_only=evict_only, vault_dir=paths.DATA_DIR)
+    return {"ok": True, **res, "telemetry": system.telemetry()}
 
 
 @app.post("/api/system/diagnostics")
@@ -1358,7 +1370,7 @@ async def api_media_remove_music(req: RemoveMusicRequest) -> dict[str, Any]:
     out_path = paths.MEDIA_DIR / out_name
 
     def _run_isolated() -> dict[str, Any]:
-        with memory_governor.acquire_compute_slot("demucs", vault_dir=paths.DATA_DIR):
+        with silicon_governor.acquire_metal_lease("demucs", required_gb=3.0, vault_dir=paths.DATA_DIR):
             return remove_music_from_video(src_path, out_path, prefer_neural=req.prefer_neural)
 
     try:
@@ -1407,14 +1419,11 @@ def api_library_list(media_type: str | None = None, domain: str | None = None) -
 
 
 @app.get("/api/library/{item_id}/file")
-def api_library_file(item_id: str) -> FileResponse:
+def api_library_file(item_id: str, sha: str | None = None) -> FileResponse:
     item = db.media_item(item_id)
     if not item:
         raise HTTPException(status_code=404, detail="Library item not found.")
-    fname = str(item["file_name"])
-    if fname.startswith("files/"):
-        return _serve(paths.MEDIA_DIR / "files", fname[6:])
-    return _serve(paths.MEDIA_DIR, fname)
+    return library.serve_library_file_response(item, requested_sha=sha)
 
 
 class ArtifactStorageRequest(BaseModel):

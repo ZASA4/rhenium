@@ -192,7 +192,7 @@ def test_provenance_tamper_media_learner_and_governor(tmp_path: Path):
     enriched = media_learner.enrich_prompt_with_taste("ruby pomegranate on desk", kind="image", vault_dir=tmp_path)
     assert "golden hour" in enriched
 
-    assert memory_governor.OLLAMA_KEEP_ALIVE == "3m"
+    assert memory_governor.OLLAMA_KEEP_ALIVE == "90s"
     env = thermal_scheduler.worker_nice_env({})
     assert env["OMP_NUM_THREADS"] == "2"
     assert sovereign_models.route_specialist_model("code", ["deepseek-coder-v2:16b", "qwen2.5-coder:7b", "rhenium-code:v1"]) == "rhenium-code:v1"
@@ -208,7 +208,7 @@ def test_telemetry_diagnostics_and_ui_light_mode_invariants(tmp_path: Path, monk
         tel = client.get("/api/system/telemetry")
         assert tel.status_code == 200
         tj = tel.json()
-        assert tj["keep_alive"] == "3m"
+        assert tj["keep_alive"] == "90s"
         assert tj["thermal_state"] in {"nominal", "throttled"}
 
         diag = client.post("/api/system/diagnostics")

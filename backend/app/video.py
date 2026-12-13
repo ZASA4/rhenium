@@ -27,7 +27,7 @@ from typing import Any, AsyncIterator, Callable
 
 import httpx
 
-from rhenium_stack import atomic_model_store, cinema_video_stack, memory_governor, neural_image_ensemble
+from rhenium_stack import atomic_model_store, cartographic_engine, cinema_video_stack, memory_governor, neural_image_ensemble, neural_tts
 from rhenium_stack.ffmpeg_env import get_ffmpeg_bin, get_ffprobe_bin
 from rhenium_stack.media_downloader import sanitize_media_filename
 from rhenium_stack.precision_gate import sanitize_title
@@ -901,7 +901,7 @@ def stitch_video_segments(
     return out_path
 
 
-def precheck(model_id: str, start_frame: str | None = None, end_frame: str | None = None) -> dict[str, Any]:
+def precheck(model_id: str, start_frame: str | None = None, end_frame: str | None = None, prompt: str = "") -> dict[str, Any]:
     spec = _get_spec(model_id)
     if not spec:
         raise GenerationUnavailable("unknown_model", "Unknown model.")
@@ -910,6 +910,8 @@ def precheck(model_id: str, start_frame: str | None = None, end_frame: str | Non
             raise GenerationUnavailable("runtime_missing", "Install local torch/diffusers or mlx runtime to execute.")
         if not (weights_installed("sdxl-turbo-local") or weights_installed("flux-1-schnell-local")):
             raise GenerationUnavailable("weights_missing", "SDXL-Turbo or FLUX.1-schnell weights are required for Cinema Stack keyframes.")
+        return spec
+    if spec.get("kind") == "image" and not start_frame and cartographic_engine.is_cartography_prompt(prompt):
         return spec
     if not weights_installed(model_id):
         raise GenerationUnavailable("weights_missing", f"{spec['name']} weights are not installed. Download them in Settings → Local Models & Media.")
@@ -925,7 +927,8 @@ def precheck(model_id: str, start_frame: str | None = None, end_frame: str | Non
 def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = "16:9", camera: str = "static", start_frame: str | None = None,
                      end_frame: str | None = None, seed: int | None = None, seed_lock: bool = False, duration_sec: float = 4.0, fps: int = 24,
                      motion: float = 0.5, conversation_id: str | None = None, take_number: int = 1, extend_from: str | None = None,
-                     scene_beats: list[dict[str, Any]] | None = None, auto_bootstrap: bool = False) -> dict[str, Any]:
+                     scene_beats: list[dict[str, Any]] | None = None, auto_bootstrap: bool = False,
+                     voice_id: str = neural_tts.DEFAULT_VOICE_ID) -> dict[str, Any]:
     if model_id == "rhenium-instant-director":
         model_id = "rhenium-cinema-stack"
     director_spec = video_director.DIRECTOR_ENGINES.get(model_id) if auto_bootstrap else None
@@ -977,7 +980,7 @@ def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = 
         else {"duration_sec": clamped_duration, "segment_count": 1, "plan_label": "image", "scene_beats": [], "segments": []}
     )
     if not auto_bootstrap:
-        precheck(resolved_catalog_id, start_frame, end_frame)
+        precheck(resolved_catalog_id, start_frame, end_frame, prompt=prompt)
 
     job_id = db.new_id("vidjob")
     _JOBS[job_id] = {
@@ -989,7 +992,7 @@ def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = 
         "camera": safe_cam, "start_frame": start_frame, "end_frame": end_frame, "seed": used_seed,
         "seed_lock": seed_lock, "duration_sec": clamped_duration, "fps": safe_fps,
         "motion": max(0.0, min(float(motion), 1.0)), "conversation_id": conversation_id, "take_number": take_number,
-        "extend_from": extend_from,
+        "extend_from": extend_from, "voice_id": voice_id or neural_tts.DEFAULT_VOICE_ID,
         "scene_beats": director_plan["scene_beats"] if director_plan else plan["scene_beats"],
         "framepack": director_plan["framepack"] if director_plan else video_director.compute_framepack_memory_schedule(clamped_duration, safe_fps),
         "segment_count": plan["segment_count"],
@@ -1063,6 +1066,19 @@ def _run_pipeline(job: dict[str, Any], out_path: Path, progress: Callable[[int, 
 
     if spec["kind"] != "video":
         ref_path = _resolve_reference_image(job.get("start_frame"))
+        if ref_path is None and cartographic_engine.is_cartography_prompt(job["prompt"]):
+            res_img = neural_image_ensemble.generate_neural_image(
+                prompt=job["prompt"],
+                model_id=job["model_id"],
+                weights_path=weights_dir(job["model_id"]),
+                out_path=out_path,
+                aspect=job["aspect"],
+                seed=int(job["seed"]),
+                reference_image=None,
+                progress_cb=progress,
+            )
+            job["image_result"] = res_img
+            return
         if ref_path is not None and weights_installed("instruct-pix2pix-local") and job["model_id"] == "instruct-pix2pix-local":
             img_model_id = "instruct-pix2pix-local"
         else:
@@ -1071,7 +1087,7 @@ def _run_pipeline(job: dict[str, Any], out_path: Path, progress: Callable[[int, 
             raise GenerationUnavailable("weights_missing", f"{spec['name']} neural weights are not installed yet.")
         if not runtime_available():
             raise GenerationUnavailable("runtime_missing", "Local torch/diffusers or mflux runtime is required.")
-        neural_image_ensemble.generate_neural_image(
+        res_img = neural_image_ensemble.generate_neural_image(
             prompt=job["prompt"],
             model_id=img_model_id,
             weights_path=weights_dir(img_model_id),
@@ -1081,6 +1097,7 @@ def _run_pipeline(job: dict[str, Any], out_path: Path, progress: Callable[[int, 
             reference_image=ref_path,
             progress_cb=progress,
         )
+        job["image_result"] = res_img
         return
 
     if spec.get("cinema_stack"):
@@ -1088,20 +1105,21 @@ def _run_pipeline(job: dict[str, Any], out_path: Path, progress: Callable[[int, 
         if not img_pick:
             raise GenerationUnavailable("weights_missing", "SDXL-Turbo or FLUX.1-schnell weights are required for Cinema Stack.")
         img_mid, img_wdir = img_pick
-        with memory_governor.acquire_compute_slot("video", vault_dir=paths.DATA_DIR):
-            cinema_video_stack.render_cinema_video(
-                prompt=job["prompt"],
-                out_path=out_path,
-                duration_sec=float(job["duration_sec"]),
-                aspect=job["aspect"],
-                fps=int(job["fps"]),
-                seed=int(job["seed"]),
-                camera=job["camera"],
-                user_beats=job.get("scene_beats"),
-                image_model_id=img_mid,
-                image_weights_dir=img_wdir,
-                progress_cb=progress,
-            )
+        cinema_res = cinema_video_stack.render_cinema_video(
+            prompt=job["prompt"],
+            out_path=out_path,
+            duration_sec=float(job["duration_sec"]),
+            aspect=job["aspect"],
+            fps=int(job["fps"]),
+            seed=int(job["seed"]),
+            camera=job["camera"],
+            voice_id=str(job.get("voice_id") or neural_tts.DEFAULT_VOICE_ID),
+            user_beats=job.get("scene_beats"),
+            image_model_id=img_mid,
+            image_weights_dir=img_wdir,
+            progress_cb=progress,
+        )
+        job["cinema_result"] = cinema_res
         validate_playable_mp4(out_path)
         return
 
@@ -1198,7 +1216,8 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
     job["status"] = "running"
 
     bootstrap_target = "sdxl-turbo-local" if spec.get("cinema_stack") else job["model_id"]
-    if job.get("auto_bootstrap"):
+    is_cartography_img = spec["kind"] != "video" and not job.get("start_frame") and cartographic_engine.is_cartography_prompt(job["prompt"])
+    if job.get("auto_bootstrap") and not is_cartography_img:
         yield _sse("progress", {
             "job_id": job_id,
             "progress": 6,
@@ -1318,20 +1337,30 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
         pq_seal = None
     is_cinema = bool(spec.get("cinema_stack"))
     actual_probe = probe(out_path) if spec["kind"] == "video" else {}
-    actual_w = int(actual_probe.get("width") or w)
-    actual_h = int(actual_probe.get("height") or h)
+    img_res = job.get("image_result") or {}
+    cin_res = job.get("cinema_result") or {}
+    actual_w = int(actual_probe.get("width") or img_res.get("width") or w)
+    actual_h = int(actual_probe.get("height") or img_res.get("height") or h)
     meta = {
         "media_domain": "generated_image" if spec["kind"] == "image" else "generated_video",
         "model_id": job["model_id"], "requested_engine_id": job.get("requested_engine_id", job["model_id"]),
         "is_neural": True,
-        "render_mode": "cinema_stack" if is_cinema else "neural",
-        "tier_label": "RHENIUM Cinema Stack" if is_cinema else spec["name"],
+        "render_mode": img_res.get("mode") or ("cinema_stack" if is_cinema else "neural"),
+        "tier_label": (
+            "50m Arabic Cartography v2"
+            if img_res.get("mode") == "cartography"
+            else ("RHENIUM Cinema Stack" if is_cinema else spec["name"])
+        ),
         "source": "generated", "aspect": job["aspect"],
         "camera": job["camera"], "seed": job["seed"], "seed_locked": job["seed_lock"],
-        "duration_sec": actual_probe.get("duration_sec") or job["duration_sec"], "fps": job["fps"], "motion": job["motion"],
+        "duration_sec": actual_probe.get("duration_sec") or cin_res.get("duration_sec") or job["duration_sec"],
+        "fps": job["fps"], "motion": job["motion"],
         "width": actual_w, "height": actual_h, "take_number": job["take_number"], "start_frame": job["start_frame"],
-        "segment_count": job.get("segment_count", 1), "plan_label": job.get("plan_label"),
-        "scene_beats": job.get("scene_beats") or [],
+        "segment_count": len(cin_res.get("scene_beats") or []) or job.get("segment_count", 1),
+        "plan_label": job.get("plan_label"),
+        "scene_beats": cin_res.get("scene_beats") or job.get("scene_beats") or [],
+        "voice_id": cin_res.get("tts_voice") or job.get("voice_id"),
+        "video_encoder": cin_res.get("video_encoder"),
         "framepack": job.get("framepack"),
         "pqc_credential": pqc_cred,
         "pq_seal": pq_seal,

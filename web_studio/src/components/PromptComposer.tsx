@@ -32,7 +32,7 @@ import { t } from "../i18n";
 import { apiJson } from "../lib/api";
 import { detectDominantDirection } from "../lib/bidi";
 import { useStore } from "../store";
-import type { ComposerMode, EffortLevel, ImageModelId, SceneBeat, VideoAspect, VideoCamera, VideoModelId } from "../types";
+import type { ComposerMode, EffortLevel, ImageModelId, NarratorVoiceId, SceneBeat, VideoAspect, VideoCamera, VideoModelId } from "../types";
 
 interface Props {
   centered?: boolean;
@@ -57,6 +57,14 @@ const IMAGE_MODELS: { id: ImageModelId; label: string; ram: string }[] = [
   { id: "sdxl-turbo-local", label: "SDXL-Turbo (Photoreal)", ram: "6.5 GB" },
   { id: "flux-1-schnell-local", label: "FLUX.1-schnell", ram: "12 GB" },
   { id: "instruct-pix2pix-local", label: "InstructPix2Pix (Photo Edit)", ram: "5.5 GB" },
+];
+
+const NARRATOR_VOICES: { id: NarratorVoiceId; labelAr: string; labelEn: string }[] = [
+  { id: "ar-SA-HamedNeural", labelAr: "حامد الوثائقي", labelEn: "Hamed (Documentary)" },
+  { id: "ar-IQ-BasselNeural", labelAr: "باسل", labelEn: "Bassel" },
+  { id: "ar-EG-ShakirNeural", labelAr: "شاكر", labelEn: "Shakir" },
+  { id: "ar-SA-ZariyahNeural", labelAr: "زارية", labelEn: "Zariyah" },
+  { id: "piper-ar-kareem", labelAr: "كريم Offline", labelEn: "Kareem Offline" },
 ];
 
 function fmtClock(sec: number): string {
@@ -121,6 +129,7 @@ export function PromptComposer({ centered = false }: Props) {
     messages,
     personalize,
     videoModelId,
+    videoVoiceId,
     videoAspect,
     videoCamera,
     videoDuration,
@@ -690,6 +699,44 @@ export function PromptComposer({ centered = false }: Props) {
                   {videoSeedLock ? ` · ${videoSeed}` : ""}
                 </span>
               </button>
+
+              {/* Narrator Voice Selector (Single-Voice Broadcast Neural TTS) */}
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    className="h-6 inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-2 text-[11.5px] text-[var(--text)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+                  >
+                    <Microphone size={12} className="text-[var(--text-muted)]" />
+                    <span>
+                      {(() => {
+                        const v = NARRATOR_VOICES.find((nv) => nv.id === videoVoiceId) ?? NARRATOR_VOICES[0];
+                        return lang === "ar" ? v.labelAr : v.labelEn;
+                      })()}
+                    </span>
+                    <CaretDown size={10} className="text-[var(--text-muted)]" />
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content
+                    side="top"
+                    align="start"
+                    sideOffset={6}
+                    className="z-50 min-w-[170px] rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-1 shadow-xl text-[12px]"
+                  >
+                    {NARRATOR_VOICES.map((nv) => (
+                      <DropdownMenu.Item
+                        key={nv.id}
+                        onSelect={() => setVideoOptions({ voiceId: nv.id })}
+                        className="flex items-center justify-between px-2.5 py-1.5 rounded-lg outline-none hover:bg-[var(--surface-subtle)] text-[var(--text)] cursor-pointer"
+                      >
+                        <span>{lang === "ar" ? nv.labelAr : nv.labelEn}</span>
+                        {videoVoiceId === nv.id && <Check size={12} weight="bold" />}
+                      </DropdownMenu.Item>
+                    ))}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
 
               {/* Scene Beats Toggle Pill (visible whenever duration >= 15s) */}
               {videoDuration >= 15 && (

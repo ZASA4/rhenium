@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from typing import Any, Iterator
 
 from . import crypto_store as cs
-from . import paths
+from . import library, paths
 
 _lock = threading.RLock()
 
@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS memory (
 CREATE TABLE IF NOT EXISTS media (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, file_name TEXT NOT NULL, prompt TEXT NOT NULL,
     meta_json TEXT NOT NULL DEFAULT '', conversation_id TEXT, favorite INTEGER NOT NULL DEFAULT 0,
+    content_sha256 TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
@@ -123,10 +124,14 @@ def execute(sql: str, args: tuple = ()) -> None:
 def init_db() -> None:
     with connect() as c:
         c.executescript(SCHEMA)
-        if "favorite" not in [r[1] for r in c.execute("PRAGMA table_info(media)")]:
+        cols = [r[1] for r in c.execute("PRAGMA table_info(media)")]
+        if "favorite" not in cols:
             c.execute("ALTER TABLE media ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
+        if "content_sha256" not in cols:
+            c.execute("ALTER TABLE media ADD COLUMN content_sha256 TEXT NOT NULL DEFAULT ''")
     migrate_plaintext()
     migrate_media_domains()
+    backfill_media_content_hashes()
     purge_procedural_media()
     sanitize_corrupted_titles()
 
@@ -320,12 +325,23 @@ def set_prefs(values: dict[str, Any]) -> dict[str, Any]:
 
 # ---- media ---------------------------------------------------------------
 
+def _resolve_disk_media_path(file_name: str) -> Any:
+    if file_name.startswith("files/"):
+        return paths.MEDIA_DIR / "files" / file_name[6:]
+    return paths.MEDIA_DIR / file_name
+
+
 def add_media(kind: str, file_name: str, prompt: str, meta: dict[str, Any], conversation_id: str | None = None) -> dict[str, Any]:
     mid = new_id("med")
+    disk_path = _resolve_disk_media_path(file_name)
+    sha12 = str(meta.get("content_sha256") or "") or library.compute_content_sha256(disk_path)
+    if not sha12:
+        sha12 = hashlib.sha256(f"{mid}:{file_name}".encode("utf-8")).hexdigest()[:12]
+    enriched_meta = {**meta, "content_sha256": sha12}
     execute(
-        "INSERT INTO media (id, kind, file_name, prompt, meta_json, conversation_id, created_at) VALUES (?,?,?,?,?,?,?)",
-        (mid, kind, file_name, enc("media", "prompt", mid, prompt), enc("media", "meta_json", mid, json.dumps(meta)),
-         conversation_id, time.time()),
+        "INSERT INTO media (id, kind, file_name, prompt, meta_json, conversation_id, content_sha256, created_at) VALUES (?,?,?,?,?,?,?,?)",
+        (mid, kind, file_name, enc("media", "prompt", mid, prompt), enc("media", "meta_json", mid, json.dumps(enriched_meta)),
+         conversation_id, sha12, time.time()),
     )
     return media_item(mid)  # type: ignore[return-value]
 
@@ -405,10 +421,24 @@ def migrate_media_domains() -> int:
     return migrated
 
 
+def backfill_media_content_hashes() -> int:
+    """Computes `content_sha256` for any existing media rows missing an immutable content hash."""
+    updated = 0
+    for r in rows("SELECT id, file_name, content_sha256 FROM media"):
+        if r.get("content_sha256"):
+            continue
+        p = _resolve_disk_media_path(str(r["file_name"]))
+        sha12 = library.compute_content_sha256(p) or hashlib.sha256(str(r["file_name"]).encode("utf-8")).hexdigest()[:12]
+        execute("UPDATE media SET content_sha256 = ? WHERE id = ?", (sha12, r["id"]))
+        updated += 1
+    return updated
+
+
 def _media_public(r: dict[str, Any]) -> dict[str, Any]:
     meta = json.loads(dec("media", "meta_json", r["id"], r["meta_json"]) or "{}")
     source = str(meta.get("source") or "")
     media_domain = classify_media_domain(r["kind"], r["file_name"], meta)
+    sha12 = str(r.get("content_sha256") or meta.get("content_sha256") or "")
     if meta.get("media_type") in {"download", "video", "image", "no_music", "file"}:
         media_type = str(meta["media_type"])
     elif source == "vocal_isolated" or "_no_music" in str(r["file_name"]):
@@ -424,7 +454,8 @@ def _media_public(r: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": r["id"], "kind": r["kind"], "media_type": media_type, "media_domain": media_domain,
         "file_name": r["file_name"],
-        "url": f"/api/library/{urllib.parse.quote(r['id'], safe='._-')}/file",
+        "content_sha256": sha12,
+        "url": library.build_library_file_url(r["id"], sha12),
         "legacy_url": f"/api/media/file/{urllib.parse.quote(r['file_name'], safe='._-')}",
         "prompt": dec("media", "prompt", r["id"], r["prompt"]), "meta": meta,
         "favorite": bool(r.get("favorite", 0)), "conversation_id": r.get("conversation_id"),

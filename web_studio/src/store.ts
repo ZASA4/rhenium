@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { apiJson, streamGetSSE, streamPostSSE, ApiError } from "./lib/api";
+import { claimPlayback, stopAllRegisteredMedia } from "./lib/mediaSessionController";
 import type {
   ArtifactItem,
   ChatMessage,
@@ -11,11 +12,13 @@ import type {
   EngineMetricsResponse,
   ImageModelId,
   Lang,
+  LibraryItem,
   MediaItem,
   MemoryItem,
   MessageVariant,
   ModelInfo,
   ModelsResponse,
+  NarratorVoiceId,
   NavSection,
   PersonalizeView,
   PrivacyStatus,
@@ -108,6 +111,7 @@ interface RheniumStore {
   // Video composer options
   videoModelId: VideoModelId;
   imageModelId: ImageModelId;
+  videoVoiceId: NarratorVoiceId;
   lastMediaPrompt: string;
   videoAspect: VideoAspect;
   videoCamera: VideoCamera;
@@ -123,6 +127,11 @@ interface RheniumStore {
     planLabel?: string;
     error?: string;
   } | null;
+
+  // Single-Owner Media Playback FSM
+  activeVideoItem: LibraryItem | null;
+  activeImageItem: LibraryItem | null;
+  activePlaybackToken: number;
 
   // Models & Media
   modelsInfo: ModelsResponse | null;
@@ -182,6 +191,7 @@ interface RheniumStore {
   setVideoOptions: (
     opts: Partial<{
       modelId: VideoModelId;
+      voiceId: NarratorVoiceId;
       aspect: VideoAspect;
       camera: VideoCamera;
       duration: number;
@@ -190,6 +200,10 @@ interface RheniumStore {
       sceneBeats: SceneBeat[];
     }>
   ) => void;
+  selectVideoStudioItem: (item: LibraryItem | null) => void;
+  selectImageStudioItem: (item: LibraryItem | null) => void;
+  stopAllMedia: () => void;
+  freeSystemRam: (evictOllamaOnly?: boolean) => Promise<void>;
   generateInstantVideo: (promptOverride?: string) => Promise<void>;
   bootstrapAndGenerateVideo: (promptOverride?: string) => Promise<void>;
   sendMessage: (prompt: string, attachments?: { name: string; file_name?: string; staged_id?: string; url: string; contentType?: string }[]) => Promise<void>;
@@ -281,14 +295,19 @@ export const useStore = create<RheniumStore>((set, get) => ({
 
   videoModelId: "rhenium-cinema-stack",
   imageModelId: "sdxl-turbo-local",
+  videoVoiceId: "ar-SA-HamedNeural",
   lastMediaPrompt: "",
   videoAspect: "16:9",
   videoCamera: "static",
-  videoDuration: 4,
+  videoDuration: 30,
   videoSeedLock: false,
   videoSeed: 4242,
   videoSceneBeats: [],
   videoJobStatus: null,
+
+  activeVideoItem: null,
+  activeImageItem: null,
+  activePlaybackToken: 1,
 
   modelsInfo: null,
   startingModels: false,
@@ -370,7 +389,8 @@ export const useStore = create<RheniumStore>((set, get) => ({
 
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
   setActiveNav: (activeNav) => {
-    set({ activeNav });
+    claimPlayback(null);
+    set((s) => ({ activeNav, activePlaybackToken: s.activePlaybackToken + 1 }));
     if (activeNav === "projects") void get().refreshProjects();
     if (activeNav === "library") void get().refreshMedia();
     if (activeNav === "customize") void get().refreshPersonalize();
@@ -383,7 +403,20 @@ export const useStore = create<RheniumStore>((set, get) => ({
   closeSettings: () => set({ settingsOpen: false }),
   setSearchOpen: (searchOpen) => set({ searchOpen }),
   setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
-  setContextPanel: (contextPanel) => set({ contextPanel }),
+  setContextPanel: (contextPanel) => {
+    const prev = get().contextPanel;
+    if (!contextPanel || contextPanel.kind !== "video" || prev?.kind !== contextPanel.kind) {
+      claimPlayback(null);
+    }
+    const nextMediaId = contextPanel?.kind === "video" ? contextPanel.mediaId : undefined;
+    const matched = nextMediaId ? get().mediaItems.find((m) => m.id === nextMediaId) ?? null : null;
+    set((s) => ({
+      contextPanel,
+      activePlaybackToken: s.activePlaybackToken + 1,
+      activeVideoItem: matched && matched.kind === "video" ? matched : s.activeVideoItem,
+      activeImageItem: matched && matched.kind === "image" ? matched : s.activeImageItem,
+    }));
+  },
   setVideoPreset: (videoPreset) => {
     set({ videoPreset });
     if (typeof document !== "undefined") {
@@ -393,18 +426,20 @@ export const useStore = create<RheniumStore>((set, get) => ({
 
   newChat: (incognito) => {
     get().stopStreaming();
+    claimPlayback(null);
     const prevId = get().activeConversationId;
     if (prevId && prevId.startsWith("tmp_")) {
       apiJson(`/api/conversations/${prevId}`, { method: "DELETE" }).catch(() => {});
     }
-    set({
+    set((s) => ({
       activeNav: "chats",
       activeConversationId: null,
       messages: [],
       quotedText: "",
       contextPanel: null,
       incognitoMode: incognito ?? false,
-    });
+      activePlaybackToken: s.activePlaybackToken + 1,
+    }));
   },
 
   toggleIncognito: () => {
@@ -414,16 +449,18 @@ export const useStore = create<RheniumStore>((set, get) => ({
 
   selectConversation: async (id) => {
     get().stopStreaming();
+    claimPlayback(null);
     try {
       const detail = await apiJson<ConversationDetail>(`/api/conversations/${id}`);
-      set({
+      set((s) => ({
         activeNav: "chats",
         activeConversationId: detail.id,
         messages: detail.tree?.messages ?? [],
         activeProjectId: detail.tree?.projectId ?? null,
         incognitoMode: Boolean(detail.incognito),
         contextPanel: null,
-      });
+        activePlaybackToken: s.activePlaybackToken + 1,
+      }));
     } catch {
       // ignore missing
     }
@@ -452,11 +489,24 @@ export const useStore = create<RheniumStore>((set, get) => ({
     set({ conversations: convRes.conversations });
   },
 
-  setComposerMode: (composerMode) =>
+  setComposerMode: (composerMode) => {
+    claimPlayback(null);
     set((s) => ({
       composerMode,
+      activePlaybackToken: s.activePlaybackToken + 1,
       videoJobStatus: s.composerMode !== composerMode ? null : s.videoJobStatus,
-    })),
+    }));
+    if (composerMode === "image" || composerMode === "video") {
+      apiJson<{ telemetry?: TelemetryData }>("/api/system/free-ram", {
+        method: "POST",
+        body: JSON.stringify({ evict_ollama_only: true }),
+      })
+        .then((res) => {
+          if (res?.telemetry) set({ telemetry: res.telemetry });
+        })
+        .catch(() => {});
+    }
+  },
   setEffort: (effort) => set({ effort }),
   setCitedMode: (citedMode) => set({ citedMode }),
   setWebSearchMode: (webSearchMode) => set({ webSearchMode }),
@@ -468,6 +518,7 @@ export const useStore = create<RheniumStore>((set, get) => ({
   setVideoOptions: (opts) =>
     set((s) => ({
       videoModelId: opts.modelId ?? s.videoModelId,
+      videoVoiceId: opts.voiceId ?? s.videoVoiceId,
       videoAspect: opts.aspect ?? s.videoAspect,
       videoCamera: opts.camera ?? s.videoCamera,
       videoDuration: opts.duration ?? s.videoDuration,
@@ -475,6 +526,29 @@ export const useStore = create<RheniumStore>((set, get) => ({
       videoSeed: opts.seed ?? s.videoSeed,
       videoSceneBeats: opts.sceneBeats !== undefined ? opts.sceneBeats : s.videoSceneBeats,
     })),
+  selectVideoStudioItem: (item) => {
+    claimPlayback(null);
+    set((s) => ({ activeVideoItem: item, activePlaybackToken: s.activePlaybackToken + 1 }));
+  },
+  selectImageStudioItem: (item) => {
+    claimPlayback(null);
+    set((s) => ({ activeImageItem: item, activePlaybackToken: s.activePlaybackToken + 1 }));
+  },
+  stopAllMedia: () => {
+    stopAllRegisteredMedia();
+    set((s) => ({ activePlaybackToken: s.activePlaybackToken + 1 }));
+  },
+  freeSystemRam: async (evictOllamaOnly = false) => {
+    const res = await apiJson<{ telemetry?: TelemetryData }>("/api/system/free-ram", {
+      method: "POST",
+      body: JSON.stringify({ evict_ollama_only: evictOllamaOnly }),
+    }).catch(() => null);
+    if (res?.telemetry) {
+      set({ telemetry: res.telemetry });
+    } else {
+      await get().refreshTelemetry();
+    }
+  },
 
   stopStreaming: () => {
     const abort = get().streamAbort;
@@ -516,6 +590,8 @@ export const useStore = create<RheniumStore>((set, get) => ({
   bootstrapAndGenerateVideo: async (promptOverride) => {
     const state = get();
     const p = (promptOverride || state.lastMediaPrompt || state.composerDraft || "Cinematic scene").trim();
+    claimPlayback(null);
+    set((s) => ({ activePlaybackToken: s.activePlaybackToken + 1 }));
     try {
       const job = await apiJson<{ job_id: string; segment_count?: number; plan_label?: string }>("/api/video/generate", {
         method: "POST",
@@ -524,6 +600,7 @@ export const useStore = create<RheniumStore>((set, get) => ({
           model_id: state.videoModelId === "rhenium-cinema-stack" ? "ltx-video-2b" : state.videoModelId,
           aspect: state.videoAspect,
           camera: state.videoCamera,
+          voice_id: state.videoVoiceId,
           seed: state.videoSeedLock ? state.videoSeed : null,
           seed_lock: state.videoSeedLock,
           duration_sec: state.videoDuration,
@@ -541,7 +618,15 @@ export const useStore = create<RheniumStore>((set, get) => ({
             set({ videoJobStatus: { jobId: job.job_id, progress: Number(data.progress ?? 0), stage: String(data.stage ?? "") } });
           } else if (ev === "done" && data.media) {
             const med = data.media as MediaItem;
-            set((s) => ({ videoJobStatus: null, mediaItems: [med, ...s.mediaItems], contextPanel: { kind: "video", mediaId: med.id } }));
+            claimPlayback(null);
+            set((s) => ({
+              videoJobStatus: null,
+              mediaItems: [med, ...s.mediaItems],
+              activeVideoItem: med.kind === "video" ? med : s.activeVideoItem,
+              activeImageItem: med.kind === "image" ? med : s.activeImageItem,
+              activePlaybackToken: s.activePlaybackToken + 1,
+              contextPanel: { kind: "video", mediaId: med.id },
+            }));
           } else if (ev === "error") {
             set({ videoJobStatus: { jobId: job.job_id, progress: 0, stage: "", error: String(data.message ?? "Bootstrap failed.") } });
           }
@@ -572,7 +657,8 @@ export const useStore = create<RheniumStore>((set, get) => ({
 
     // Video or Image generation mode
     if (state.composerMode === "video" || state.composerMode === "image") {
-      set({ composerDraft: "", quotedText: "", lastMediaPrompt: fullPrompt });
+      claimPlayback(null);
+      set((s) => ({ composerDraft: "", quotedText: "", lastMediaPrompt: fullPrompt, activePlaybackToken: s.activePlaybackToken + 1 }));
       const endpoint = state.composerMode === "video" ? "/api/video/generate" : "/api/image/generate";
       const imageAttachment = attachments.find(
         (a) => a.contentType?.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(a.name)
@@ -594,6 +680,7 @@ export const useStore = create<RheniumStore>((set, get) => ({
               model_id: state.videoModelId,
               aspect: state.videoAspect,
               camera: state.videoCamera,
+              voice_id: state.videoVoiceId,
               start_frame: refFileName ?? null,
               seed: state.videoSeedLock ? state.videoSeed : null,
               seed_lock: state.videoSeedLock,
@@ -656,9 +743,13 @@ export const useStore = create<RheniumStore>((set, get) => ({
               });
             } else if (ev === "done" && data.media) {
               const med = data.media as MediaItem;
+              claimPlayback(null);
               set((s) => ({
                 videoJobStatus: null,
                 mediaItems: [med, ...s.mediaItems],
+                activeVideoItem: med.kind === "video" ? med : s.activeVideoItem,
+                activeImageItem: med.kind === "image" ? med : s.activeImageItem,
+                activePlaybackToken: s.activePlaybackToken + 1,
                 contextPanel: { kind: "video", mediaId: med.id },
               }));
             } else if (ev === "error") {
@@ -980,6 +1071,7 @@ export const useStore = create<RheniumStore>((set, get) => ({
   },
 
   downloadMediaDirect: async (messageId, url, formatId, label, useSafariCookies = false) => {
+    claimPlayback(null);
     const patchVariant = (fn: (v: MessageVariant) => MessageVariant) => {
       set((s) => ({
         messages: s.messages.map((m) => {
@@ -1414,9 +1506,13 @@ export const useStore = create<RheniumStore>((set, get) => ({
   },
 
   deleteMediaItem: async (id) => {
+    claimPlayback(null);
     await apiJson(`/api/library/${id}`, { method: "DELETE" });
     set((s) => ({
       mediaItems: s.mediaItems.filter((m) => m.id !== id),
+      activeVideoItem: s.activeVideoItem?.id === id ? null : s.activeVideoItem,
+      activeImageItem: s.activeImageItem?.id === id ? null : s.activeImageItem,
+      activePlaybackToken: s.activePlaybackToken + 1,
       contextPanel: s.contextPanel?.kind === "video" && s.contextPanel.mediaId === id ? null : s.contextPanel,
     }));
   },

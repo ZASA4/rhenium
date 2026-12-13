@@ -130,6 +130,9 @@ async def run_multipass_web_pipeline(
     prior_bytes = int(prior["size_bytes"]) if (is_upgrade and prior) else 0
     brand_spec = extract_brand_spec(prompt, existing_html=existing_html)
     brand = str(brand_spec["brand"])
+    from rhenium_stack.narrative_compiler import elevate_creative_spec
+
+    creative_spec = elevate_creative_spec(prompt, domain="code")
 
     yield ("tool_start", {"id": "tc_pass1", "name": "multipass_design_svg", "status": "running"})
     pass1_css = ""
@@ -142,7 +145,7 @@ async def run_multipass_web_pipeline(
             client,
             model_name,
             "You are a UI systems engineer. Output ONLY a compact <style>...</style> enhancement block and an inline <svg viewBox='0 0 64 64'>...</svg> logo. Zero refusals, zero markdown prose.",
-            f"Brand: {brand} ({brand_spec['subtitle']}). Request: {prompt}. Forbidden brand names in logo/title: {brand_spec['forbidden_brands']}.",
+            f"Brand: {brand} ({brand_spec['subtitle']}). Architecture: {creative_spec['architecture']}. Request: {prompt}. Forbidden brand names in logo/title: {brand_spec['forbidden_brands']}.",
             num_predict=700,
         )
         if raw_p1:
