@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import json
 import math
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from rhenium_stack.ffmpeg_env import get_ffmpeg_bin
+from rhenium_stack.ffmpeg_env import get_ffmpeg_bin, get_ffprobe_bin
 
 MIN_RESIDUAL_NON_RIGID_FLOW = 0.22
 MIN_SPATIAL_MOTION_ENTROPY = 0.35
@@ -35,22 +36,46 @@ def _vt_available(ffmpeg_bin: str) -> bool:
     return False
 
 
+def _numpy_block_flow(p0: np.ndarray, p1: np.ndarray, *, block: int = 8, radius: int = 5) -> np.ndarray:
+    """Fast vectorized block-matching optical flow in pure NumPy (zero cv2 required)."""
+    a = p0.astype(np.float32)
+    b = p1.astype(np.float32)
+    h, w = a.shape
+    bh, bw = h // block, w // block
+    if bh < 2 or bw < 2:
+        return np.zeros((h, w, 2), dtype=np.float32)
+    hc, wc = bh * block, bw * block
+    a_c = a[:hc, :wc]
+    pad_b = np.pad(b[:hc, :wc], radius, mode="edge")
+    best_sad = np.full((bh, bw), np.inf, dtype=np.float32)
+    best_u = np.zeros((bh, bw), dtype=np.float32)
+    best_v = np.zeros((bh, bw), dtype=np.float32)
+    for dv in range(-radius, radius + 1):
+        for du in range(-radius, radius + 1):
+            shifted = pad_b[radius + dv:radius + dv + hc, radius + du:radius + du + wc]
+            sad = np.abs(a_c - shifted).reshape(bh, block, bw, block).mean(axis=(1, 3))
+            # Slight tie-breaker preferring zero displacement on flat/uniform patches
+            cost = sad + 0.05 * (abs(du) + abs(dv))
+            better = cost < best_sad
+            best_sad = np.where(better, cost, best_sad)
+            best_u = np.where(better, float(du), best_u)
+            best_v = np.where(better, float(dv), best_v)
+    flow_grid = np.stack([best_u, best_v], axis=-1)
+    up = np.repeat(np.repeat(flow_grid, block, axis=0), block, axis=1)
+    out = np.zeros((h, w, 2), dtype=np.float32)
+    out[:hc, :wc] = up
+    return out
+
+
 def compute_dense_flow(prev_gray: np.ndarray, next_gray: np.ndarray) -> np.ndarray:
-    """Computes dense optical flow (cv2 Farneback on Mac, vectorized Lucas-Kanade fallback)."""
+    """Computes dense optical flow (cv2 Farneback on Mac, vectorized pure-NumPy block flow on CI)."""
     try:
         import cv2  # type: ignore
 
         flow = cv2.calcOpticalFlowFarneback(prev_gray, next_gray, None, 0.5, 3, 15, 3, 5, 1.2, 0)
         return flow.astype(np.float32)
     except (ImportError, RuntimeError, AttributeError, ValueError):
-        p0, p1 = prev_gray.astype(np.float32), next_gray.astype(np.float32)
-        ix = np.diff(p0, axis=1, prepend=p0[:, :1])
-        iy = np.diff(p0, axis=0, prepend=p0[:1, :])
-        it = p1 - p0
-        denom = ix * ix + iy * iy + 12.0
-        u = -(ix * it) / denom
-        v = -(iy * it) / denom
-        return np.stack([u, v], axis=-1).astype(np.float32)
+        return _numpy_block_flow(prev_gray, next_gray)
 
 
 def compute_ssim(a_gray: np.ndarray, b_gray: np.ndarray) -> float:
@@ -146,13 +171,41 @@ def compute_camera_compensated_residual_flow(
         flow = compute_dense_flow(warped_p0, p1)
         mag = np.sqrt(flow[:, :, 0] ** 2 + flow[:, :, 1] ** 2)
     except ImportError:
-        flow = compute_dense_flow(p0, p1)
-        # Subtract median global flow vector as zero-cv2 camera compensation fallback
-        u_med = float(np.median(flow[:, :, 0]))
-        v_med = float(np.median(flow[:, :, 1]))
-        mag = np.sqrt((flow[:, :, 0] - u_med) ** 2 + (flow[:, :, 1] - v_med) ** 2)
-        valid_mask = np.ones((target_h, target_w), dtype=bool)
-        method = "median_sub"
+        # Pure-NumPy subpixel 2D FFT Phase Correlation + affine PIL warp (zero cv2 required on Linux CI)
+        f0 = np.fft.fft2(p0.astype(np.float32) - float(p0.mean()))
+        f1 = np.fft.fft2(p1.astype(np.float32) - float(p1.mean()))
+        cross = f0 * np.conj(f1)
+        cross /= np.maximum(np.abs(cross), 1e-8)
+        corr = np.abs(np.fft.ifft2(cross))
+        py, px = np.unravel_index(int(np.argmax(corr)), corr.shape)
+        py_i, px_i = int(py), int(px)
+        ly, ry = (py_i - 1) % target_h, (py_i + 1) % target_h
+        lx, rx = (px_i - 1) % target_w, (px_i + 1) % target_w
+        den_y = float(corr[ly, px_i] - 2.0 * corr[py_i, px_i] + corr[ry, px_i])
+        den_x = float(corr[py_i, lx] - 2.0 * corr[py_i, px_i] + corr[py_i, rx])
+        sub_dy = float(np.clip(0.5 * (corr[ly, px_i] - corr[ry, px_i]) / (den_y if abs(den_y) > 1e-6 else -1.0), -0.5, 0.5))
+        sub_dx = float(np.clip(0.5 * (corr[py_i, lx] - corr[py_i, rx]) / (den_x if abs(den_x) > 1e-6 else -1.0), -0.5, 0.5))
+        dy = (py_i if py_i <= target_h // 2 else py_i - target_h) + sub_dy
+        dx = (px_i if px_i <= target_w // 2 else px_i - target_w) + sub_dx
+
+        p0_im = Image.fromarray(p0, mode="L")
+        cand_neg = np.asarray(p0_im.transform((target_w, target_h), Image.Transform.AFFINE, (1.0, 0.0, dx, 0.0, 1.0, dy), resample=Image.Resampling.BILINEAR), dtype=np.uint8)
+        cand_pos = np.asarray(p0_im.transform((target_w, target_h), Image.Transform.AFFINE, (1.0, 0.0, -dx, 0.0, 1.0, -dy), resample=Image.Resampling.BILINEAR), dtype=np.uint8)
+        my = round(abs(dy)) + 8
+        mx = round(abs(dx)) + 8
+        if my * 2 >= target_h or mx * 2 >= target_w:
+            aligned_p0 = p0
+            valid_mask = np.ones((target_h, target_w), dtype=bool)
+        else:
+            mad_neg = float(np.abs(cand_neg[my:-my, mx:-mx].astype(np.float32) - p1[my:-my, mx:-mx].astype(np.float32)).mean())
+            mad_pos = float(np.abs(cand_pos[my:-my, mx:-mx].astype(np.float32) - p1[my:-my, mx:-mx].astype(np.float32)).mean())
+            aligned_p0 = cand_neg if mad_neg <= mad_pos else cand_pos
+            valid_mask = np.zeros((target_h, target_w), dtype=bool)
+            valid_mask[my:-my, mx:-mx] = True
+
+        flow = compute_dense_flow(aligned_p0, p1)
+        mag = np.sqrt(flow[:, :, 0] ** 2 + flow[:, :, 1] ** 2)
+        method = "fft_phase_corr"
 
     if not np.any(valid_mask):
         return {
@@ -376,6 +429,35 @@ def audit_and_repair_shot(
     return {"initial": initial, "repair": repair_info, "final": final_audit, "encoder": encoder}
 
 
+def _decode_mp4_frames_ffmpeg(mp4_path: Path) -> list[np.ndarray]:
+    """Cross-platform MP4 RGB24 decoder via ffprobe + ffmpeg (zero cv2 required)."""
+    ffmpeg = get_ffmpeg_bin()
+    ffprobe = get_ffprobe_bin()
+    if not ffmpeg or not ffprobe:
+        raise RuntimeError("ffmpeg and ffprobe are required to audit MP4 video without cv2.")
+    pr = subprocess.run(
+        [ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", str(mp4_path)],
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    st = (json.loads(pr.stdout or "{}").get("streams") or [{}])[0]
+    w, h = int(st.get("width") or 0), int(st.get("height") or 0)
+    if w <= 0 or h <= 0:
+        raise RuntimeError(f"Could not determine MP4 dimensions for {mp4_path}")
+    dec = subprocess.run(
+        [ffmpeg, "-v", "error", "-i", str(mp4_path), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+        capture_output=True, timeout=45, check=False,
+    )
+    if dec.returncode != 0:
+        raise RuntimeError(f"ffmpeg decode failed for {mp4_path}")
+    frame_bytes = w * h * 3
+    raw = dec.stdout
+    n_frames = len(raw) // frame_bytes
+    return [
+        np.frombuffer(raw[i * frame_bytes:(i + 1) * frame_bytes], dtype=np.uint8).reshape((h, w, 3)).copy()
+        for i in range(n_frames)
+    ]
+
+
 def verify_mp4_non_rigid_motion(
     mp4_path: Path,
     *,
@@ -383,20 +465,24 @@ def verify_mp4_non_rigid_motion(
     min_spatial_entropy: float = MIN_SPATIAL_MOTION_ENTROPY,
 ) -> dict[str, Any]:
     """Decodes an MP4 file and runs the Homography-Subtracted Non-Rigid Motion Verifier."""
-    import cv2  # type: ignore
-
-    cap = cv2.VideoCapture(str(mp4_path))
-    if not cap.isOpened():
-        raise RuntimeError(f"Could not open video for motion audit: {mp4_path}")
     frames: list[np.ndarray] = []
     try:
-        while True:
-            ok, bgr = cap.read()
-            if not ok:
-                break
-            frames.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-    finally:
-        cap.release()
+        import cv2  # type: ignore
+
+        cap = cv2.VideoCapture(str(mp4_path))
+        if not cap.isOpened():
+            raise RuntimeError(f"Could not open video for motion audit: {mp4_path}")
+        try:
+            while True:
+                ok, bgr = cap.read()
+                if not ok:
+                    break
+                frames.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+        finally:
+            cap.release()
+    except ImportError:
+        frames = _decode_mp4_frames_ffmpeg(mp4_path)
+
     return audit_frame_sequence(
         frames,
         require_non_rigid_motion=True,
