@@ -27,6 +27,7 @@ MODEL_ALIASES: dict[str, str] = {
     "sdxl-turbo": "sdxl-turbo-local",
     "instruct-pix2pix": "instruct-pix2pix-local",
     "flux-schnell": "flux-1-schnell-local",
+    "ltx-video": "ltx-video-2b",
     "htdemucs": "htdemucs-vocal",
     "rhenium-instant-director": "rhenium-cinema-stack",
 }
@@ -117,6 +118,21 @@ PINNED_MANIFESTS: dict[str, dict[str, Any]] = {
         "kind": "video",
         "repo": "stabilityai/sdxl-turbo",
         "depends_on": "sdxl-turbo-local",
+    },
+    "ltx-video-2b": {
+        "name": "LTX-Video 2B",
+        "kind": "video",
+        "repo": "Lightricks/LTX-Video",
+        "variant": "bf16",
+        "files": [
+            "model_index.json",
+            "scheduler/scheduler_config.json",
+            "tokenizer/spiece.model",
+            "tokenizer/tokenizer_config.json",
+            "text_encoder/config.json",
+            "vae/config.json",
+            "transformer/config.json",
+        ],
     },
 }
 

@@ -9,6 +9,7 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
     private var backendProcess: Process?
     private let port: Int = 8420
     private let nativeBridgeName: NSString = "rheniumNative"
+    private let saveFileActionLiteral: StaticString = "save_file"
     private lazy var sessionToken: String = RheniumAppDelegate.generateToken()
 
     private static func generateToken() -> String {
@@ -155,12 +156,68 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
         NSApp.mainMenu = mainMenu
     }
 
-    private func stagingDirectoryURL() -> URL {
+    private func appSupportRheniumRoot() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = appSupport.appendingPathComponent("Rhenium", isDirectory: true)
-            .appendingPathComponent("staging", isDirectory: true)
+        return appSupport.appendingPathComponent("Rhenium", isDirectory: true)
+    }
+
+    private func stagingDirectoryURL() -> URL {
+        let dir = appSupportRheniumRoot().appendingPathComponent("staging", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    private func resolveManagedSourceURL(_ rawPath: String) -> URL? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.contains("\0") || trimmed.contains("..") {
+            return nil
+        }
+        let rootURL = appSupportRheniumRoot().resolvingSymlinksInPath()
+        let rootPath = rootURL.path
+        let candidate: URL
+        if trimmed.hasPrefix("/") {
+            candidate = URL(fileURLWithPath: trimmed).resolvingSymlinksInPath()
+        } else {
+            candidate = rootURL.appendingPathComponent(trimmed).resolvingSymlinksInPath()
+        }
+        let candPath = candidate.path
+        guard candPath.hasPrefix(rootPath + "/"),
+              FileManager.default.fileExists(atPath: candPath) else {
+            return nil
+        }
+        return candidate
+    }
+
+    private func openNativeSavePanel(sourcePath: String, suggestedName: String) {
+        guard let srcURL = resolveManagedSourceURL(sourcePath) else {
+            let errJS = "window.dispatchEvent(new CustomEvent('rhenium:file-saved', { detail: { ok: false, error: 'Invalid managed source path.' } }));"
+            DispatchQueue.main.async { self.webView.evaluateJavaScript(errJS, completionHandler: nil) }
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let panel = NSSavePanel()
+            panel.canCreateDirectories = true
+            panel.nameFieldStringValue = suggestedName.isEmpty ? srcURL.lastPathComponent : suggestedName
+            panel.beginSheetModal(for: self.window) { response in
+                guard response == .OK, let destURL = panel.url else { return }
+                var payload: [String: Any] = ["ok": false, "dest_path": destURL.path]
+                do {
+                    if FileManager.default.fileExists(atPath: destURL.path) {
+                        try FileManager.default.removeItem(at: destURL)
+                    }
+                    try FileManager.default.copyItem(at: srcURL, to: destURL)
+                    payload = ["ok": true, "dest_path": destURL.path, "filename": destURL.lastPathComponent]
+                } catch {
+                    payload = ["ok": false, "error": error.localizedDescription]
+                }
+                if let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+                   let jsonStr = String(data: data, encoding: .utf8) {
+                    let js = "window.dispatchEvent(new CustomEvent('rhenium:file-saved', { detail: \(jsonStr) }));"
+                    self.webView.evaluateJavaScript(js, completionHandler: nil)
+                }
+            }
+        }
     }
 
     private func sanitizeFilename(_ name: String) -> String {
@@ -223,6 +280,9 @@ final class RheniumAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, W
         if action == "pick_files" {
             let multiple = (body["multiple"] as? Bool) ?? true
             openNativeFilePicker(multiple: multiple)
+        } else if action == "\(saveFileActionLiteral)", let sourcePath = body["source_path"] as? String {
+            let suggestedName = (body["suggested_name"] as? String) ?? ""
+            openNativeSavePanel(sourcePath: sourcePath, suggestedName: suggestedName)
         }
     }
 

@@ -28,9 +28,11 @@ from typing import Any
 
 from rhenium_stack import (
     cartographic_engine,
+    director_visual_ir,
     mlx_image_engine,
     narrative_compiler,
     neural_tts,
+    video_dit_engine,
 )
 from rhenium_stack.ffmpeg_env import get_ffmpeg_bin, get_ffprobe_bin
 from rhenium_stack.neural_image_ensemble import unload_neural_memory
@@ -182,7 +184,26 @@ def _encode_scene_clip(
     w: int,
     h: int,
     fps: int,
+    last_key_png: Path | None = None,
+    scene_ir: Any | None = None,
 ) -> Path:
+    if last_key_png is not None and last_key_png.is_file() and scene_ir is not None:
+        from rhenium_stack.world_contracts import MotionSpec, ShotSpec
+
+        proxy_dir = key_png.parent / f"proxy_{key_png.stem}"
+        proxy = director_visual_ir.render_3d_proxy(scene_ir, proxy_dir, width=min(w, 512), height=min(h, 288))
+        shot = ShotSpec(
+            shot_id=key_png.stem,
+            index=0,
+            start_sec=0.0,
+            end_sec=seg_dur,
+            scene_ir=scene_ir,
+            first_frame_prompt_en=scene_ir.visual_prompt_en,
+            last_frame_prompt_en=scene_ir.visual_prompt_en,
+            motion=MotionSpec(actor_motion={"velocity_mps": 1.1}),
+        )
+        video_dit_engine.render_shot_motion(shot, key_png, last_key_png, Path(proxy["depth_png"]), seg_mp4, fps=fps)
+        return seg_mp4
     n_frames = max(12, round(seg_dur * fps))
     zp = _zoompan_expr(camera, n_frames, w, h, fps)
     # Pre-scale image slightly oversized for smooth subpixel Ken Burns zoompan

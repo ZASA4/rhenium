@@ -28,9 +28,12 @@ from typing import Any, AsyncIterator, Callable
 import httpx
 
 from rhenium_stack import atomic_model_store, cartographic_engine, cinema_video_stack, memory_governor, neural_image_ensemble, neural_tts
+from rhenium_stack.blackboard_os import BlackboardOS
 from rhenium_stack.ffmpeg_env import get_ffmpeg_bin, get_ffprobe_bin
 from rhenium_stack.media_downloader import sanitize_media_filename
-from rhenium_stack.precision_gate import sanitize_title
+from rhenium_stack.memory_vault import MemoryVault
+from rhenium_stack.precision_gate import sanitize_title, strip_internal_directive_wrappers
+from rhenium_stack.world_contracts import SceneGraphIR
 
 from . import db, paths, video_director
 
@@ -982,16 +985,52 @@ def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = 
     if not auto_bootstrap:
         precheck(resolved_catalog_id, start_frame, end_frame, prompt=prompt)
 
+    clean_user_prompt = strip_internal_directive_wrappers(prompt)
+    clean_conv_title = sanitize_title(clean_user_prompt, clean_user_prompt)
+    conv_id = (conversation_id or "").strip() or db.new_id("chat")
+
+    vault = MemoryVault(vault_dir=paths.DATA_DIR)
+    prior_thread = vault.get_media_thread_state(conv_id)
+    bb = BlackboardOS(vault_dir=paths.DATA_DIR)
+    if prior_thread and prior_thread.get("scene_ir"):
+        prev_ir = SceneGraphIR.model_validate(prior_thread["scene_ir"])
+        prefs = vault.get_media_learning_preferences(kind=spec["kind"], limit=3)
+        scene_ir, _ = bb.evolve_scene(prev_ir, clean_user_prompt, preferences=prefs[0] if prefs else None)
+        vault.record_media_learning(spec["kind"], style=f"{scene_ir.optics.realism_mode} | v{scene_ir.version}", aspect=aspect, motion=safe_cam, prompt_sample=clean_user_prompt)
+    else:
+        bb_state = bb.run_session(clean_user_prompt, camera_style=safe_cam, seed=used_seed)
+        assert bb_state.scene_ir is not None
+        scene_ir = bb_state.scene_ir
+
+    vault.upsert_media_thread(
+        conv_id,
+        title=clean_conv_title,
+        media_kind=spec["kind"],
+        user_prompt=clean_user_prompt,
+        world_bible_id=scene_ir.bible_id or "",
+        scene_ir=scene_ir.model_dump(),
+    )
+    existing_conv = db.get_conversation(conv_id)
+    tree = dict(existing_conv.get("tree") or {}) if existing_conv else {"messages": [], "projectId": None}
+    msgs = list(tree.get("messages") or [])
+    msgs.append({"id": db.new_id("msg"), "role": "user", "content": clean_user_prompt, "createdAt": int(time.time() * 1000)})
+    tree["messages"] = msgs
+    db.upsert_conversation(conv_id, existing_conv["title"] if existing_conv else clean_conv_title, tree)
+
     job_id = db.new_id("vidjob")
     _JOBS[job_id] = {
-        "job_id": job_id, "prompt": prompt.strip(), "model_id": resolved_catalog_id,
+        "job_id": job_id, "prompt": clean_user_prompt, "user_prompt": clean_user_prompt, "title": clean_conv_title,
+        "model_id": resolved_catalog_id,
         "requested_engine_id": model_id,
         "auto_bootstrap": bool(auto_bootstrap),
         "director_plan": director_plan,
+        "scene_ir": scene_ir.model_dump(),
+        "scene_ir_version": scene_ir.version,
+        "world_bible_id": scene_ir.bible_id,
         "aspect": aspect if aspect in ASPECT_DIMENSIONS else "16:9",
         "camera": safe_cam, "start_frame": start_frame, "end_frame": end_frame, "seed": used_seed,
         "seed_lock": seed_lock, "duration_sec": clamped_duration, "fps": safe_fps,
-        "motion": max(0.0, min(float(motion), 1.0)), "conversation_id": conversation_id, "take_number": take_number,
+        "motion": max(0.0, min(float(motion), 1.0)), "conversation_id": conv_id, "take_number": take_number,
         "extend_from": extend_from, "voice_id": voice_id or neural_tts.DEFAULT_VOICE_ID,
         "scene_beats": director_plan["scene_beats"] if director_plan else plan["scene_beats"],
         "framepack": director_plan["framepack"] if director_plan else video_director.compute_framepack_memory_schedule(clamped_duration, safe_fps),
@@ -1341,9 +1380,15 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
     cin_res = job.get("cinema_result") or {}
     actual_w = int(actual_probe.get("width") or img_res.get("width") or w)
     actual_h = int(actual_probe.get("height") or img_res.get("height") or h)
+    clean_user_prompt = strip_internal_directive_wrappers(job.get("user_prompt") or job["prompt"])
+    clean_title = str(job.get("title") or sanitize_title(clean_user_prompt, clean_user_prompt))
     meta = {
         "media_domain": "generated_image" if spec["kind"] == "image" else "generated_video",
         "model_id": job["model_id"], "requested_engine_id": job.get("requested_engine_id", job["model_id"]),
+        "title": clean_title,
+        "user_prompt": clean_user_prompt,
+        "scene_ir_version": job.get("scene_ir_version", 1),
+        "world_bible_id": job.get("world_bible_id"),
         "is_neural": True,
         "render_mode": img_res.get("mode") or ("cinema_stack" if is_cinema else "neural"),
         "tier_label": (
@@ -1367,7 +1412,34 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
         "pq_verified": bool((pq_seal or {}).get("valid") or pqc_cred),
         "size_bytes": out_path.stat().st_size,
     }
-    media = db.add_media(spec["kind"], out_path.name, clean_label, meta, job["conversation_id"])
+    media = db.add_media(spec["kind"], out_path.name, clean_user_prompt, meta, job["conversation_id"])
+    if job.get("conversation_id"):
+        cid = str(job["conversation_id"])
+        vault = MemoryVault(vault_dir=paths.DATA_DIR)
+        vault.upsert_media_thread(
+            cid,
+            title=clean_title,
+            media_kind=spec["kind"],
+            user_prompt="",
+            assistant_summary=f"Generated {spec['kind']} v{job.get('scene_ir_version', 1)} ({meta['tier_label']}): {clean_user_prompt[:160]}",
+            world_bible_id=str(job.get("world_bible_id") or ""),
+            scene_ir=job.get("scene_ir"),
+            media_id=media["id"],
+        )
+        existing_conv = db.get_conversation(cid)
+        if existing_conv:
+            tree = dict(existing_conv.get("tree") or {})
+            msgs = list(tree.get("messages") or [])
+            msgs.append({
+                "id": db.new_id("msg"),
+                "role": "assistant",
+                "content": f"{meta['tier_label']} · v{job.get('scene_ir_version', 1)}",
+                "createdAt": int(time.time() * 1000),
+                "variants": [{"branchId": db.new_id("br"), "content": f"{meta['tier_label']} · v{job.get('scene_ir_version', 1)}", "thinkingSteps": [], "modelName": meta["tier_label"], "savedMedia": media}],
+                "activeVariant": 0,
+            })
+            tree["messages"] = msgs
+            db.upsert_conversation(cid, existing_conv["title"], tree)
     job["status"], job["progress"], job["media"] = "completed", 100, media
     yield _sse("done", {"job_id": job_id, "progress": 100, "media": media})
 

@@ -225,12 +225,19 @@ export interface MediaItem {
   media_type?: "download" | "video" | "image" | "no_music" | "file";
   media_domain?: "downloads" | "generated_video" | "generated_image" | "files";
   file_name: string;
+  managed_rel_path?: string;
   content_sha256?: string;
   url: string;
   legacy_url?: string;
   prompt: string;
+  title?: string;
+  user_prompt?: string;
   meta: {
     model_id?: string;
+    title?: string;
+    user_prompt?: string;
+    scene_ir_version?: number;
+    world_bible_id?: string;
     source?: string;
     media_type?: string;
     media_subkind?: string;

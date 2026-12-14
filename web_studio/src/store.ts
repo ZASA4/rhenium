@@ -222,6 +222,7 @@ interface RheniumStore {
   editAndResendUserMessage: (userMessageId: string, newContent: string) => Promise<void>;
   selectMessageVariant: (messageId: string, index: number) => void;
   openArtifact: (artifact: ArtifactItem) => void;
+  continueMediaInChat: (item: MediaItem) => Promise<void>;
 
   // Media & Model Hub actions
   pullOllamaModel: (tag: string) => Promise<void>;
@@ -578,6 +579,26 @@ export const useStore = create<RheniumStore>((set, get) => ({
     set({ contextPanel: { kind: "artifact", artifact } });
   },
 
+  continueMediaInChat: async (item) => {
+    if (item.conversation_id) {
+      await get().selectConversation(item.conversation_id);
+      set({
+        activeNav: "chats",
+        composerMode: item.kind === "video" ? "video" : item.kind === "image" ? "image" : "chat",
+        activeVideoItem: item.kind === "video" ? item : get().activeVideoItem,
+        activeImageItem: item.kind === "image" ? item : get().activeImageItem,
+        contextPanel: { kind: "video", mediaId: item.id },
+      });
+      return;
+    }
+    set({
+      activeNav: "chats",
+      composerMode: item.kind === "video" ? "video" : item.kind === "image" ? "image" : "chat",
+      composerDraft: item.user_prompt || item.prompt || "",
+      contextPanel: { kind: "video", mediaId: item.id },
+    });
+  },
+
   generateInstantVideo: async (promptOverride) => {
     const p = (promptOverride || get().lastMediaPrompt || get().composerDraft || "Cinematic scene").trim();
     set({ videoModelId: "rhenium-cinema-stack", videoJobStatus: null });
@@ -700,11 +721,13 @@ export const useStore = create<RheniumStore>((set, get) => ({
               conversation_id: state.activeConversationId,
             };
       try {
-        const job = await apiJson<{ job_id: string; segment_count?: number; plan_label?: string }>(endpoint, {
+        const job = await apiJson<{ job_id: string; conversation_id?: string; segment_count?: number; plan_label?: string }>(endpoint, {
           method: "POST",
           body: JSON.stringify(payload),
         });
+        const jobCid = job.conversation_id || state.activeConversationId;
         set({
+          activeConversationId: jobCid ?? null,
           videoJobStatus: {
             jobId: job.job_id,
             progress: 5,
@@ -752,6 +775,9 @@ export const useStore = create<RheniumStore>((set, get) => ({
                 activePlaybackToken: s.activePlaybackToken + 1,
                 contextPanel: { kind: "video", mediaId: med.id },
               }));
+              apiJson<{ conversations: ConversationSummary[] }>("/api/conversations")
+                .then((cr) => set({ conversations: cr.conversations }))
+                .catch(() => {});
             } else if (ev === "error") {
               set({
                 videoJobStatus: {

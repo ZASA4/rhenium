@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Archive,
+  ChatCircleText,
+  Check,
+  Copy,
   DownloadSimple,
-  FilmStrip,
-  Image as ImageIcon,
+  Eye,
+  FolderOpen,
   LinkSimple,
-  Play,
   ShieldCheck,
-  Shuffle,
   Star,
   Trash,
   UploadSimple,
@@ -17,6 +18,7 @@ import {
 import { t } from "../i18n";
 import { apiJson, mediaUrl, streamPostSSE, ApiError } from "../lib/api";
 import { claimPlayback, registerMedia } from "../lib/mediaSessionController";
+import { saveMediaToFolder } from "../lib/nativeSave";
 import { downloadAuthenticatedZipBundle } from "./ContextPanel";
 import { useStore } from "../store";
 import type { MediaItem } from "../types";
@@ -78,6 +80,7 @@ export function LibraryView() {
     deleteMediaItem,
     exportVideo,
     openArtifact,
+    continueMediaInChat,
     setContextPanel,
     setActiveNav,
     stopAllMedia,
@@ -85,6 +88,7 @@ export function LibraryView() {
 
   const [filter, setFilter] = useState<"all" | "downloads" | "generated_video" | "generated_image" | "files" | "favorites">("all");
   const [previewItem, setPreviewItem] = useState<MediaItem | null>(null);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [urlInput, setUrlInput] = useState("");
   const [safariCookies, setSafariCookies] = useState(false);
   const [probing, setProbing] = useState(false);
@@ -391,11 +395,11 @@ export function LibraryView() {
             {filtered.map((item) => (
               <div
                 key={item.id}
-                className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] overflow-hidden flex flex-col"
+                className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-elevated)] overflow-hidden group relative"
               >
                 <div
                   onClick={() => handleOpen(item)}
-                  className="relative aspect-video bg-[var(--surface-subtle)] flex items-center justify-center overflow-hidden cursor-pointer group"
+                  className="relative aspect-video bg-[var(--surface-subtle)] flex items-center justify-center overflow-hidden cursor-pointer"
                 >
                   {item.kind === "video" ? (
                     <video
@@ -410,7 +414,7 @@ export function LibraryView() {
                     <img
                       key={`${item.id}-${item.content_sha256 ?? item.created_at}`}
                       src={mediaUrl(item.url)}
-                      alt={item.prompt}
+                      alt={item.user_prompt || item.prompt}
                       className="w-full h-full object-cover"
                     />
                   ) : (
@@ -423,93 +427,62 @@ export function LibraryView() {
                       </span>
                     </div>
                   )}
+
+                  {/* Minimalist Museum-Grade Outer Card: ONLY favorite star + subtle icon actions on hover */}
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       void toggleFavoriteMedia(item.id, !item.favorite);
                     }}
-                    className="absolute top-2 end-2 h-7 w-7 rounded-full border border-[var(--border-hairline)] bg-[var(--bg)]/90 text-[var(--text)] flex items-center justify-center cursor-pointer"
+                    title={lang === "ar" ? "تفضيل" : "Favorite"}
+                    className="absolute top-2 end-2 h-7 w-7 rounded-full border border-[var(--border-hairline)] bg-[var(--bg)]/85 text-[var(--text)] flex items-center justify-center cursor-pointer"
                   >
                     <Star size={14} weight={item.favorite ? "fill" : "regular"} />
                   </button>
-                  <span className="absolute bottom-2 start-2 rounded-md border border-[var(--border-hairline)] bg-[var(--bg)]/90 text-[var(--text)] px-1.5 py-0.5 text-[10.5px] inline-flex items-center gap-1">
-                    {item.kind === "video" ? <FilmStrip size={11} /> : <ImageIcon size={11} />}
-                    <span>{item.kind === "video" ? "MP4" : item.kind === "image" ? "PNG" : "FILE"}</span>
-                    {item.meta.pq_verified && <ShieldCheck size={11} weight="fill" className="text-emerald-600 dark:text-emerald-400" />}
-                    {item.meta.tier_label ? <span className="opacity-75">· {item.meta.tier_label}</span> : null}
-                  </span>
-                </div>
 
-                <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
-                  <div className="flex items-start justify-between gap-1.5">
-                    <div className="text-[13px] font-medium line-clamp-2 bidi-auto">{item.prompt}</div>
-                    {item.meta.pq_verified && (
-                      <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-1.5 py-0.5 text-[10px] font-mono shrink-0">
-                        PQ ✓
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Uniform Open, Remix, Export/Zip, Delete actions */}
-                  <div className="grid grid-cols-4 gap-1 text-[11.5px]">
+                  <div className="absolute bottom-2 end-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                     <button
                       type="button"
-                      onClick={() => handleOpen(item)}
-                      className="h-7 rounded-md bg-[var(--secondary)] hover:opacity-85 inline-flex items-center justify-center gap-1 cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpen(item);
+                      }}
+                      title={t(lang, "open")}
+                      className="h-7 w-7 rounded-full border border-[var(--border-hairline)] bg-[var(--bg)]/90 text-[var(--text)] flex items-center justify-center cursor-pointer"
                     >
-                      <Play size={11} weight="fill" />
-                      <span>{t(lang, "open")}</span>
+                      <Eye size={13} />
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleRemix(item)}
-                      className="h-7 rounded-md border border-[var(--border-hairline)] hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1 cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void saveMediaToFolder(item);
+                      }}
+                      title={lang === "ar" ? "حفظ في ملف..." : "Save to Folder…"}
+                      className="h-7 w-7 rounded-full border border-[var(--border-hairline)] bg-[var(--bg)]/90 text-[var(--text)] flex items-center justify-center cursor-pointer"
                     >
-                      <Shuffle size={11} />
-                      <span>{t(lang, "remix")}</span>
+                      <FolderOpen size={13} />
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleExport(item)}
-                      title={item.kind === "file" ? "Export Bundle (.zip)" : (lang === "ar" ? "تصدير نسخة" : "Export Copy")}
-                      className="h-7 rounded-md border border-[var(--border-hairline)] hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1 cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void deleteMediaItem(item.id);
+                      }}
+                      title={lang === "ar" ? "حذف نهائي" : "Delete"}
+                      className="h-7 w-7 rounded-full border border-[var(--border-hairline)] bg-[var(--bg)]/90 text-[var(--text)] hover:text-red-500 flex items-center justify-center cursor-pointer"
                     >
-                      {item.kind === "file" ? <Archive size={11} /> : <DownloadSimple size={11} />}
-                      <span>{item.kind === "file" ? ".zip" : (lang === "ar" ? "تصدير" : "Export")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void deleteMediaItem(item.id)}
-                      title={lang === "ar" ? "حذف نهائي" : "Delete Permanently"}
-                      className="h-7 rounded-md border border-[var(--border-hairline)] hover:text-red-500 hover:bg-[var(--surface-subtle)] inline-flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <Trash size={11} />
-                      <span>{lang === "ar" ? "حذف نهائي" : "Delete"}</span>
+                      <Trash size={13} />
                     </button>
                   </div>
-                  {item.kind === "video" && (
-                    <button
-                      type="button"
-                      disabled={isolatingId === item.id}
-                      onClick={() => void handleRemoveMusic(item)}
-                      className="w-full h-7 rounded-md border border-[var(--border-hairline)] hover:bg-[var(--surface-subtle)] text-[11.5px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <Waveform size={12} />
-                      <span>
-                        {isolatingId === item.id
-                          ? (lang === "ar" ? "جاري عزل الصوت..." : "Isolating Vocals…")
-                          : (lang === "ar" ? "حذف الموسيقى / Remove Music" : "Remove Music / حذف الموسيقى")}
-                      </span>
-                    </button>
-                  )}
                 </div>
               </div>
             ))}
           </div>
         )}
 
-        {/* In-App Gallery Media Player Modal */}
+        {/* Opened Lightbox Modal ONLY: Model Used, Full Clean Prompt, PQ Verified, Save to Folder, Continue in Chat */}
         {previewItem && (
           <div
             onClick={() => setPreviewItem(null)}
@@ -520,14 +493,23 @@ export function LibraryView() {
               className="w-full max-w-3xl rounded-2xl border border-[var(--border-strong)] bg-[var(--bg)] overflow-hidden shadow-2xl"
             >
               <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[14px] font-semibold truncate bidi-auto">{previewItem.prompt}</div>
-                  <div className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
-                    {previewItem.meta.quality ? `${previewItem.meta.quality} · ` : ""}
+                <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                  <span className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] font-mono">
+                    {previewItem.meta.tier_label || previewItem.meta.model_id || (previewItem.kind === "video" ? "MP4" : "PNG")}
+                  </span>
+                  {previewItem.meta.pq_verified && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 text-[10.5px] font-mono">
+                      <ShieldCheck size={11} weight="fill" />
+                      <span>PQ Verified ✓</span>
+                    </span>
+                  )}
+                  <span className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+                    {previewItem.meta.width && previewItem.meta.height ? `${previewItem.meta.width}×${previewItem.meta.height} · ` : ""}
+                    {previewItem.meta.duration_sec ? `${previewItem.meta.duration_sec}s · ` : ""}
                     {previewItem.meta.size_bytes
                       ? `${(previewItem.meta.size_bytes / (1024 * 1024)).toFixed(2)} MB`
                       : previewItem.file_name}
-                  </div>
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -537,20 +519,57 @@ export function LibraryView() {
                   <X size={16} />
                 </button>
               </div>
-              <div className="bg-[var(--surface-subtle)] flex items-center justify-center max-h-[65vh]">
+              <div className="bg-[var(--surface-subtle)] flex items-center justify-center max-h-[55vh]">
                 {previewItem.kind === "video" ? (
                   <LibraryModalVideo item={previewItem} />
                 ) : (
                   <img
                     key={`${previewItem.id}-${previewItem.content_sha256 ?? previewItem.created_at}`}
                     src={mediaUrl(previewItem.url)}
-                    alt={previewItem.prompt}
-                    className="w-full max-h-[65vh] object-contain"
+                    alt={previewItem.user_prompt || previewItem.prompt}
+                    className="w-full max-h-[55vh] object-contain"
                   />
                 )}
               </div>
+              <div className="px-4 py-2.5 border-t border-[var(--border-hairline)] bg-[var(--surface-elevated)] flex items-start justify-between gap-2">
+                <p className="text-[12.5px] text-[var(--text)] m-0 leading-relaxed bidi-auto">
+                  {previewItem.user_prompt || previewItem.prompt}
+                </p>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(previewItem.user_prompt || previewItem.prompt || "").catch(() => {});
+                    setCopiedPrompt(true);
+                    setTimeout(() => setCopiedPrompt(false), 1200);
+                  }}
+                  className="h-7 px-2 rounded-md border border-[var(--border-hairline)] text-[11px] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  {copiedPrompt ? <Check size={12} /> : <Copy size={12} />}
+                  <span>{copiedPrompt ? t(lang, "copied") : t(lang, "copy")}</span>
+                </button>
+              </div>
               <div className="px-4 py-3 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void saveMediaToFolder(previewItem)}
+                    className="h-8 px-3 rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FolderOpen size={13} />
+                    <span>{lang === "ar" ? "حفظ في مجلد..." : "Save to Folder…"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = previewItem;
+                      setPreviewItem(null);
+                      void continueMediaInChat(target);
+                    }}
+                    className="h-8 px-3 rounded-lg bg-[var(--secondary)] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ChatCircleText size={13} />
+                    <span>{lang === "ar" ? "متابعة وتطوير في المحادثة" : "Continue & Evolve in Chat"}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -559,7 +578,7 @@ export function LibraryView() {
                       setActiveNav("chats");
                       setContextPanel({ kind: "video", mediaId: target.id });
                     }}
-                    className="h-8 px-3 rounded-lg bg-[var(--secondary)] text-[12px] font-medium cursor-pointer"
+                    className="h-8 px-3 rounded-lg border border-[var(--border-hairline)] text-[12px] font-medium cursor-pointer"
                   >
                     {lang === "ar" ? "فتح في الاستوديو" : "Open in Studio"}
                   </button>
@@ -583,7 +602,7 @@ export function LibraryView() {
                     onClick={() => void handleExport(previewItem)}
                     className="h-8 px-3 rounded-lg border border-[var(--border-hairline)] text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <DownloadSimple size={13} />
+                    {previewItem.kind === "file" ? <Archive size={13} /> : <DownloadSimple size={13} />}
                     <span>{lang === "ar" ? "تصدير نسخة" : "Export Copy"}</span>
                   </button>
                 </div>

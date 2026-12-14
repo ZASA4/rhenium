@@ -156,6 +156,15 @@ class MemoryVault:
                     prompt_sample TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS media_thread_state (
+                    conversation_id TEXT PRIMARY KEY,
+                    media_kind TEXT NOT NULL DEFAULT 'image',
+                    world_bible_id TEXT NOT NULL DEFAULT '',
+                    scene_ir_json TEXT NOT NULL DEFAULT '{}',
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    latest_media_id TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             rcnt = conn.execute("SELECT COUNT(*) FROM generation_recipes").fetchone()[0]
@@ -678,3 +687,64 @@ class MemoryVault:
                 (clean_kind, limit),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def upsert_media_thread(
+        self,
+        conversation_id: str,
+        *,
+        title: str,
+        media_kind: str,
+        user_prompt: str,
+        assistant_summary: str = "",
+        world_bible_id: str = "",
+        scene_ir: dict[str, Any] | None = None,
+        media_id: str = "",
+    ) -> dict[str, Any]:
+        """Persists an Image/Video Studio thread into conversations, messages, FTS5, and SceneGraphIR state."""
+        now = datetime.now(UTC).isoformat()
+        with self._connect() as conn:
+            exists = conn.execute("SELECT id FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
+            if not exists:
+                conn.execute(
+                    "INSERT INTO conversations(id, account_id, title, created_at, updated_at) VALUES (?,NULL,?,?,?)",
+                    (conversation_id, title[:120] or "Media Studio", now, now),
+                )
+            else:
+                conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, conversation_id))
+
+            prev = conn.execute("SELECT revision FROM media_thread_state WHERE conversation_id = ?", (conversation_id,)).fetchone()
+            rev = (int(prev["revision"]) + 1) if prev else 1
+            if scene_ir and isinstance(scene_ir.get("version"), int):
+                rev = int(scene_ir["version"])
+            sc_json = json.dumps(scene_ir or {}, ensure_ascii=False)
+            conn.execute(
+                "INSERT OR REPLACE INTO media_thread_state(conversation_id, media_kind, world_bible_id, scene_ir_json, revision, latest_media_id, updated_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (conversation_id, media_kind, world_bible_id, sc_json, rev, media_id, now),
+            )
+        if user_prompt.strip():
+            self.add_message(conversation_id, "user", user_prompt.strip())
+        if assistant_summary.strip():
+            self.add_message(conversation_id, "assistant", assistant_summary.strip())
+        return {
+            "conversation_id": conversation_id,
+            "media_kind": media_kind,
+            "world_bible_id": world_bible_id,
+            "revision": rev,
+            "latest_media_id": media_id,
+            "scene_ir": scene_ir or {},
+        }
+
+    def get_media_thread_state(self, conversation_id: str) -> dict[str, Any] | None:
+        if not conversation_id:
+            return None
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM media_thread_state WHERE conversation_id = ?", (conversation_id,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        try:
+            d["scene_ir"] = json.loads(d.pop("scene_ir_json") or "{}")
+        except ValueError:
+            d["scene_ir"] = {}
+        return d

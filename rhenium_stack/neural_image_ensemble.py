@@ -210,7 +210,7 @@ def architect_image_prompt(
         eng = media_learner.enrich_prompt_with_taste(str(elevated.get("elevated_brief") or _fallback_english_prompt(user_prompt, mode)), kind="image")
         return {
             "mode": mode,
-            "english_prompt": eng[:600],
+            "english_prompt": eng[:2400],
             "overlay_text": overlay,
             "architect_model": "bilingual_anchor_fast",
         }
@@ -228,7 +228,7 @@ def architect_image_prompt(
             eng = media_learner.enrich_prompt_with_taste(translated, kind="image")
             return {
                 "mode": mode,
-                "english_prompt": eng[:600],
+                "english_prompt": eng[:2400],
                 "overlay_text": overlay,
                 "architect_model": "bilingual_anchor_fast",
             }
@@ -276,7 +276,7 @@ def architect_image_prompt(
                         eng = media_learner.enrich_prompt_with_taste(eng, kind="image")
                         return {
                             "mode": mode,
-                            "english_prompt": eng[:600],
+                            "english_prompt": eng[:2400],
                             "overlay_text": str(ov).strip() if ov else overlay,
                             "architect_model": chosen_model,
                         }
@@ -548,9 +548,16 @@ def generate_neural_image(
     progress_cb: Callable[[int, str], None] | None = None,
     backend_runner: Callable[..., Path] | None = None,
     manage_memory: bool = True,
+    scene_ir: Any | None = None,
 ) -> dict[str, Any]:
-    """Executes the 3-stage Neural Image Ensemble or Cartography v2 without fake cards."""
-    from rhenium_stack import cartographic_engine, mlx_image_engine
+    """Executes the 4-stage Neuro-Symbolic Neural Image Ensemble or Cartography v2 without fake cards."""
+    from rhenium_stack import (
+        aces_grading,
+        cartographic_engine,
+        micro_surgery,
+        mlx_image_engine,
+        synthesis_core,
+    )
     from rhenium_stack.silicon_governor import (
         acquire_metal_lease,
         evict_ollama_blocking,
@@ -598,12 +605,15 @@ def generate_neural_image(
         label = "Portrait Retouch (Img2Img)" if reference_image else model_id
         progress_cb(42, f"Stage 2/3: Running neural diffusion ({label})")
 
+    cond_pack = synthesis_core.compile_long_conditioning(arch["english_prompt"], scene_ir=scene_ir)
+    conditioned_prompt = cond_pack["t5_prompt"] if scene_ir is not None else arch["english_prompt"]
+
     out_path.parent.mkdir(parents=True, exist_ok=True)
     ctx = acquire_metal_lease("diffusion", required_gb=6.5) if (manage_memory and backend_runner is None) else contextlib.nullcontext()
     with ctx as lease:
         if backend_runner is not None:
             backend_runner(
-                prompt=arch["english_prompt"],
+                prompt=conditioned_prompt,
                 model_id=model_id,
                 weights_path=weights_path,
                 width=width,
@@ -614,7 +624,7 @@ def generate_neural_image(
             )
         elif model_id == "flux-1-schnell-local" and reference_image is None and mflux_available():
             mlx_image_engine.render_flux_schnell_mlx(
-                arch["english_prompt"],
+                conditioned_prompt,
                 width,
                 height,
                 seed,
@@ -628,13 +638,13 @@ def generate_neural_image(
                 else float(read_silicon_memory_telemetry()["mps_watermark_ratio"])
             )
             mlx_image_engine.render_sdxl_turbo_batch(
-                [{"prompt": arch["english_prompt"], "width": width, "height": height, "seed": seed, "out_path": str(out_path)}],
+                [{"prompt": conditioned_prompt, "width": width, "height": height, "seed": seed, "out_path": str(out_path)}],
                 weights_path,
                 watermark_ratio=wm,
             )
         else:
             _run_diffusers_image(
-                prompt=arch["english_prompt"],
+                prompt=conditioned_prompt,
                 model_id=model_id,
                 weights_path=weights_path,
                 width=width,
@@ -652,6 +662,15 @@ def generate_neural_image(
         with Image.open(out_path) as im:
             composited = composite_arabic_overlay(im, str(arch["overlay_text"]))
             composited.save(out_path, format="PNG")
+
+    if out_path.is_file() and backend_runner is None:
+        from PIL import Image
+
+        with Image.open(out_path) as raw_im:
+            surg_im, _ = micro_surgery.run_instance_micro_surgery(raw_im)
+            r_mode = scene_ir.optics.realism_mode if scene_ir is not None else "raw_documentary_realism"
+            graded_im, _ = aces_grading.apply_acescg_grade(surg_im, realism_mode=r_mode, seed=seed)
+            graded_im.save(out_path, format="PNG")
 
     unload_neural_memory()
     if out_path.is_file() and os.environ.get("RHENIUM_HEADLESS") != "1":

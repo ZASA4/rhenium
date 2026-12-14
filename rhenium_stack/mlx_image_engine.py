@@ -90,6 +90,45 @@ def _load_sdxl_turbo_uncensored(weights_path: Path, torch_dtype: Any) -> Any:
     return pipe
 
 
+def _encode_sdxl_long_prompt(pipe: Any, prompt: str, device: str) -> tuple[Any, Any]:
+    """Weighted Multi-Chunk CLIP Embedding Concatenation destroying the 76-token CLIP ceiling."""
+    import torch  # type: ignore
+
+    tok1, tok2 = pipe.tokenizer, pipe.tokenizer_2
+    enc1, enc2 = pipe.text_encoder, pipe.text_encoder_2
+    max_len = 75
+    ids1 = tok1(prompt, truncation=False, add_special_tokens=False).input_ids
+    ids2 = tok2(prompt, truncation=False, add_special_tokens=False).input_ids
+    n_chunks = max(1, (max(len(ids1), len(ids2)) + max_len - 1) // max_len)
+
+    chunk_embeds: list[Any] = []
+    pooled_list: list[Any] = []
+    bos1, eos1 = tok1.bos_token_id or 49406, tok1.eos_token_id or 49407
+    bos2, eos2 = tok2.bos_token_id or 49406, tok2.eos_token_id or 49407
+    pad1 = tok1.pad_token_id if tok1.pad_token_id is not None else eos1
+    pad2 = tok2.pad_token_id if tok2.pad_token_id is not None else eos2
+
+    for ci in range(n_chunks):
+        s, e = ci * max_len, (ci + 1) * max_len
+        c1 = [bos1, *ids1[s:e], eos1]
+        c1 += [pad1] * max(0, 77 - len(c1))
+        c2 = [bos2, *ids2[s:e], eos2]
+        c2 += [pad2] * max(0, 77 - len(c2))
+        t1 = torch.tensor([c1[:77]], device=device, dtype=torch.long)
+        t2 = torch.tensor([c2[:77]], device=device, dtype=torch.long)
+        o1 = enc1(t1, output_hidden_states=True)
+        o2 = enc2(t2, output_hidden_states=True)
+        h1 = o1.hidden_states[-2]
+        h2 = o2.hidden_states[-2]
+        weight = max(0.75, 1.0 - 0.04 * ci)
+        chunk_embeds.append(torch.cat([h1, h2], dim=-1) * weight)
+        pooled_list.append(o2[0])
+
+    prompt_embeds = torch.cat(chunk_embeds, dim=1)
+    pooled_prompt_embeds = torch.stack(pooled_list, dim=0).mean(dim=0)
+    return prompt_embeds, pooled_prompt_embeds
+
+
 def _execute_sdxl_batch_in_process(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     watermark = manifest.get("watermark_ratio")
     if watermark is not None:
@@ -116,19 +155,14 @@ def _execute_sdxl_batch_in_process(manifest: dict[str, Any]) -> list[dict[str, A
 
     results: list[dict[str, Any]] = []
     try:
-        # Phase 1: Encode all batch prompts with text encoders only (peak ~1.5 GB), then free them
+        # Phase 1: Encode all batch prompts with multi-chunk CLIP (destroys 76-token limit!), then free text encoders
         encoded_prompts: list[tuple[Any, Any]] = []
-        if hasattr(pipe, "encode_prompt") and hasattr(pipe, "text_encoder") and hasattr(pipe, "text_encoder_2"):
+        if hasattr(pipe, "tokenizer") and hasattr(pipe, "tokenizer_2") and hasattr(pipe, "text_encoder") and hasattr(pipe, "text_encoder_2"):
             pipe.text_encoder.to(device)
             pipe.text_encoder_2.to(device)
             with torch.inference_mode():
                 for task in tasks:
-                    pe, _, ppe, _ = pipe.encode_prompt(
-                        prompt=str(task["prompt"]),
-                        device=device,
-                        num_images_per_prompt=1,
-                        do_classifier_free_guidance=False,
-                    )
+                    pe, ppe = _encode_sdxl_long_prompt(pipe, str(task["prompt"]), device)
                     encoded_prompts.append((pe.detach().to("cpu"), ppe.detach().to("cpu")))
             pipe.text_encoder = None
             pipe.text_encoder_2 = None
@@ -138,7 +172,11 @@ def _execute_sdxl_batch_in_process(manifest: dict[str, Any]) -> list[dict[str, A
         else:
             pipe.to(device)
 
-        # Phase 2: Move ONLY UNet onto MPS (~4.8 GB) and run diffusion into latents
+        # Phase 2: Move ONLY UNet onto MPS (~4.8 GB) and apply dynamic LoRAs if specified
+        lora_adapters = list(manifest.get("lora_adapters") or [])
+        for la in lora_adapters:
+            with contextlib.suppress(Exception):
+                pipe.load_lora_weights(str(la["path"]))
         pipe.unet.to(device)
         if device == "mps":
             torch.mps.empty_cache()

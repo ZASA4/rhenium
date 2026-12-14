@@ -7,6 +7,7 @@ import {
   CaretDown,
   Check,
   DownloadSimple,
+  FolderOpen,
   Pause,
   Play,
   Repeat,
@@ -20,6 +21,7 @@ import {
 import { t } from "../i18n";
 import { apiJson, mediaUrl, ApiError } from "../lib/api";
 import { claimPlayback, registerMedia } from "../lib/mediaSessionController";
+import { saveMediaToFolder } from "../lib/nativeSave";
 import { useStore } from "../store";
 import type { MediaItem, VideoExportPreset } from "../types";
 
@@ -376,6 +378,14 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                     PQ Verified ✓
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={() => void saveMediaToFolder(item)}
+                  className="inline-flex items-center gap-1.5 h-7 px-3 rounded-lg bg-[var(--vs-primary)] text-[var(--vs-primary-fg)] text-[12px] font-medium cursor-pointer"
+                >
+                  <FolderOpen size={13} />
+                  <span>{lang === "ar" ? "حفظ في مجلد..." : "Save to Folder…"}</span>
+                </button>
                 <a
                   href={mediaUrl(item.url)}
                   download={item.file_name}
@@ -527,6 +537,14 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
               >
                 <UploadSimple size={13} />
                 <span>{lang === "ar" ? "+ مرجع" : "+ Attach Reference"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void saveMediaToFolder(item)}
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-[var(--vs-border)] text-[12px] hover:bg-[var(--vs-bg)] cursor-pointer"
+              >
+                <FolderOpen size={13} />
+                <span>{lang === "ar" ? "حفظ في مجلد..." : "Save to Folder…"}</span>
               </button>
               <button
                 type="button"

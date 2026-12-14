@@ -15,6 +15,7 @@ import {
   DownloadSimple,
   Eye,
   FileText,
+  FolderOpen,
   GitBranch,
   ListNumbers,
   LockSimple,
@@ -33,6 +34,7 @@ import { t } from "../i18n";
 import { apiJson, mediaUrl } from "../lib/api";
 import { detectDominantDirection, segmentBidiRuns } from "../lib/bidi";
 import { claimPlayback, registerMedia } from "../lib/mediaSessionController";
+import { saveMediaToFolder } from "../lib/nativeSave";
 import { downloadAuthenticatedZipBundle } from "./ContextPanel";
 import { useStore } from "../store";
 import type { ArtifactItem, ChatMessage, MediaItem } from "../types";
@@ -647,7 +649,7 @@ export function ChatStream() {
 
               {/* Rendered assistant reply with interactive code blocks */}
               {content && (
-                <div dir={dir} className="rhenium-prose">
+                <div dir="auto" className="rhenium-prose">
                   {segments ? (
                     segments.map((seg, idx) =>
                       seg.kind === "code" ? (
@@ -660,13 +662,13 @@ export function ChatStream() {
                           onPreview={openArtifact}
                         />
                       ) : seg.text.trim() ? (
-                        <Streamdown key={idx} isAnimating={false}>
+                        <Streamdown key={idx} dir="auto" isAnimating={false}>
                           {seg.text}
                         </Streamdown>
                       ) : null
                     )
                   ) : (
-                    <Streamdown isAnimating={Boolean(msg.isStreaming)}>{content}</Streamdown>
+                    <Streamdown dir="auto" isAnimating={Boolean(msg.isStreaming)}>{content}</Streamdown>
                   )}
                 </div>
               )}
@@ -820,6 +822,14 @@ export function ChatStream() {
                         <span>Export Bundle (.zip)</span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => void saveMediaToFolder(variant.savedMedia!)}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] text-[var(--primary-fg)] px-3 py-1 text-[12px] font-medium cursor-pointer"
+                    >
+                      <FolderOpen size={13} />
+                      <span>{dir === "rtl" ? "حفظ في مجلد..." : "Save to Folder…"}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => {

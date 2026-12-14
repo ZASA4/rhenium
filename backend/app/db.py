@@ -134,6 +134,29 @@ def init_db() -> None:
     backfill_media_content_hashes()
     purge_procedural_media()
     sanitize_corrupted_titles()
+    sanitize_dirty_media_prompts()
+
+
+def sanitize_dirty_media_prompts() -> int:
+    """Strips internal [SYSTEM / SCENE DIRECTIVE] wrappers from existing media rows."""
+    from rhenium_stack.precision_gate import strip_internal_directive_wrappers
+
+    fixed = 0
+    for r in rows("SELECT id, prompt, meta_json FROM media"):
+        raw_prompt = dec("media", "prompt", r["id"], r["prompt"])
+        meta = json.loads(dec("media", "meta_json", r["id"], r["meta_json"]) or "{}")
+        clean_p = strip_internal_directive_wrappers(raw_prompt)
+        raw_up = str(meta.get("user_prompt") or raw_prompt)
+        clean_up = strip_internal_directive_wrappers(raw_up)
+        if clean_p != raw_prompt or clean_up != raw_up or not meta.get("user_prompt"):
+            meta["user_prompt"] = clean_up or clean_p
+            meta["title"] = clean_p[:120]
+            execute(
+                "UPDATE media SET prompt = ?, meta_json = ? WHERE id = ?",
+                (enc("media", "prompt", r["id"], clean_p), enc("media", "meta_json", r["id"], json.dumps(meta, ensure_ascii=False)), r["id"]),
+            )
+            fixed += 1
+    return fixed
 
 
 def sanitize_corrupted_titles() -> int:
@@ -451,13 +474,20 @@ def _media_public(r: dict[str, Any]) -> dict[str, Any]:
         media_type = "image"
     else:
         media_type = "video"
+    managed_rel_path = f"media_library/files/{r['file_name'][6:]}" if str(r["file_name"]).startswith("files/") else f"media_library/{r['file_name']}"
+    clean_prompt = dec("media", "prompt", r["id"], r["prompt"])
+    user_prompt = str(meta.get("user_prompt") or clean_prompt)
     return {
         "id": r["id"], "kind": r["kind"], "media_type": media_type, "media_domain": media_domain,
         "file_name": r["file_name"],
+        "managed_rel_path": managed_rel_path,
         "content_sha256": sha12,
         "url": library.build_library_file_url(r["id"], sha12),
         "legacy_url": f"/api/media/file/{urllib.parse.quote(r['file_name'], safe='._-')}",
-        "prompt": dec("media", "prompt", r["id"], r["prompt"]), "meta": meta,
+        "prompt": clean_prompt,
+        "title": str(meta.get("title") or clean_prompt),
+        "user_prompt": user_prompt,
+        "meta": meta,
         "favorite": bool(r.get("favorite", 0)), "conversation_id": r.get("conversation_id"),
         "created_at": r["created_at"],
     }

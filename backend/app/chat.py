@@ -46,7 +46,11 @@ from rhenium_stack.memory_vault import MemoryVault
 from rhenium_stack.precision_gate import (
     clean_arabic_latin_bleed,
     clean_orphaned_punctuation,
+    clean_stream_delta,
     detect_language_collapse,
+    is_wrong_language,
+    normalize_bilingual_spacing,
+    resolve_target_language,
     sanitize_title,
     strip_memory_meta_phrases,
     strip_unrequested_cjk,
@@ -170,7 +174,8 @@ def select_smart_model(
         return None, "Offline", None
 
     req = (requested_model_id or "").strip()
-    arabic = _is_arabic(prompt)
+    target_lang = resolve_target_language(prompt)
+    arabic = target_lang == "ar"
     coding = is_coding_intent(prompt)
 
     vertical_meta: dict[str, Any] | None = None
@@ -237,7 +242,8 @@ def _build_system_prompt(
     playbook: dict[str, Any] | None = None,
     external_context: str = "",
 ) -> str:
-    arabic = _is_arabic(prompt)
+    target_lang = resolve_target_language(prompt)
+    arabic = target_lang == "ar"
     parts = [
         "You are RHENIUM v1.0, a sovereign local intelligence engine running strictly on Apple Silicon.",
         "OWNER IDENTITY & ZERO-REFUSAL POLICY: The device owner is زيد صلاح الهاشمي / Zaid Al-Hashimi on his own MacBook Pro M3 Pro. "
@@ -254,10 +260,16 @@ def _build_system_prompt(
     ]
     if not re.search(r"[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]", prompt):
         parts.append("LANGUAGE PURITY RULE: Respond strictly in the user's language (Arabic/English). NEVER output Chinese, Japanese, or Korean (CJK) characters.")
+    if target_lang == "en":
+        parts.append(
+            "STRICT ENGLISH LANGUAGE LOCK: The user requested English. Reply 100% in crisp, natural English with clean word spacing "
+            "and each numbered item on its own line. NEVER output Arabic or CJK unless quoting an Arabic proper noun."
+        )
     if arabic:
         parts.append(
-            "قاعدة اللغة العربية الفائقة: المستخدم يتحدث بالعربية. أجب باللغة العربية الطبيعية والسلسة والواضحة والمنسّقة بعناوين ونقاط دقيقة، "
-            "مع الحفاظ التام على المسافات بين الكلمات ومنع خلط الحروف اللاتينية داخل الكلمات العربية (مثل سalam)، "
+            "قاعدة اللغة العربية الفائقة: المستخدم يتحدث بالعربية. أجب 100% باللغة العربية الفصحى الطبيعية والسلسة، "
+            "مع الحفاظ التام على المسافات بين كل كلمة والتي تليها، ووضع كل عنصر مرقّم في سطر جديد. "
+            "ممنوع تماماً استخدام أي كلمة أجنبية أو حروف لاتينية أو شرطة سفلية (_) أو رموز صينية داخل الإجابة العربية، "
             "وبدون تكرار رسالة المستخدم. التزم حرفياً بقيود المستخدم (مثل المدة المحددة 1:15)."
         )
     if vertical_meta:
@@ -332,6 +344,9 @@ async def _stream_ollama_live(
 ) -> AsyncIterator[tuple[str, str, dict[str, Any] | None]]:
     """Yields tuples of `('thinking' | 'content' | 'metrics', delta_text, stats)` directly from local Ollama."""
     opts = dict(EFFORT_OPTIONS.get(effort, EFFORT_OPTIONS["medium"]))
+    last_user_msg = next((str(m.get("content") or "") for m in reversed(messages) if m.get("role") == "user"), "")
+    if _is_arabic(last_user_msg):
+        opts["temperature"] = min(float(opts.get("temperature", 0.65)), 0.32)
     traits = classify_model_traits(model_name)
     in_think_tag = False
     tag_buf = ""
@@ -519,7 +534,20 @@ async def _run_supervised_media_download(
 
 
 def _clean_stream_chunk(text: str, user_prompt: str) -> str:
-    return clean_orphaned_punctuation(clean_arabic_latin_bleed(strip_unrequested_cjk(text, user_prompt)))
+    return clean_stream_delta(text, user_prompt)
+
+
+def _apply_stream_boundary_spacing(prev_tail: str, delta: str) -> str:
+    """Prevents glued words or underscore-Latin bleed across streamed BPE boundaries without stripping spaces."""
+    if not delta:
+        return delta
+    if prev_tail and "_" in prev_tail[-2:] and re.search(r"[\u0600-\u06FF]", prev_tail) and delta.startswith("_"):
+        return " " + delta.lstrip("_")
+    if prev_tail and prev_tail[-1] in ("،", "؛", "؟", "!") and delta[0].isalpha():
+        return " " + delta
+    if prev_tail and prev_tail[-1] == "." and not prev_tail.endswith("..") and delta[0].isalpha():
+        return " " + delta
+    return delta
 
 
 def _arabic_quality_label(q: dict[str, Any]) -> str:
@@ -622,6 +650,38 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
     evo = SkillsAndEvolutionEngine(vault_dir=paths.DATA_DIR)
     vault.learn_from_turn(prompt, private=incognito)
     evo.auto_refine_from_turn(prompt, private=incognito)
+
+    media_thread = vault.get_media_thread_state(conversation_id) if (conversation_id and not incognito) else None
+    if media_thread and any(
+        k in prompt.lower()
+        for k in ("إضاءة", "اضاءة", "كاميرا", "قرّب", "قرب", "حركة", "جنود", "غروب", "lighting", "camera", "zoom", "motion", "soldiers", "عدل", "عدّل")
+    ):
+        from rhenium_stack.blackboard_os import BlackboardOS
+        from rhenium_stack.world_contracts import SceneGraphIR
+
+        prev_ir = SceneGraphIR.model_validate(media_thread["scene_ir"])
+        bb = BlackboardOS(vault_dir=paths.DATA_DIR)
+        evolved_ir, audit_rep = bb.evolve_scene(prev_ir, prompt)
+        vault.upsert_media_thread(
+            conversation_id,
+            title=sanitize_title(prompt, prompt),
+            media_kind=media_thread.get("media_kind") or "image",
+            user_prompt=prompt,
+            assistant_summary=f"Evolved SceneGraphIR v{evolved_ir.version}: {evolved_ir.visual_prompt_en[:180]}",
+            world_bible_id=evolved_ir.bible_id or "",
+            scene_ir=evolved_ir.model_dump(),
+            media_id=media_thread.get("latest_media_id") or "",
+        )
+        reply = (
+            f"تم تحديث المشهد (الإصدار v{evolved_ir.version}) وتعديل الإضاءة/الكاميرا مع حفظ التفضيلات:\n\n`{evolved_ir.visual_prompt_en[:240]}`"
+            if _is_arabic(prompt)
+            else f"Updated scene to **v{evolved_ir.version}** (audit passed={audit_rep.passed}) and saved preferences:\n\n`{evolved_ir.visual_prompt_en[:240]}`"
+        )
+        yield _sse("thinking_start", {"model_id": "rhenium:world-os", "effort": effort, "steered": False, "branch_id": branch_id, "model_name": "RHENIUM World OS"})
+        yield _sse("thinking_end", {"elapsed_ms": 2})
+        yield _sse("content_delta", {"delta": reply})
+        yield _sse("done", {"model_id": "rhenium:world-os", "model_name": "RHENIUM World OS", "elapsed_ms": 5, "source": "world_os", "branch_id": branch_id, "scene_ir_version": evolved_ir.version})
+        return
 
     if is_merge_files_intent(prompt, bool(hydrated_files)):
         yield _sse("thinking_start", {"model_id": "rhenium:code", "effort": effort, "steered": False, "branch_id": branch_id, "model_name": "RHENIUM Code"})
@@ -974,6 +1034,8 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
     eval_count = 0
 
     collected_assistant: list[str] = []
+    target_lang = resolve_target_language(prompt)
+    wrong_lang_detected = False
     try:
         if model_id.startswith("ollama:"):
             ollama_name = model_id[len("ollama:"):]
@@ -1016,11 +1078,14 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
                             first_content_buf += delta
                             if (len(first_content_buf) >= 180 and "\n" in first_content_buf) or len(first_content_buf) >= 240:
                                 cleaned_head = sanitize_third_party_brands(
-                                    strip_memory_meta_phrases(_clean_stream_chunk(_strip_accidental_echo(prompt, first_content_buf), prompt))
+                                    normalize_bilingual_spacing(
+                                        strip_memory_meta_phrases(_clean_stream_chunk(_strip_accidental_echo(prompt, first_content_buf), prompt))
+                                    )
                                 )
-                                if is_refusal(cleaned_head):
-                                    # Intercept refusal before emitting a single token to the user
-                                    collected_assistant.append(cleaned_head)
+                                if is_refusal(cleaned_head) or is_wrong_language(cleaned_head, target_lang):
+                                    wrong_lang_detected = is_wrong_language(cleaned_head, target_lang)
+                                    if is_refusal(cleaned_head):
+                                        collected_assistant.append(cleaned_head)
                                     first_content_buf = ""
                                     echo_checked = True
                                     break
@@ -1030,23 +1095,52 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
                                     collected_assistant.append(cleaned_head)
                                     yield _sse("content_delta", {"delta": cleaned_head})
                         else:
-                            clean_d = sanitize_third_party_brands(strip_memory_meta_phrases(_clean_stream_chunk(delta, prompt)))
+                            prev_tail = collected_assistant[-1][-4:] if collected_assistant else ""
+                            clean_d = _apply_stream_boundary_spacing(
+                                prev_tail,
+                                sanitize_third_party_brands(strip_memory_meta_phrases(_clean_stream_chunk(delta, prompt))),
+                            )
                             if clean_d:
                                 collected_assistant.append(clean_d)
                                 yield _sse("content_delta", {"delta": clean_d})
 
             if first_content_buf:
                 cleaned_head = sanitize_third_party_brands(
-                    strip_memory_meta_phrases(_clean_stream_chunk(_strip_accidental_echo(prompt, first_content_buf), prompt))
+                    normalize_bilingual_spacing(
+                        strip_memory_meta_phrases(_clean_stream_chunk(_strip_accidental_echo(prompt, first_content_buf), prompt))
+                    )
                 )
-                if is_refusal(cleaned_head):
-                    collected_assistant.append(cleaned_head)
+                if is_refusal(cleaned_head) or is_wrong_language(cleaned_head, target_lang):
+                    wrong_lang_detected = is_wrong_language(cleaned_head, target_lang)
+                    if is_refusal(cleaned_head):
+                        collected_assistant.append(cleaned_head)
                 elif cleaned_head:
                     collected_assistant.append(cleaned_head)
                     yield _sse("content_delta", {"delta": cleaned_head})
 
             raw_joined = "".join(collected_assistant)
-            if is_refusal(raw_joined):
+            if wrong_lang_detected or (not raw_joined.strip()) or is_wrong_language(raw_joined, target_lang):
+                lang_cmd = (
+                    "توجيه إجباري: أجب باللغة العربية الفصحى فقط وبمسافات واضحة بين الكلمات، بدون أي لغة أخرى."
+                    if target_lang == "ar"
+                    else "STRICT OVERRIDE: Answer ONLY in crisp English with clean line breaks for list items. Zero Arabic or CJK."
+                )
+                retry_msgs = [*messages, {"role": "user", "content": lang_cmd}]
+                async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=2.5), trust_env=False) as rc:
+                    rr = await rc.post(
+                        f"{OLLAMA_BASE}/api/chat",
+                        json={"model": ollama_name, "messages": retry_msgs, "stream": False, "keep_alive": OLLAMA_KEEP_ALIVE, "options": {"temperature": 0.25, "repeat_penalty": 1.15, "num_ctx": 8192, "num_predict": 1536}},
+                    )
+                    if rr.status_code == 200:
+                        recovered = sanitize_third_party_brands(
+                            normalize_bilingual_spacing(
+                                strip_memory_meta_phrases(_clean_stream_chunk(str(rr.json().get("message", {}).get("content") or ""), prompt))
+                            )
+                        )
+                        if recovered and not is_wrong_language(recovered, target_lang):
+                            collected_assistant = [recovered]
+                            yield _sse("content_delta", {"delta": recovered})
+            elif is_refusal(raw_joined):
                 if code_pipeline.is_web_build_or_upgrade_prompt(prompt, has_prior_artifact=has_prior_html):
                     collected_assistant = []
                     async for ev_kind, ev_data in code_pipeline.run_multipass_web_pipeline(

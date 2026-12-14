@@ -1246,6 +1246,51 @@ def api_image_generate(req: ImageGenerateRequest) -> dict[str, Any]:
         raise _unavailable(exc) from exc
 
 
+class MediaThreadEvolveRequest(BaseModel):
+    prompt: str
+
+
+@app.get("/api/media/threads/{conversation_id}")
+def api_media_thread_get(conversation_id: str) -> dict[str, Any]:
+    vault = MemoryVault(vault_dir=paths.DATA_DIR)
+    state = vault.get_media_thread_state(conversation_id)
+    if not state:
+        raise HTTPException(status_code=404, detail="Media thread not found.")
+    return {**state, "messages": vault.get_messages(conversation_id)}
+
+
+@app.post("/api/media/threads/{conversation_id}/evolve")
+def api_media_thread_evolve(conversation_id: str, req: MediaThreadEvolveRequest) -> dict[str, Any]:
+    from rhenium_stack.blackboard_os import BlackboardOS
+    from rhenium_stack.world_contracts import SceneGraphIR
+
+    vault = MemoryVault(vault_dir=paths.DATA_DIR)
+    state = vault.get_media_thread_state(conversation_id)
+    if not state or not state.get("scene_ir"):
+        raise HTTPException(status_code=404, detail="Media thread not found.")
+    prev_ir = SceneGraphIR.model_validate(state["scene_ir"])
+    prefs = vault.get_media_learning_preferences(kind=state.get("media_kind") or "image", limit=3)
+    evolved, report = BlackboardOS(vault_dir=paths.DATA_DIR).evolve_scene(
+        prev_ir, req.prompt, preferences=prefs[0] if prefs else None
+    )
+    vault.record_media_learning(
+        state.get("media_kind") or "image",
+        style=f"{evolved.optics.realism_mode} | v{evolved.version}",
+        prompt_sample=req.prompt,
+    )
+    updated = vault.upsert_media_thread(
+        conversation_id,
+        title=req.prompt[:80],
+        media_kind=state.get("media_kind") or "image",
+        user_prompt=req.prompt,
+        assistant_summary=f"Evolved v{evolved.version}",
+        world_bible_id=evolved.bible_id or "",
+        scene_ir=evolved.model_dump(),
+        media_id=state.get("latest_media_id") or "",
+    )
+    return {**updated, "audit_passed": report.passed}
+
+
 @app.post("/api/media/import")
 async def api_media_import(file: UploadFile = File(...)) -> dict[str, Any]:
     async def chunks() -> list[bytes]:
