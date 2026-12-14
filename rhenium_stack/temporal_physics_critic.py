@@ -1,8 +1,9 @@
-"""Video Layer 4: Temporal & Physics Critic (Dense Optical Flow, Flicker/SSIM Audit & Targeted Repair)."""
+"""Video Layer 4: Temporal & Physics Critic (Homography Anti-Shaker, Residual Non-Rigid Flow & Repair)."""
 from __future__ import annotations
 
 import contextlib
 import functools
+import math
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,15 @@ import numpy as np
 from PIL import Image
 
 from rhenium_stack.ffmpeg_env import get_ffmpeg_bin
+
+MIN_RESIDUAL_NON_RIGID_FLOW = 0.22
+MIN_SPATIAL_MOTION_ENTROPY = 0.35
+
+
+class FakeStaticShakerError(RuntimeError):
+    """Raised when a video shot fails the homography-subtracted non-rigid motion gate."""
+
+    code = "FAKE_STATIC_SHAKER"
 
 
 @functools.lru_cache(maxsize=1)
@@ -26,7 +36,7 @@ def _vt_available(ffmpeg_bin: str) -> bool:
 
 
 def compute_dense_flow(prev_gray: np.ndarray, next_gray: np.ndarray) -> np.ndarray:
-    """Computes dense optical flow (cv2 Farneback on Mac, vectorized Lucas-Kanade fallback on CI)."""
+    """Computes dense optical flow (cv2 Farneback on Mac, vectorized Lucas-Kanade fallback)."""
     try:
         import cv2  # type: ignore
 
@@ -55,10 +65,167 @@ def compute_ssim(a_gray: np.ndarray, b_gray: np.ndarray) -> float:
     return round(float(num / max(1e-6, den)), 4)
 
 
-def audit_frame_sequence(frames: list[np.ndarray]) -> dict[str, Any]:
-    """Audits frame-to-frame optical flow magnitude, flicker delta, and SSIM stability."""
+def estimate_camera_homography(prev_gray: np.ndarray, next_gray: np.ndarray) -> tuple[np.ndarray, str]:
+    """Estimates global 2D camera motion (ORB+RANSAC refined by subpixel ECC Homography)."""
+    ident = np.eye(3, dtype=np.float32)
+    try:
+        import cv2  # type: ignore
+    except ImportError:
+        return ident, "identity"
+
+    H_init: np.ndarray | None = None
+    method = "identity"
+    orb = cv2.ORB_create(nfeatures=800)
+    kp0, des0 = orb.detectAndCompute(prev_gray, None)
+    kp1, des1 = orb.detectAndCompute(next_gray, None)
+    if des0 is not None and des1 is not None and len(kp0) >= 8 and len(kp1) >= 8:
+        matcher = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
+        matches = matcher.match(des0, des1)
+        if len(matches) >= 8:
+            matches = sorted(matches, key=lambda m: m.distance)[:200]
+            pts0 = np.float32([kp0[m.queryIdx].pt for m in matches]).reshape(-1, 1, 2)
+            pts1 = np.float32([kp1[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
+            H, mask = cv2.findHomography(pts0, pts1, cv2.RANSAC, 1.5)
+            inliers = int(mask.sum()) if mask is not None else 0
+            if H is not None and inliers >= 6:
+                det = float(np.linalg.det(H[:2, :2]))
+                if 0.25 <= abs(det) <= 4.0 and np.isfinite(H).all():
+                    H_init = H.astype(np.float32)
+                    method = "orb_ransac"
+
+    # Subpixel ECC refinement (preserves localized non-rigid foreground motion while locking background camera)
+    warp_ecc = (H_init.copy() if H_init is not None else np.eye(3, dtype=np.float32))
+    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 40, 1e-4)
+    with contextlib.suppress(cv2.error, RuntimeError, ValueError):
+        _, warp_ecc = cv2.findTransformECC(
+            prev_gray.astype(np.float32),
+            next_gray.astype(np.float32),
+            warp_ecc,
+            cv2.MOTION_HOMOGRAPHY,
+            criteria,
+        )
+        if np.isfinite(warp_ecc).all() and 0.25 <= abs(float(np.linalg.det(warp_ecc[:2, :2]))) <= 4.0:
+            return warp_ecc.astype(np.float32), f"{method}+ecc" if H_init is not None else "ecc_homography"
+
+    return (H_init, method) if H_init is not None else (ident, "identity")
+
+
+def compute_camera_compensated_residual_flow(
+    prev_gray: np.ndarray,
+    next_gray: np.ndarray,
+) -> dict[str, float]:
+    """Subtracts global camera homography H and measures residual non-rigid subject motion + entropy."""
+    h0, w0 = prev_gray.shape[:2]
+    target_w = 320
+    scale = target_w / float(max(1, w0))
+    target_h = max(64, round(h0 * scale))
+
+    if w0 != target_w or h0 != target_h:
+        p0 = np.asarray(Image.fromarray(prev_gray).resize((target_w, target_h), Image.Resampling.BILINEAR), dtype=np.uint8)
+        p1 = np.asarray(Image.fromarray(next_gray).resize((target_w, target_h), Image.Resampling.BILINEAR), dtype=np.uint8)
+    else:
+        p0, p1 = prev_gray, next_gray
+
+    H, method = estimate_camera_homography(p0, p1)
+    try:
+        import cv2  # type: ignore
+
+        warped_p0 = cv2.warpPerspective(
+            p0, H, (target_w, target_h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
+        )
+        ones = np.full((target_h, target_w), 255, dtype=np.uint8)
+        warped_mask = cv2.warpPerspective(ones, H, (target_w, target_h), flags=cv2.INTER_NEAREST, borderValue=0)
+        erode_k = max(5, min(15, min(target_w, target_h) // 16))
+        kernel = np.ones((erode_k, erode_k), dtype=np.uint8)
+        valid_mask = cv2.erode(warped_mask, kernel) > 0
+        # Also trim outer 6px margin to avoid border interpolation noise
+        valid_mask[:6, :] = False
+        valid_mask[-6:, :] = False
+        valid_mask[:, :6] = False
+        valid_mask[:, -6:] = False
+        flow = compute_dense_flow(warped_p0, p1)
+        mag = np.sqrt(flow[:, :, 0] ** 2 + flow[:, :, 1] ** 2)
+    except ImportError:
+        flow = compute_dense_flow(p0, p1)
+        # Subtract median global flow vector as zero-cv2 camera compensation fallback
+        u_med = float(np.median(flow[:, :, 0]))
+        v_med = float(np.median(flow[:, :, 1]))
+        mag = np.sqrt((flow[:, :, 0] - u_med) ** 2 + (flow[:, :, 1] - v_med) ** 2)
+        valid_mask = np.ones((target_h, target_w), dtype=bool)
+        method = "median_sub"
+
+    if not np.any(valid_mask):
+        return {
+            "residual_non_rigid_flow": 0.0,
+            "p90_residual_flow": 0.0,
+            "spatial_motion_entropy": 0.0,
+            "method": method,
+        }
+
+    masked_vals = mag[valid_mask]
+    residual_mean = float(masked_vals.mean())
+    p90 = float(np.percentile(masked_vals, 90))
+
+    # Spatial motion entropy over an 8x6 grid
+    grid_x, grid_y = 8, 6
+    cell_energies: list[float] = []
+    mag_masked = np.where(valid_mask, mag, 0.0)
+    ys = np.linspace(0, target_h, grid_y + 1, dtype=int)
+    xs = np.linspace(0, target_w, grid_x + 1, dtype=int)
+    for gy in range(grid_y):
+        for gx in range(grid_x):
+            patch_m = valid_mask[ys[gy]:ys[gy + 1], xs[gx]:xs[gx + 1]]
+            if not np.any(patch_m):
+                cell_energies.append(0.0)
+            else:
+                patch_vals = mag_masked[ys[gy]:ys[gy + 1], xs[gx]:xs[gx + 1]][patch_m]
+                # Soft-threshold sub-0.08px interpolation jitter
+                active = np.maximum(0.0, patch_vals - 0.06)
+                cell_energies.append(float(active.mean()))
+
+    e_arr = np.asarray(cell_energies, dtype=np.float64)
+    total_e = float(e_arr.sum())
+    if total_e < 1e-4 or residual_mean < 0.08:
+        entropy = 0.0
+    else:
+        p_dist = e_arr / total_e
+        nz = p_dist[p_dist > 1e-9]
+        raw_h = -float(np.sum(nz * np.log2(nz))) / math.log2(grid_x * grid_y)
+        # Gate by fraction of active non-rigid motion cells so single-pixel artifacts score low
+        active_frac = float(np.sum(e_arr > 0.08)) / float(len(e_arr))
+        gain = min(1.0, active_frac / 0.16)
+        entropy = round(max(0.0, min(1.0, raw_h * (0.45 + 0.55 * gain))), 4)
+
+    return {
+        "residual_non_rigid_flow": round(residual_mean, 4),
+        "p90_residual_flow": round(p90, 4),
+        "spatial_motion_entropy": entropy,
+        "method": method,
+    }
+
+
+def audit_frame_sequence(
+    frames: list[np.ndarray],
+    *,
+    require_non_rigid_motion: bool = False,
+    min_residual_flow: float = MIN_RESIDUAL_NON_RIGID_FLOW,
+    min_spatial_entropy: float = MIN_SPATIAL_MOTION_ENTROPY,
+) -> dict[str, Any]:
+    """Audits camera-compensated non-rigid motion, flicker delta, and SSIM stability."""
     if len(frames) < 2:
-        return {"passed": True, "mean_flow_mag": 0.0, "max_flicker_delta": 0.0, "min_ssim": 1.0, "defective_intervals": []}
+        return {
+            "passed": not require_non_rigid_motion,
+            "frame_count": len(frames),
+            "mean_flow_mag": 0.0,
+            "max_flow_mag": 0.0,
+            "residual_non_rigid_flow": 0.0,
+            "p90_residual_flow": 0.0,
+            "spatial_motion_entropy": 0.0,
+            "max_flicker_delta": 0.0,
+            "min_ssim": 1.0,
+            "defective_intervals": [],
+            "rejection_code": "FAKE_STATIC_SHAKER" if require_non_rigid_motion else None,
+        }
 
     grays = [np.asarray(Image.fromarray(f).convert("L"), dtype=np.uint8) for f in frames]
     flow_mags: list[float] = []
@@ -77,6 +244,26 @@ def audit_frame_sequence(frames: list[np.ndarray]) -> dict[str, Any]:
         if luma_delta > 28.0 or ssim_val < 0.45:
             bad_frames.append((i, "flicker_or_morph_spike"))
 
+    # Sample up to 16 evenly spaced consecutive pairs for fast homography-subtracted verification
+    pair_indices = list(range(1, len(grays)))
+    if len(pair_indices) > 16:
+        step = max(1, len(pair_indices) // 16)
+        pair_indices = pair_indices[::step][:16]
+
+    res_flows: list[float] = []
+    p90_flows: list[float] = []
+    entropies: list[float] = []
+    for idx in pair_indices:
+        comp = compute_camera_compensated_residual_flow(grays[idx - 1], grays[idx])
+        res_flows.append(comp["residual_non_rigid_flow"])
+        p90_flows.append(comp["p90_residual_flow"])
+        entropies.append(comp["spatial_motion_entropy"])
+
+    mean_res_flow = round(float(np.mean(res_flows)), 4) if res_flows else 0.0
+    max_res_flow = round(float(np.max(res_flows)), 4) if res_flows else 0.0
+    mean_p90_flow = round(float(np.mean(p90_flows)), 4) if p90_flows else 0.0
+    mean_entropy = round(float(np.mean(entropies)), 4) if entropies else 0.0
+
     intervals: list[dict[str, Any]] = []
     for f_idx, reason in bad_frames:
         if intervals and f_idx <= intervals[-1]["f_end"] + 1:
@@ -84,14 +271,24 @@ def audit_frame_sequence(frames: list[np.ndarray]) -> dict[str, Any]:
         else:
             intervals.append({"f_start": f_idx, "f_end": f_idx, "reason": reason})
 
+    shaker_rejected = require_non_rigid_motion and (
+        mean_res_flow < float(min_residual_flow) or mean_entropy < float(min_spatial_entropy)
+    )
+    rejection_code = "FAKE_STATIC_SHAKER" if shaker_rejected else None
+
     return {
-        "passed": len(intervals) == 0,
+        "passed": len(intervals) == 0 and not shaker_rejected,
         "frame_count": len(frames),
         "mean_flow_mag": round(float(np.mean(flow_mags)), 4),
         "max_flow_mag": round(float(np.max(flow_mags)), 4),
+        "residual_non_rigid_flow": mean_res_flow,
+        "max_residual_non_rigid_flow": max_res_flow,
+        "p90_residual_flow": mean_p90_flow,
+        "spatial_motion_entropy": mean_entropy,
         "max_flicker_delta": round(float(np.max(flickers)), 2),
         "min_ssim": round(float(np.min(ssims)), 4),
         "defective_intervals": intervals,
+        "rejection_code": rejection_code,
     }
 
 
@@ -143,13 +340,66 @@ def encode_frames_mp4(frames: list[np.ndarray], out_mp4: Path, fps: int = 24) ->
     return enc
 
 
-def audit_and_repair_shot(frames: list[np.ndarray], *, out_mp4: Path | None = None, fps: int = 24) -> dict[str, Any]:
-    """Audits optical flow + flicker, repairs defective intervals, and optionally encodes MP4."""
-    initial = audit_frame_sequence(frames)
+def audit_and_repair_shot(
+    frames: list[np.ndarray],
+    *,
+    out_mp4: Path | None = None,
+    fps: int = 24,
+    require_non_rigid_motion: bool = False,
+    min_residual_flow: float = MIN_RESIDUAL_NON_RIGID_FLOW,
+    min_spatial_entropy: float = MIN_SPATIAL_MOTION_ENTROPY,
+) -> dict[str, Any]:
+    """Audits homography-subtracted motion + flicker, repairs defective intervals, and optionally encodes MP4."""
+    initial = audit_frame_sequence(
+        frames,
+        require_non_rigid_motion=require_non_rigid_motion,
+        min_residual_flow=min_residual_flow,
+        min_spatial_entropy=min_spatial_entropy,
+    )
     fixed_frames = frames
     repair_info: dict[str, Any] = {"repaired_count": 0, "repaired_indices": []}
-    if not initial["passed"]:
+    if initial["defective_intervals"]:
         fixed_frames, repair_info = repair_defective_intervals(frames, initial["defective_intervals"])
-    final_audit = audit_frame_sequence(fixed_frames)
+    final_audit = audit_frame_sequence(
+        fixed_frames,
+        require_non_rigid_motion=require_non_rigid_motion,
+        min_residual_flow=min_residual_flow,
+        min_spatial_entropy=min_spatial_entropy,
+    )
+    if require_non_rigid_motion and final_audit.get("rejection_code") == "FAKE_STATIC_SHAKER":
+        raise FakeStaticShakerError(
+            "Shot rejected as FAKE_STATIC_SHAKER: "
+            f"residual_non_rigid_flow={final_audit['residual_non_rigid_flow']} (<{min_residual_flow}), "
+            f"spatial_motion_entropy={final_audit['spatial_motion_entropy']} (<{min_spatial_entropy})"
+        )
     encoder = encode_frames_mp4(fixed_frames, out_mp4, fps=fps) if out_mp4 is not None else None
     return {"initial": initial, "repair": repair_info, "final": final_audit, "encoder": encoder}
+
+
+def verify_mp4_non_rigid_motion(
+    mp4_path: Path,
+    *,
+    min_residual_flow: float = MIN_RESIDUAL_NON_RIGID_FLOW,
+    min_spatial_entropy: float = MIN_SPATIAL_MOTION_ENTROPY,
+) -> dict[str, Any]:
+    """Decodes an MP4 file and runs the Homography-Subtracted Non-Rigid Motion Verifier."""
+    import cv2  # type: ignore
+
+    cap = cv2.VideoCapture(str(mp4_path))
+    if not cap.isOpened():
+        raise RuntimeError(f"Could not open video for motion audit: {mp4_path}")
+    frames: list[np.ndarray] = []
+    try:
+        while True:
+            ok, bgr = cap.read()
+            if not ok:
+                break
+            frames.append(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+    finally:
+        cap.release()
+    return audit_frame_sequence(
+        frames,
+        require_non_rigid_motion=True,
+        min_residual_flow=min_residual_flow,
+        min_spatial_entropy=min_spatial_entropy,
+    )

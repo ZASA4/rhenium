@@ -417,6 +417,102 @@ async def _synthesize_all_async(
     }
 
 
+def generate_ambient_bed_wav(
+    out_wav: Path,
+    duration_sec: float,
+    *,
+    mood: str = "desert_historical",
+    sample_rate: int = 48000,
+) -> Path:
+    """Synthesizes a subtle -26 dB stereo documentary ambient bed (wind + warm historical room tone)."""
+    _ = mood
+    dur = max(1.0, float(duration_sec))
+    n_samples = round(dur * sample_rate)
+    rng = np.random.default_rng(101)
+    # Brown-filtered desert wind + warm low-frequency harmonic drone
+    white = rng.normal(0.0, 1.0, (n_samples, 2)).astype(np.float32)
+    wind = np.cumsum(white, axis=0)
+    # Leaky integrator to prevent DC drift
+    alpha = 0.992
+    for ch in range(2):
+        acc = 0.0
+        col = white[:, ch]
+        out_col = wind[:, ch]
+        for idx in range(0, len(col), 4096):
+            blk = col[idx:idx + 4096]
+            # Vectorized short-window smoothing
+            k = np.exp(-np.arange(min(128, len(blk)), dtype=np.float32) * (1.0 - alpha))
+            out_col[idx:idx + len(blk)] = np.convolve(blk, k, mode="same") * 0.08 + acc * 0.05
+            acc = float(out_col[idx + len(blk) - 1]) if len(blk) else acc
+
+    t = np.linspace(0.0, dur, n_samples, dtype=np.float32)
+    swell = 0.65 + 0.35 * np.sin(2.0 * np.pi * 0.14 * t)[:, None]
+    pad = (
+        0.22 * np.sin(2.0 * np.pi * 110.0 * t)
+        + 0.14 * np.sin(2.0 * np.pi * 165.0 * t)
+    )[:, None]
+    bed = (wind * swell + pad).astype(np.float32)
+    rms = float(np.sqrt(np.mean(bed * bed))) or 1.0
+    target_rms = 10 ** (-26.0 / 20.0)
+    bed = bed * (target_rms / rms)
+
+    fade_n = min(n_samples // 4, int(1.0 * sample_rate))
+    if fade_n > 0:
+        ramp = np.linspace(0.0, 1.0, fade_n, dtype=np.float32)[:, None]
+        bed[:fade_n] *= ramp
+        bed[-fade_n:] *= ramp[::-1]
+
+    pcm = np.clip(bed * 32767.0, -32767.0, 32767.0).astype("<i2")
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(out_wav), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm.tobytes())
+    return out_wav
+
+
+def mix_narration_with_ambient_bed(
+    narration_wav: Path,
+    ambient_wav: Path,
+    out_wav: Path,
+) -> dict[str, Any]:
+    """Ducks the ambient bed beneath narration using FFmpeg sidechaincompress and masters output."""
+    ffmpeg = get_ffmpeg_bin()
+    if not ffmpeg:
+        shutil.copy2(narration_wav, out_wav)
+        return {"duration_sec": probe_audio_duration_sec(out_wav), "sidechain_ducked": False}
+
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    fc = (
+        "[0:a]asplit=2[narr][sc];"
+        "[1:a][sc]sidechaincompress=threshold=0.018:ratio=6:attack=30:release=380[bed];"
+        "[narr][bed]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[out]"
+    )
+    proc = subprocess.run(
+        [
+            ffmpeg, "-y",
+            "-i", str(narration_wav),
+            "-i", str(ambient_wav),
+            "-filter_complex", fc,
+            "-map", "[out]",
+            "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le",
+            str(out_wav),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=45,
+        check=False,
+    )
+    if proc.returncode != 0 or not out_wav.is_file():
+        raise RuntimeError(f"Ambient sidechain mix failed: {(proc.stderr or '')[-240:]}")
+    return {
+        "duration_sec": probe_audio_duration_sec(out_wav),
+        "mean_volume_db": measure_audio_mean_volume_db(out_wav),
+        "sidechain_ducked": True,
+    }
+
+
 def synthesize_scenes_concurrent(
     scenes: list[dict[str, Any]],
     out_dir: Path,

@@ -27,7 +27,7 @@ from typing import Any, AsyncIterator, Callable
 
 import httpx
 
-from rhenium_stack import atomic_model_store, cartographic_engine, cinema_video_stack, memory_governor, neural_image_ensemble, neural_tts
+from rhenium_stack import atomic_model_store, cartographic_engine, cinema_video_stack, memory_governor, neural_image_ensemble, neural_tts, video_dit_engine
 from rhenium_stack.blackboard_os import BlackboardOS
 from rhenium_stack.ffmpeg_env import get_ffmpeg_bin, get_ffprobe_bin
 from rhenium_stack.media_downloader import sanitize_media_filename
@@ -43,7 +43,7 @@ MARKER = ".rhenium_complete.json"
 
 # (repo id, regex of repo files to fetch). Layouts are resolved live from the Hub at download time.
 CATALOG: dict[str, dict[str, Any]] = {
-    "ltx-video-2b": {"name": "LTX-Video 2B", "kind": "video", "repo": "Lightricks/LTX-Video", "allow": r"^(model_index\.json|scheduler/|text_encoder/|tokenizer/|transformer/|vae/)", "pipeline": "LTXPipeline", "i2v": "LTXImageToVideoPipeline", "ram_gb": 8.0},
+    "ltx-video-2b": {"name": "LTX-Video 0.9.5 (2B DiT)", "kind": "video", "repo": "Lightricks/LTX-Video-0.9.5", "allow": r"^(model_index\.json|scheduler/|text_encoder/|tokenizer/|transformer/|vae/)", "pipeline": "LTXPipeline", "i2v": "LTXImageToVideoPipeline", "ram_gb": 9.5},
     "wan2.1-t2v-1.3b": {"name": "Wan2.1-T2V-1.3B", "kind": "video", "repo": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", "allow": r".*", "pipeline": "WanPipeline", "i2v": None, "ram_gb": 8.0},
     "flux-1-schnell-local": {
         "name": "FLUX.1-schnell",
@@ -913,6 +913,10 @@ def precheck(model_id: str, start_frame: str | None = None, end_frame: str | Non
             raise GenerationUnavailable("runtime_missing", "Install local torch/diffusers or mlx runtime to execute.")
         if not (weights_installed("sdxl-turbo-local") or weights_installed("flux-1-schnell-local")):
             raise GenerationUnavailable("weights_missing", "SDXL-Turbo or FLUX.1-schnell weights are required for Cinema Stack keyframes.")
+        if os.environ.get("RHENIUM_HEADLESS") != "1":
+            dit_st = video_dit_engine.video_dit_readiness(models_root=paths.MODELS_DIR)
+            if dit_st["active_engine"] == "unavailable":
+                raise GenerationUnavailable("weights_missing", "Real Video DiT weights (LTX-Video-0.9.5, Wan2.1-1.3B, or AnimateDiff-SDXL) are required.")
         return spec
     if spec.get("kind") == "image" and not start_frame and cartographic_engine.is_cartography_prompt(prompt):
         return spec
@@ -1033,6 +1037,7 @@ def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = 
         "motion": max(0.0, min(float(motion), 1.0)), "conversation_id": conv_id, "take_number": take_number,
         "extend_from": extend_from, "voice_id": voice_id or neural_tts.DEFAULT_VOICE_ID,
         "scene_beats": director_plan["scene_beats"] if director_plan else plan["scene_beats"],
+        "explicit_scene_beats": list(scene_beats) if scene_beats else None,
         "framepack": director_plan["framepack"] if director_plan else video_director.compute_framepack_memory_schedule(clamped_duration, safe_fps),
         "segment_count": plan["segment_count"],
         "plan_label": plan["plan_label"], "segments": plan["segments"],
@@ -1099,7 +1104,12 @@ def _pick_installed_image_model() -> tuple[str, Path] | None:
     return None
 
 
-def _run_pipeline(job: dict[str, Any], out_path: Path, progress: Callable[[int, str], None]) -> None:  # pragma: no cover - needs torch/diffusers + weights
+def _run_pipeline(
+    job: dict[str, Any],
+    out_path: Path,
+    progress: Callable[[int, str], None],
+    shot_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> None:  # pragma: no cover - needs torch/diffusers + weights
     spec = _get_spec(job["model_id"])
     assert spec is not None
 
@@ -1139,11 +1149,13 @@ def _run_pipeline(job: dict[str, Any], out_path: Path, progress: Callable[[int, 
         job["image_result"] = res_img
         return
 
-    if spec.get("cinema_stack"):
+    # Unified World Synthesis OS + Real Generative Video DiT pipeline for all T2V video requests
+    if spec.get("cinema_stack") or not job.get("start_frame"):
         img_pick = _pick_installed_image_model()
         if not img_pick:
-            raise GenerationUnavailable("weights_missing", "SDXL-Turbo or FLUX.1-schnell weights are required for Cinema Stack.")
+            raise GenerationUnavailable("weights_missing", "SDXL-Turbo or FLUX.1-schnell weights are required for hero keyframes.")
         img_mid, img_wdir = img_pick
+        dit_engine = "auto" if spec.get("cinema_stack") else job["model_id"]
         cinema_res = cinema_video_stack.render_cinema_video(
             prompt=job["prompt"],
             out_path=out_path,
@@ -1153,91 +1165,49 @@ def _run_pipeline(job: dict[str, Any], out_path: Path, progress: Callable[[int, 
             seed=int(job["seed"]),
             camera=job["camera"],
             voice_id=str(job.get("voice_id") or neural_tts.DEFAULT_VOICE_ID),
-            user_beats=job.get("scene_beats"),
+            user_beats=job.get("explicit_scene_beats"),
             image_model_id=img_mid,
             image_weights_dir=img_wdir,
+            dit_engine=dit_engine,
             progress_cb=progress,
+            shot_progress_cb=shot_progress,
         )
         job["cinema_result"] = cinema_res
         validate_playable_mp4(out_path)
         return
 
-    import torch  # type: ignore
-    import diffusers  # type: ignore
-    from PIL import Image  # type: ignore
-
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
-    dtype = torch.bfloat16 if device == "mps" else torch.float32
-    progress(6, "Loading local neural video model")
-    w, h = ASPECT_DIMENSIONS[job["aspect"]]
-    motion_tag = ", dynamic motion" if job["motion"] > 0.7 else ", subtle motion" if job["motion"] < 0.3 else ""
-
-    initial_image = None
-    if job["start_frame"]:
-        ref_path = _resolve_reference_image(job["start_frame"])
-        if ref_path is not None:
-            initial_image = Image.open(ref_path).convert("RGB")
-
-    t2v_pipe = None
-    i2v_pipe = None
-    try:
-        t2v_pipe = getattr(diffusers, spec["pipeline"]).from_pretrained(str(weights_dir(job["model_id"])), torch_dtype=dtype).to(device)
-        i2v_pipe = (
-            getattr(diffusers, spec["i2v"]).from_pretrained(str(weights_dir(job["model_id"])), torch_dtype=dtype).to(device)
-            if spec.get("i2v") and (initial_image is not None or job.get("segment_count", 1) > 1)
-            else None
-        )
-
-        segments = job.get("segments") or plan_chained_segments(
-            job["prompt"], job["duration_sec"], job["fps"], job["seed"], job["camera"], job.get("scene_beats"), job["model_id"]
-        )["segments"]
-        total_segs = len(segments)
-
-        with tempfile.TemporaryDirectory(prefix="rhen_chain_") as tmp_dir:
-            tmp_root = Path(tmp_dir)
-            seg_files: list[Path] = []
-            carry_img = initial_image
-
-            for idx, seg in enumerate(segments):
-                pct = 10 + int((idx / max(1, total_segs)) * 75)
-                stage = (
-                    f"Segment {idx + 1}/{total_segs} ({job.get('plan_label', '')})"
-                    if total_segs > 1
-                    else "Generating video"
-                )
-                progress(pct, stage)
-                seg_prompt = f"{seg['prompt']}. {CAMERA_PROMPTS.get(seg['camera'], 'static camera')}{motion_tag}"
-                gen = torch.Generator(device="cpu").manual_seed(int(seg["sub_seed"]))
-                kwargs: dict[str, Any] = {
-                    "prompt": seg_prompt,
-                    "width": w,
-                    "height": h,
-                    "num_frames": int(seg["num_frames"]),
-                    "generator": gen,
-                }
-                if carry_img is not None and i2v_pipe is not None:
-                    kwargs["image"] = carry_img.resize((w, h))
-                    result = i2v_pipe(**kwargs)
-                else:
-                    result = t2v_pipe(**kwargs)
-
-                seg_mp4 = tmp_root / f"seg_{idx:03d}.mp4"
-                diffusers.utils.export_to_video(result.frames[0], str(seg_mp4), fps=job["fps"])
-                seg_files.append(seg_mp4)
-
-                if idx + 1 < total_segs and i2v_pipe is not None:
-                    trailing_png = extract_trailing_frame_path(seg_mp4, tmp_root / f"tail_{idx:03d}.png")
-                    carry_img = Image.open(trailing_png).convert("RGB")
-
-            progress(90, f"Stitching {total_segs} segments" if total_segs > 1 else "Encoding MP4")
-            stitch_video_segments(seg_files, out_path, fps=job["fps"], crossfade_sec=0.12 if total_segs > 1 else 0.0)
-        validate_playable_mp4(out_path)
-    finally:
-        if t2v_pipe is not None:
-            del t2v_pipe
-        if i2v_pipe is not None:
-            del i2v_pipe
-        neural_image_ensemble.unload_neural_memory()
+    # Start-frame I2V / Video Extend via isolated 3-phase Video DiT worker + Anti-Shaker verifier
+    ref_path = _resolve_reference_image(job["start_frame"])
+    assert ref_path is not None
+    progress(18, "Running isolated 18GB Video DiT Image-to-Video")
+    dims = {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (768, 768)}.get(job["aspect"], (1280, 720))
+    dit_dims = {"16:9": (640, 384), "9:16": (384, 640), "1:1": (448, 448)}.get(job["aspect"], (640, 384))
+    clean_en = re.sub(r"[\u0600-\u06FF]+", " ", job["prompt"]).strip() or "Historical scene in natural continuous motion"
+    rows = video_dit_engine.render_dit_shot_batch(
+        [
+            {
+                "shot_index": 0,
+                "prompt": f"{clean_en}, {CAMERA_PROMPTS.get(job['camera'], 'smooth cinematic motion')}",
+                "keyframe_path": str(ref_path),
+                "out_mp4": str(out_path),
+                "duration_sec": float(job["duration_sec"]),
+                "fps": int(job["fps"]),
+                "dit_width": dit_dims[0],
+                "dit_height": dit_dims[1],
+                "target_width": dims[0],
+                "target_height": dims[1],
+                "seed": int(job["seed"]),
+            }
+        ],
+        engine=job["model_id"],
+        models_root=paths.MODELS_DIR,
+    )
+    job["cinema_result"] = {
+        "active_video_engine": rows[0]["active_engine"],
+        "shot_motion_audits": [rows[0]["critic"]],
+        "video_encoder": rows[0]["encoder"],
+    }
+    validate_playable_mp4(out_path)
 
 
 async def stream_video_job(job_id: str) -> AsyncIterator[str]:
@@ -1316,16 +1286,21 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
             })
             return
 
-    updates: asyncio.Queue[tuple[int, str]] = asyncio.Queue()
+    updates: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     loop = asyncio.get_running_loop()
 
     def progress(pct: int, stage: str) -> None:
-        loop.call_soon_threadsafe(updates.put_nowait, (pct, stage))
+        loop.call_soon_threadsafe(updates.put_nowait, {"progress": pct, "stage": stage})
 
-    task = asyncio.create_task(asyncio.to_thread(_run_pipeline, job, out_path, progress))
+    def shot_progress(info: dict[str, Any]) -> None:
+        loop.call_soon_threadsafe(updates.put_nowait, dict(info))
+
+    task = asyncio.create_task(asyncio.to_thread(_run_pipeline, job, out_path, progress, shot_progress))
     while not task.done() or not updates.empty():
         try:
-            pct, stage = await asyncio.wait_for(updates.get(), timeout=0.5)
+            ev_payload = await asyncio.wait_for(updates.get(), timeout=0.5)
+            pct = int(ev_payload.get("progress") or job.get("progress") or 0)
+            stage = str(ev_payload.get("stage") or "")
             job["progress"] = pct
             yield _sse("progress", {
                 "job_id": job_id,
@@ -1333,6 +1308,7 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
                 "stage": stage,
                 "segment_count": job.get("segment_count", 1),
                 "plan_label": job.get("plan_label", ""),
+                **({k: ev_payload[k] for k in ("shot_index", "shot_total", "thumbnail_b64") if k in ev_payload}),
             })
         except asyncio.TimeoutError:
             continue
@@ -1406,6 +1382,16 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
         "scene_beats": cin_res.get("scene_beats") or job.get("scene_beats") or [],
         "voice_id": cin_res.get("tts_voice") or job.get("voice_id"),
         "video_encoder": cin_res.get("video_encoder"),
+        "active_video_engine": cin_res.get("active_video_engine"),
+        "shot_motion_audits": cin_res.get("shot_motion_audits") or [],
+        "clip_anachronism_audits": cin_res.get("clip_anachronism_audits") or [],
+        "max_anachronism_prob": cin_res.get("max_anachronism_prob"),
+        "animated_cartography_shots": cin_res.get("animated_cartography_shots") or [],
+        "blackboard_rejections": cin_res.get("blackboard_rejections") or [],
+        "ollama_ps_empty_during_dit": cin_res.get("ollama_ps_empty_during_dit"),
+        "story_graph": cin_res.get("story_graph"),
+        "narration_script": cin_res.get("narration_script"),
+        "mean_volume_db": cin_res.get("mean_volume_db"),
         "framepack": job.get("framepack"),
         "pqc_credential": pqc_cred,
         "pq_seal": pq_seal,

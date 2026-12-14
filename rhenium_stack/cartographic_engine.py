@@ -13,6 +13,8 @@ import gzip
 import json
 import math
 import re
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -20,10 +22,13 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from rhenium_stack.ffmpeg_env import get_ffmpeg_bin
+
 ASSETS_GEO_DIR = Path(__file__).resolve().parent / "assets" / "geo"
 
 _MAP_TRIGGER_RE = re.compile(
     r"(?:خريطة|خرائط|خريطه|أطلس|اطلس|حدود\s+(?:الدولة|الخلافة|الإمبراطورية)|"
+    r"العراق\s+وما\s+بعده\s+من\s+الشرق|المشرق\s+الإسلامي|فتوحات\s+(?:الشرق|المشرق|ما\s+وراء\s+النهر|السند)|"
     r"\b(?:historical\s+map|empire\s+map|geographic\s+map|map\s+of|cartography|atlas\s+of|borders\s+of)\b)",
     re.IGNORECASE,
 )
@@ -32,13 +37,13 @@ _MAP_TRIGGER_RE = re.compile(
 HISTORICAL_CITIES: list[dict[str, Any]] = [
     {"ar": "بغداد", "en": "Baghdad", "lat": 33.315, "lon": 44.366, "tier": 1, "tags": ["abbasid", "iraq", "islamic_world"]},
     {"ar": "سامراء", "en": "Samarra", "lat": 34.198, "lon": 43.874, "tier": 1, "tags": ["abbasid", "iraq"]},
-    {"ar": "الكوفة", "en": "Kufa", "lat": 32.030, "lon": 44.400, "tier": 2, "tags": ["abbasid", "umayyad", "rashidun", "iraq"]},
-    {"ar": "البصرة", "en": "Basra", "lat": 30.508, "lon": 47.783, "tier": 2, "tags": ["abbasid", "umayyad", "rashidun", "iraq"]},
+    {"ar": "الكوفة", "en": "Kufa", "lat": 32.030, "lon": 44.400, "tier": 2, "tags": ["abbasid", "umayyad", "umayyad_east", "rashidun", "iraq"]},
+    {"ar": "البصرة", "en": "Basra", "lat": 30.508, "lon": 47.783, "tier": 2, "tags": ["abbasid", "umayyad", "umayyad_east", "rashidun", "iraq"]},
     {"ar": "الموصل", "en": "Mosul", "lat": 36.340, "lon": 43.130, "tier": 2, "tags": ["abbasid", "iraq", "ottoman"]},
     {"ar": "تكريت", "en": "Tikrit", "lat": 34.615, "lon": 43.678, "tier": 3, "tags": ["iraq"]},
-    {"ar": "واسط", "en": "Wasit", "lat": 32.510, "lon": 45.820, "tier": 3, "tags": ["umayyad", "iraq"]},
+    {"ar": "واسط", "en": "Wasit", "lat": 32.510, "lon": 45.820, "tier": 1, "tags": ["umayyad", "umayyad_east", "iraq"]},
     {"ar": "أربيل", "en": "Erbil", "lat": 36.191, "lon": 44.009, "tier": 3, "tags": ["iraq"]},
-    {"ar": "دمشق", "en": "Damascus", "lat": 33.513, "lon": 36.276, "tier": 1, "tags": ["umayyad", "abbasid", "levant", "islamic_world", "ottoman"]},
+    {"ar": "دمشق", "en": "Damascus", "lat": 33.513, "lon": 36.276, "tier": 1, "tags": ["umayyad", "umayyad_east", "abbasid", "levant", "islamic_world", "ottoman"]},
     {"ar": "القدس", "en": "Jerusalem", "lat": 31.768, "lon": 35.214, "tier": 1, "tags": ["levant", "umayyad", "abbasid", "rashidun", "ottoman", "islamic_world"]},
     {"ar": "حلب", "en": "Aleppo", "lat": 36.202, "lon": 37.134, "tier": 2, "tags": ["levant", "abbasid", "umayyad", "ottoman"]},
     {"ar": "بيروت", "en": "Beirut", "lat": 33.893, "lon": 35.501, "tier": 3, "tags": ["levant"]},
@@ -63,14 +68,18 @@ HISTORICAL_CITIES: list[dict[str, Any]] = [
     {"ar": "بلنسية", "en": "Valencia", "lat": 39.469, "lon": -0.376, "tier": 3, "tags": ["andalusia"]},
     {"ar": "القسطنطينية", "en": "Constantinople", "lat": 41.008, "lon": 28.978, "tier": 1, "tags": ["ottoman", "umayyad", "abbasid", "europe"]},
     {"ar": "أنقرة", "en": "Ankara", "lat": 39.933, "lon": 32.859, "tier": 2, "tags": ["ottoman"]},
-    {"ar": "أصفهان", "en": "Isfahan", "lat": 32.654, "lon": 51.668, "tier": 2, "tags": ["abbasid", "umayyad", "islamic_world"]},
-    {"ar": "شيراز", "en": "Shiraz", "lat": 29.591, "lon": 52.583, "tier": 2, "tags": ["abbasid", "islamic_world"]},
+    {"ar": "أصفهان", "en": "Isfahan", "lat": 32.654, "lon": 51.668, "tier": 2, "tags": ["abbasid", "umayyad", "umayyad_east", "islamic_world"]},
+    {"ar": "شيراز", "en": "Shiraz", "lat": 29.591, "lon": 52.583, "tier": 2, "tags": ["abbasid", "umayyad_east", "islamic_world"]},
     {"ar": "طهران", "en": "Tehran", "lat": 35.689, "lon": 51.389, "tier": 2, "tags": ["iran"]},
-    {"ar": "نيسابور", "en": "Nishapur", "lat": 36.213, "lon": 58.795, "tier": 2, "tags": ["abbasid", "islamic_world"]},
-    {"ar": "مرو", "en": "Merv", "lat": 37.662, "lon": 62.192, "tier": 2, "tags": ["abbasid", "umayyad", "islamic_world"]},
-    {"ar": "بخارى", "en": "Bukhara", "lat": 39.774, "lon": 64.428, "tier": 2, "tags": ["abbasid", "islamic_world"]},
-    {"ar": "سمرقند", "en": "Samarkand", "lat": 39.654, "lon": 66.959, "tier": 1, "tags": ["abbasid", "umayyad", "islamic_world"]},
-    {"ar": "كابل", "en": "Kabul", "lat": 34.555, "lon": 69.207, "tier": 3, "tags": ["abbasid", "islamic_world"]},
+    {"ar": "نيسابور", "en": "Nishapur", "lat": 36.213, "lon": 58.795, "tier": 2, "tags": ["abbasid", "umayyad_east", "islamic_world"]},
+    {"ar": "خراسان", "en": "Khorasan", "lat": 36.260, "lon": 59.610, "tier": 1, "tags": ["umayyad", "umayyad_east", "abbasid", "islamic_world"]},
+    {"ar": "مرو", "en": "Merv", "lat": 37.662, "lon": 62.192, "tier": 2, "tags": ["abbasid", "umayyad", "umayyad_east", "islamic_world"]},
+    {"ar": "بخارى", "en": "Bukhara", "lat": 39.774, "lon": 64.428, "tier": 2, "tags": ["abbasid", "umayyad", "umayyad_east", "islamic_world"]},
+    {"ar": "بلخ", "en": "Balkh", "lat": 36.758, "lon": 66.897, "tier": 3, "tags": ["umayyad", "umayyad_east", "abbasid"]},
+    {"ar": "سمرقند", "en": "Samarkand", "lat": 39.654, "lon": 66.959, "tier": 1, "tags": ["abbasid", "umayyad", "umayyad_east", "islamic_world"]},
+    {"ar": "السند", "en": "Sindh", "lat": 25.890, "lon": 68.520, "tier": 1, "tags": ["umayyad", "umayyad_east", "islamic_world"]},
+    {"ar": "الديبل", "en": "Debal", "lat": 24.750, "lon": 67.520, "tier": 2, "tags": ["umayyad", "umayyad_east", "islamic_world"]},
+    {"ar": "كابل", "en": "Kabul", "lat": 34.555, "lon": 69.207, "tier": 3, "tags": ["abbasid", "umayyad_east", "islamic_world"]},
     {"ar": "لاهور", "en": "Lahore", "lat": 31.520, "lon": 74.358, "tier": 3, "tags": ["islamic_world"]},
     {"ar": "دلهي", "en": "Delhi", "lat": 28.613, "lon": 77.209, "tier": 3, "tags": ["islamic_world"]},
     {"ar": "الخرطوم", "en": "Khartoum", "lat": 15.500, "lon": 32.559, "tier": 3, "tags": ["egypt"]},
@@ -100,6 +109,18 @@ HISTORICAL_EMPIRES: dict[str, dict[str, Any]] = {
                 (48.0, 29.8), (58.5, 23.0), (45.0, 12.6), (43.0, 14.5), (38.8, 22.0),
                 (34.5, 28.0), (32.8, 22.0), (25.0, 24.0), (14.0, 27.0), (5.0, 31.0),
                 (-6.5, 33.5),
+            ]
+        ],
+    },
+    "umayyad_east": {
+        "title_ar": "خريطة العراق والمشرق الأموي في عهد الحجاج",
+        "bounds": (33.5, 22.0, 73.5, 43.0),
+        "color": (212, 152, 52),
+        "polygons": [
+            [
+                (35.0, 31.0), (36.0, 37.0), (44.0, 38.5), (54.0, 38.0),
+                (67.5, 41.5), (72.5, 36.0), (70.5, 24.5), (58.5, 22.5),
+                (48.0, 29.8), (38.8, 29.5),
             ]
         ],
     },
@@ -194,6 +215,8 @@ HISTORICAL_EMPIRES: dict[str, dict[str, Any]] = {
 }
 
 HISTORICAL_ROUTES: list[tuple[str, ...]] = [
+    ("دمشق", "الكوفة", "واسط", "البصرة", "أصفهان", "نيسابور", "مرو", "بخارى", "سمرقند"),
+    ("واسط", "البصرة", "شيراز", "السند", "الديبل"),
     ("البصرة", "الكوفة", "بغداد", "سامراء", "الموصل", "حلب", "دمشق"),
     ("بغداد", "أصفهان", "نيسابور", "مرو", "بخارى", "سمرقند"),
     ("دمشق", "القدس", "القاهرة", "الإسكندرية", "القيروان", "قرطبة"),
@@ -370,6 +393,7 @@ def _resolve_cartography_spec(prompt: str, map_focus: dict[str, Any] | None, tit
 
     empire_key: str | None = None
     empire_cues = [
+        ("umayyad_east", ("الحجاج", "umayyad_east", "ما وراء النهر", "السند", "الديبل")),
         ("abbasid", ("العباس", "abbasid")),
         ("umayyad", ("الأموي", "الاموي", "umayyad")),
         ("rashidun", ("الراشد", "rashidun")),
@@ -389,6 +413,8 @@ def _resolve_cartography_spec(prompt: str, map_focus: dict[str, Any] | None, tit
             if any(c in blob for c in cues):
                 empire_key = key
                 break
+    if empire_key == "umayyad" and any(k in blob for k in ("الشرق", "المشرق", "العراق", "واسط", "خراسان", "سمرقند", "بخارى", "السند", "east", "khorasan", "sindh")):
+        empire_key = "umayyad_east"
 
     requested_cities: list[dict[str, Any]] = []
     seen_city_ar: set[str] = set()
@@ -407,7 +433,7 @@ def _resolve_cartography_spec(prompt: str, map_focus: dict[str, Any] | None, tit
     # Compute geographic viewport bounds cleanly
     if empire_key and empire_key in HISTORICAL_EMPIRES:
         bounds = HISTORICAL_EMPIRES[empire_key]["bounds"]
-        if requested_cities:
+        if requested_cities and empire_key != "umayyad_east":
             lons = [c["lon"] for c in requested_cities]
             lats = [c["lat"] for c in requested_cities]
             # Tighten around requested cities if they fall tightly inside a focused region
@@ -456,17 +482,18 @@ def _resolve_cartography_spec(prompt: str, map_focus: dict[str, Any] | None, tit
     }
 
 
-def render_historical_map(
+def _prepare_cartography_scene(
     prompt: str,
-    out_path: Path,
     *,
-    width: int = 1920,
-    height: int = 1080,
+    width: int,
+    height: int,
     map_focus: dict[str, Any] | None = None,
     title_ar: str | None = None,
+    include_static_empire: bool = True,
+    include_static_routes: bool = True,
+    include_static_cities: bool = True,
 ) -> dict[str, Any]:
-    """Renders a 2x-supersampled broadcast-grade 50m Natural Earth Arabic historical map."""
-    t0 = time.perf_counter()
+    """Builds 2x-supersampled 50m Natural Earth layers and collision-free label placements."""
     layers = load_ne50m_layers()
     spec = _resolve_cartography_spec(prompt, map_focus, title_ar)
 
@@ -504,7 +531,6 @@ def render_historical_map(
             if len(hpts) >= 3:
                 lm_draw.polygon(hpts, fill=0)
 
-    # Coastal glow halo (in-place composite)
     glow_mask = land_mask.filter(ImageFilter.GaussianBlur(radius=14))
     glow_layer = Image.new("RGBA", (w2, h2), (48, 108, 146, 0))
     glow_layer.putalpha(glow_mask.point(lambda a: int(a * 0.42)))
@@ -512,7 +538,6 @@ def render_historical_map(
     canvas.alpha_composite(glow_layer)
     del glow_layer
 
-    # Subtle textured warm parchment land relief (in-place paste via land_mask)
     rng = np.random.default_rng(42)
     grain = rng.normal(0.0, 2.4, (h2 // 4, w2 // 4)).astype(np.float32)
     grain_img = Image.fromarray(np.clip(220.0 + grain, 180, 250).astype(np.uint8), mode="L").resize(
@@ -548,7 +573,7 @@ def render_historical_map(
             if len(pts) >= 2:
                 water_draw.line(pts, fill=(64, 138, 184, 215), width=4, joint="curve")
 
-    # 4. Country Borders (50m admin-0, in-place overlay)
+    # 4. Country Borders (50m admin-0)
     border_layer = Image.new("RGBA", (w2, h2), (0, 0, 0, 0))
     b_draw = ImageDraw.Draw(border_layer)
     for item in layers["boundaries"]:
@@ -561,8 +586,10 @@ def render_historical_map(
     canvas.alpha_composite(border_layer)
     del border_layer
 
-    # 5. Historical Empire Territory Overlay (clipped strictly to landmass)
+    # 5. Empire mask (clipped strictly to landmass)
     emp = spec.get("empire")
+    emp_mask_1x: np.ndarray | None = None
+    emp_border_pts: list[list[tuple[float, float]]] = []
     if emp and emp.get("polygons"):
         emp_mask = Image.new("L", (w2, h2), 0)
         e_draw = ImageDraw.Draw(emp_mask)
@@ -570,25 +597,26 @@ def render_historical_map(
             pts = [proj(lon, lat) for lon, lat in poly]
             if len(pts) >= 3:
                 e_draw.polygon(pts, fill=255)
+                emp_border_pts.append(pts)
         emp_arr = np.minimum(np.asarray(emp_mask, dtype=np.uint8), np.asarray(land_mask, dtype=np.uint8))
         del emp_mask
         clipped_mask = Image.fromarray(emp_arr, mode="L")
-        del emp_arr
-        col = emp["color"]
-        emp_fill = Image.new("RGBA", (w2, h2), (col[0], col[1], col[2], 0))
-        emp_fill.putalpha(clipped_mask.point(lambda a: int(a * 0.28)))
-        del clipped_mask
-        canvas.alpha_composite(emp_fill)
-        del emp_fill
-
-        emp_border = Image.new("RGBA", (w2, h2), (0, 0, 0, 0))
-        eb_draw = ImageDraw.Draw(emp_border)
-        for poly in emp["polygons"]:
-            pts = [proj(lon, lat) for lon, lat in poly]
-            if len(pts) >= 3:
+        if include_static_empire:
+            col = emp["color"]
+            emp_fill = Image.new("RGBA", (w2, h2), (col[0], col[1], col[2], 0))
+            emp_fill.putalpha(clipped_mask.point(lambda a: int(a * 0.28)))
+            canvas.alpha_composite(emp_fill)
+            del emp_fill
+            emp_border = Image.new("RGBA", (w2, h2), (0, 0, 0, 0))
+            eb_draw = ImageDraw.Draw(emp_border)
+            for pts in emp_border_pts:
                 eb_draw.line([*pts, pts[0]], fill=(230, 178, 68, 195), width=5, joint="curve")
-        canvas.alpha_composite(emp_border)
-        del emp_border
+            canvas.alpha_composite(emp_border)
+            del emp_border
+        emp_mask_1x = np.asarray(
+            clipped_mask.resize((int(width), int(height)), Image.Resampling.BILINEAR), dtype=np.float32
+        ) / 255.0
+        del emp_arr, clipped_mask
     del land_mask
 
     # 6. Graticule Grid & Outer Frame
@@ -615,19 +643,23 @@ def render_historical_map(
     canvas.alpha_composite(grid_layer)
     del grid_layer
 
-    # 7. Smooth Cubic-Spline Routes connecting highlighted cities
+    # 7. Smooth Cubic-Spline Routes
     city_by_ar = {c["ar"]: c for _, c in spec["cities"]}
-    route_layer = Image.new("RGBA", (w2, h2), (0, 0, 0, 0))
-    r_draw = ImageDraw.Draw(route_layer)
+    route_splines_2x: list[list[tuple[float, float]]] = []
     for chain in HISTORICAL_ROUTES:
         present = [city_by_ar[name] for name in chain if name in city_by_ar]
-        if len(present) >= 2 and any(name in spec["requested_set"] for name in chain):
+        if len(present) >= 2 and (any(name in spec["requested_set"] for name in chain) or spec["empire_key"] == "umayyad_east"):
             pts = [proj(c["lon"], c["lat"]) for c in present]
-            smooth = _catmull_rom_spline(pts, samples_per_seg=14)
+            route_splines_2x.append(_catmull_rom_spline(pts, samples_per_seg=14))
+
+    if include_static_routes and route_splines_2x:
+        route_layer = Image.new("RGBA", (w2, h2), (0, 0, 0, 0))
+        r_draw = ImageDraw.Draw(route_layer)
+        for smooth in route_splines_2x:
             r_draw.line(smooth, fill=(180, 96, 36, 175), width=7, joint="curve")
             r_draw.line(smooth, fill=(248, 208, 108, 220), width=3, joint="curve")
-    canvas.alpha_composite(route_layer)
-    del route_layer
+        canvas.alpha_composite(route_layer)
+        del route_layer
 
     # 8. Title Cartouche (top-right) & Compass Rose (bottom-left)
     draw = ImageDraw.Draw(canvas)
@@ -648,7 +680,6 @@ def render_historical_map(
     draw.rounded_rectangle([cart_x1, cart_y1, cart_x2, cart_y2], radius=22, fill=(14, 28, 44, 218), outline=(228, 186, 94, 230), width=4)
     draw.text((cart_x1 + pad_x, cart_y1 + pad_y - tb[1]), shaped_title, font=title_font, fill=(250, 244, 226, 255))
 
-    # Compass rose (bottom-left)
     cr_x, cr_y, cr_r = 148, h2 - 148, 76
     compass_bbox = (cr_x - cr_r - 20, cr_y - cr_r - 20, cr_x + cr_r + 20, cr_y + cr_r + 20)
     draw.ellipse([cr_x - cr_r, cr_y - cr_r, cr_x + cr_r, cr_y + cr_r], fill=(14, 28, 44, 195), outline=(228, 186, 94, 210), width=3)
@@ -659,13 +690,13 @@ def render_historical_map(
     # 9. Greedy Bounding-Box Collision-Free Arabic Label Placement
     placed_boxes: list[tuple[float, float, float, float]] = [cart_bbox, compass_bbox]
     placed_labels: list[str] = []
+    placed_city_specs: list[dict[str, Any]] = []
 
     def _overlaps_any(box: tuple[float, float, float, float]) -> bool:
         if box[0] < 46 or box[1] < 46 or box[2] > w2 - 46 or box[3] > h2 - 46:
             return True
         return any(_bbox_intersects(box, existing) for existing in placed_boxes)
 
-    # First reserve city marker circles so labels never sit on dots
     city_positions: list[tuple[bool, dict[str, Any], float, float]] = []
     for is_req, c in spec["cities"]:
         mx, my = proj(c["lon"], c["lat"])
@@ -681,30 +712,29 @@ def render_historical_map(
         lw, lh = lb[2] - lb[0], lb[3] - lb[1]
         pad = 12
 
-        # Draw marker dot first
         dot_r = 12 if is_req else (9 if c["tier"] == 1 else 7)
-        if is_req:
-            draw.ellipse([mx - dot_r - 7, my - dot_r - 7, mx + dot_r + 7, my + dot_r + 7], fill=(240, 184, 58, 95))
-        draw.ellipse(
-            [mx - dot_r, my - dot_r, mx + dot_r, my + dot_r],
-            fill=(242, 188, 62, 255) if is_req else (188, 56, 48, 245),
-            outline=(24, 24, 28, 255),
-            width=3,
-        )
+        if include_static_cities:
+            if is_req:
+                draw.ellipse([mx - dot_r - 7, my - dot_r - 7, mx + dot_r + 7, my + dot_r + 7], fill=(240, 184, 58, 95))
+            draw.ellipse(
+                [mx - dot_r, my - dot_r, mx + dot_r, my + dot_r],
+                fill=(242, 188, 62, 255) if is_req else (188, 56, 48, 245),
+                outline=(24, 24, 28, 255),
+                width=3,
+            )
 
-        # 8 radial anchor directions x multiple radii
         radii = (26, 44, 68, 98) if is_req else (22, 38)
         chosen: tuple[float, float, tuple[float, float, float, float], int] | None = None
         for rad in radii:
             candidates_xy = [
-                (mx + rad, my - lh * 0.5),             # right
-                (mx - rad - lw, my - lh * 0.5),        # left
-                (mx - lw * 0.5, my - rad - lh),        # top
-                (mx - lw * 0.5, my + rad),             # bottom
-                (mx + rad * 0.75, my - rad * 0.75 - lh * 0.5),  # top-right
-                (mx - rad * 0.75 - lw, my - rad * 0.75 - lh * 0.5),  # top-left
-                (mx + rad * 0.75, my + rad * 0.75 - lh * 0.5),  # bottom-right
-                (mx - rad * 0.75 - lw, my + rad * 0.75 - lh * 0.5),  # bottom-left
+                (mx + rad, my - lh * 0.5),
+                (mx - rad - lw, my - lh * 0.5),
+                (mx - lw * 0.5, my - rad - lh),
+                (mx - lw * 0.5, my + rad),
+                (mx + rad * 0.75, my - rad * 0.75 - lh * 0.5),
+                (mx - rad * 0.75 - lw, my - rad * 0.75 - lh * 0.5),
+                (mx + rad * 0.75, my + rad * 0.75 - lh * 0.5),
+                (mx - rad * 0.75 - lw, my + rad * 0.75 - lh * 0.5),
             ]
             for tx, ty in candidates_xy:
                 cand_box = (tx - pad, ty - pad, tx + lw + pad, ty + lh + pad)
@@ -720,23 +750,36 @@ def render_historical_map(
         tx, ty, cand_box, rad = chosen
         placed_boxes.append(cand_box)
         placed_labels.append(c["ar"])
+        placed_city_specs.append({
+            "city": c,
+            "is_req": is_req,
+            "mx_1x": mx * 0.5,
+            "my_1x": my * 0.5,
+            "dot_r_1x": max(4, dot_r * 0.5),
+            "tx_1x": tx * 0.5,
+            "ty_1x": ty * 0.5,
+            "lw_1x": lw * 0.5,
+            "lh_1x": lh * 0.5,
+            "lb": lb,
+            "rad": rad,
+            "shaped": shaped,
+            "font_size_1x": max(14, (max(34, w2 // 74) if (is_req or c["tier"] == 1) else max(28, w2 // 92)) // 2),
+        })
 
-        if rad > 46:
-            cx_lbl = tx + lw * 0.5
-            cy_lbl = ty + lh * 0.5
-            draw.line([(mx, my), (cx_lbl, cy_lbl)], fill=(36, 32, 28, 175), width=2)
+        if include_static_cities:
+            if rad > 46:
+                cx_lbl = tx + lw * 0.5
+                cy_lbl = ty + lh * 0.5
+                draw.line([(mx, my), (cx_lbl, cy_lbl)], fill=(36, 32, 28, 175), width=2)
+            draw.text(
+                (tx - lb[0], ty - lb[1]),
+                shaped,
+                font=font,
+                fill=(24, 22, 18, 255),
+                stroke_width=5,
+                stroke_fill=(245, 238, 220, 235),
+            )
 
-        # High-contrast parchment halo stroke + dark ink fill
-        draw.text(
-            (tx - lb[0], ty - lb[1]),
-            shaped,
-            font=font,
-            fill=(24, 22, 18, 255),
-            stroke_width=5,
-            stroke_fill=(245, 238, 220, 235),
-        )
-
-    # Verify zero overlaps among placed label boxes (skipping cartouche/compass/dots prefix)
     label_boxes = placed_boxes[2 + len(city_positions):]
     overlap_count = 0
     for i in range(len(label_boxes)):
@@ -744,10 +787,44 @@ def render_historical_map(
             if _bbox_intersects(label_boxes[i], label_boxes[j]):
                 overlap_count += 1
 
-    # 10. Downsample 2x -> 1x via LANCZOS for crisp anti-aliased coastlines & calligraphy
+    base_1x = canvas.convert("RGB").resize((int(width), int(height)), Image.Resampling.LANCZOS)
+    return {
+        "spec": spec,
+        "base_1x": base_1x,
+        "land_polys_drawn": land_polys_drawn,
+        "placed_labels": placed_labels,
+        "overlap_count": overlap_count,
+        "font_path": font_path,
+        "emp_mask_1x": emp_mask_1x,
+        "emp_border_1x": [[(x * 0.5, y * 0.5) for x, y in pts] for pts in emp_border_pts],
+        "route_splines_1x": [[(x * 0.5, y * 0.5) for x, y in sp] for sp in route_splines_2x],
+        "placed_city_specs": placed_city_specs,
+    }
+
+
+def render_historical_map(
+    prompt: str,
+    out_path: Path,
+    *,
+    width: int = 1920,
+    height: int = 1080,
+    map_focus: dict[str, Any] | None = None,
+    title_ar: str | None = None,
+) -> dict[str, Any]:
+    """Renders a 2x-supersampled broadcast-grade 50m Natural Earth Arabic historical map."""
+    t0 = time.perf_counter()
+    prep = _prepare_cartography_scene(
+        prompt,
+        width=int(width),
+        height=int(height),
+        map_focus=map_focus,
+        title_ar=title_ar,
+        include_static_empire=True,
+        include_static_routes=True,
+        include_static_cities=True,
+    )
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    final_img = canvas.convert("RGB").resize((int(width), int(height)), Image.Resampling.LANCZOS)
-    final_img.save(out_path, format="PNG")
+    prep["base_1x"].save(out_path, format="PNG")
     elapsed_s = round(time.perf_counter() - t0, 3)
 
     return {
@@ -759,9 +836,182 @@ def render_historical_map(
         "elapsed_s": elapsed_s,
         "dataset": "natural_earth_50m",
         "supersample_factor": 2,
-        "land_polygons_drawn": land_polys_drawn,
-        "placed_labels": placed_labels,
-        "overlap_count": overlap_count,
-        "font_path": font_path,
-        "title_ar": spec["title_ar"],
+        "land_polygons_drawn": prep["land_polys_drawn"],
+        "placed_labels": prep["placed_labels"],
+        "overlap_count": prep["overlap_count"],
+        "font_path": prep["font_path"],
+        "title_ar": prep["spec"]["title_ar"],
+    }
+
+
+def _cartography_encode_args(ffmpeg_bin: str) -> tuple[str, list[str]]:
+    if sys.platform == "darwin":
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            p = subprocess.run([ffmpeg_bin, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=6, check=False)
+            if "h264_videotoolbox" in (p.stdout or ""):
+                return (
+                    "h264_videotoolbox",
+                    ["-c:v", "h264_videotoolbox", "-b:v", "6M", "-allow_sw", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+                )
+    return ("libx264", ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+
+
+def render_animated_map_clip(
+    prompt: str,
+    out_mp4: Path,
+    *,
+    duration_s: float = 5.0,
+    fps: int = 24,
+    width: int = 1280,
+    height: int = 720,
+    map_focus: dict[str, Any] | None = None,
+    title_ar: str | None = None,
+) -> dict[str, Any]:
+    """Renders true sequential 24fps animated 50m vector cartography (territory sweep, Bezier arrows, beacons)."""
+    t0 = time.perf_counter()
+    ffmpeg = get_ffmpeg_bin()
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg is required to encode animated vector cartography.")
+
+    w, h = int(width), int(height)
+    safe_fps = max(12, min(30, int(fps)))
+    n_frames = max(24, round(max(1.0, float(duration_s)) * safe_fps))
+
+    prep = _prepare_cartography_scene(
+        prompt,
+        width=w,
+        height=h,
+        map_focus=map_focus,
+        title_ar=title_ar,
+        include_static_empire=False,
+        include_static_routes=False,
+        include_static_cities=False,
+    )
+    base_arr = np.asarray(prep["base_1x"], dtype=np.float32)
+    emp_mask = prep["emp_mask_1x"]
+    emp_color = np.asarray((prep["spec"].get("empire") or {}).get("color") or (212, 152, 52), dtype=np.float32)
+    x_grid = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+
+    city_specs = prep["placed_city_specs"]
+    font_cache: dict[int, Any] = {}
+    for cs in city_specs:
+        fs = int(cs["font_size_1x"])
+        if fs not in font_cache:
+            font_cache[fs], _ = _load_arabic_font(fs)
+
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    enc_name, enc_args = _cartography_encode_args(ffmpeg)
+    cmd = [
+        ffmpeg, "-y",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(safe_fps), "-i", "pipe:0",
+        *enc_args, str(out_mp4),
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert proc.stdin is not None
+
+    try:
+        for fi in range(n_frames):
+            p = fi / max(1, n_frames - 1)
+            frame_f = base_arr.copy()
+
+            # 1. Progressive territory expansion wash sweeping eastward
+            if emp_mask is not None:
+                wave_x = 0.12 + 0.92 * min(1.0, p / 0.78)
+                sweep = np.clip((wave_x - x_grid) / 0.12, 0.0, 1.0)
+                alpha_m = (emp_mask * sweep * 0.32)[:, :, None]
+                frame_f = frame_f * (1.0 - alpha_m) + emp_color[None, None, :] * alpha_m
+
+            frame_img = Image.fromarray(np.clip(frame_f, 0, 255).astype(np.uint8), mode="RGB").convert("RGBA")
+            ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            dr = ImageDraw.Draw(ov)
+
+            # Progressive empire border trace
+            if prep["emp_border_1x"]:
+                b_alpha = int(min(200, 40 + 165 * min(1.0, p / 0.55)))
+                for pts in prep["emp_border_1x"]:
+                    if len(pts) >= 3:
+                        dr.line([*pts, pts[0]], fill=(230, 178, 68, b_alpha), width=3, joint="curve")
+
+            # 2. Animated Bezier campaign/expansion arrows
+            route_p = min(1.0, max(0.0, (p - 0.06) / 0.78))
+            for smooth in prep["route_splines_1x"]:
+                if len(smooth) < 2 or route_p <= 0.01:
+                    continue
+                k_end = max(2, min(len(smooth), round(route_p * (len(smooth) - 1)) + 1))
+                sub = smooth[:k_end]
+                dr.line(sub, fill=(180, 96, 36, 185), width=5, joint="curve")
+                dr.line(sub, fill=(250, 212, 112, 240), width=2, joint="curve")
+                # Directional arrowhead at advancing tip
+                x1, y1 = sub[-1]
+                x0, y0 = sub[max(0, len(sub) - 3)]
+                ang = math.atan2(y1 - y0, x1 - x0)
+                ah = 11.0
+                p_left = (x1 - ah * math.cos(ang - 0.45), y1 - ah * math.sin(ang - 0.45))
+                p_right = (x1 - ah * math.cos(ang + 0.45), y1 - ah * math.sin(ang + 0.45))
+                dr.polygon([(x1, y1), p_left, p_right], fill=(255, 224, 130, 250))
+
+            # 3. Pulsing city beacons + staggered crisp Arabic labels
+            for idx_c, cs in enumerate(city_specs):
+                appear_at = max(0.02, min(0.65, (cs["mx_1x"] / float(w)) * 0.65))
+                if cs["is_req"]:
+                    appear_at = min(appear_at, 0.25)
+                if p < appear_at:
+                    continue
+                fade_in = min(1.0, (p - appear_at) / 0.14)
+                mx, my = cs["mx_1x"], cs["my_1x"]
+                dot_r = cs["dot_r_1x"]
+                pulse = 1.0 + 0.35 * math.sin(p * 12.0 + idx_c * 0.9)
+                halo_r = dot_r + 5.0 * pulse
+                dr.ellipse(
+                    [mx - halo_r, my - halo_r, mx + halo_r, my + halo_r],
+                    fill=(244, 194, 72, int(115 * fade_in)),
+                )
+                fill_dot = (244, 194, 72, int(255 * fade_in)) if cs["is_req"] else (196, 62, 52, int(245 * fade_in))
+                dr.ellipse([mx - dot_r, my - dot_r, mx + dot_r, my + dot_r], fill=fill_dot, outline=(24, 24, 28, int(255 * fade_in)), width=2)
+
+                if cs["rad"] > 46:
+                    cx_l = cs["tx_1x"] + cs["lw_1x"] * 0.5
+                    cy_l = cs["ty_1x"] + cs["lh_1x"] * 0.5
+                    dr.line([(mx, my), (cx_l, cy_l)], fill=(36, 32, 28, int(175 * fade_in)), width=1)
+
+                font = font_cache[int(cs["font_size_1x"])]
+                lb = cs["lb"]
+                dr.text(
+                    (cs["tx_1x"] - lb[0] * 0.5, cs["ty_1x"] - lb[1] * 0.5),
+                    cs["shaped"],
+                    font=font,
+                    fill=(24, 22, 18, int(255 * fade_in)),
+                    stroke_width=3,
+                    stroke_fill=(245, 238, 220, int(235 * fade_in)),
+                )
+
+            frame_img.alpha_composite(ov)
+            proc.stdin.write(frame_img.convert("RGB").tobytes())
+
+        proc.stdin.close()
+        stderr_out = proc.stderr.read().decode("utf-8", errors="ignore") if proc.stderr else ""
+        rc = proc.wait(timeout=30)
+        if rc != 0 or not out_mp4.is_file():
+            raise RuntimeError(f"Animated cartography encode failed (rc={rc}): {stderr_out[-240:]}")
+    finally:
+        with contextlib.suppress(OSError):
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
+
+    return {
+        "ok": True,
+        "out_path": str(out_mp4),
+        "animated": True,
+        "frames": n_frames,
+        "fps": safe_fps,
+        "duration_s": round(n_frames / float(safe_fps), 3),
+        "width": w,
+        "height": h,
+        "size_bytes": out_mp4.stat().st_size,
+        "elapsed_s": round(time.perf_counter() - t0, 3),
+        "dataset": "natural_earth_50m",
+        "placed_labels": prep["placed_labels"],
+        "overlap_count": prep["overlap_count"],
+        "encoder": enc_name,
+        "title_ar": prep["spec"]["title_ar"],
     }

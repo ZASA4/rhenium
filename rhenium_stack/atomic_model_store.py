@@ -28,6 +28,9 @@ MODEL_ALIASES: dict[str, str] = {
     "instruct-pix2pix": "instruct-pix2pix-local",
     "flux-schnell": "flux-1-schnell-local",
     "ltx-video": "ltx-video-2b",
+    "wan2.1-1.3b": "wan2.1-t2v-1.3b",
+    "animatediff-sdxl": "animatediff-sdxl-motion",
+    "clip-auditor": "clip-vit-b32",
     "htdemucs": "htdemucs-vocal",
     "rhenium-instant-director": "rhenium-cinema-stack",
 }
@@ -120,18 +123,78 @@ PINNED_MANIFESTS: dict[str, dict[str, Any]] = {
         "depends_on": "sdxl-turbo-local",
     },
     "ltx-video-2b": {
-        "name": "LTX-Video 2B",
+        "name": "LTX-Video 0.9.5 (2B DiT)",
         "kind": "video",
-        "repo": "Lightricks/LTX-Video",
+        "repo": "Lightricks/LTX-Video-0.9.5",
         "variant": "bf16",
         "files": [
             "model_index.json",
             "scheduler/scheduler_config.json",
+            "tokenizer/added_tokens.json",
+            "tokenizer/special_tokens_map.json",
             "tokenizer/spiece.model",
             "tokenizer/tokenizer_config.json",
             "text_encoder/config.json",
-            "vae/config.json",
+            "text_encoder/model.safetensors.index.json",
+            "text_encoder/model-00001-of-00004.safetensors",
+            "text_encoder/model-00002-of-00004.safetensors",
+            "text_encoder/model-00003-of-00004.safetensors",
+            "text_encoder/model-00004-of-00004.safetensors",
             "transformer/config.json",
+            "transformer/diffusion_pytorch_model.safetensors",
+            "vae/config.json",
+            "vae/diffusion_pytorch_model.safetensors",
+        ],
+    },
+    "wan2.1-t2v-1.3b": {
+        "name": "Wan2.1-T2V-1.3B",
+        "kind": "video",
+        "repo": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
+        "variant": "bf16",
+        "files": [
+            "model_index.json",
+            "scheduler/scheduler_config.json",
+            "tokenizer/special_tokens_map.json",
+            "tokenizer/spiece.model",
+            "tokenizer/tokenizer.json",
+            "tokenizer/tokenizer_config.json",
+            "text_encoder/config.json",
+            "text_encoder/model.safetensors.index.json",
+            "text_encoder/model-00001-of-00005.safetensors",
+            "text_encoder/model-00002-of-00005.safetensors",
+            "text_encoder/model-00003-of-00005.safetensors",
+            "text_encoder/model-00004-of-00005.safetensors",
+            "text_encoder/model-00005-of-00005.safetensors",
+            "transformer/config.json",
+            "transformer/diffusion_pytorch_model.safetensors.index.json",
+            "transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
+            "transformer/diffusion_pytorch_model-00002-of-00002.safetensors",
+            "vae/config.json",
+            "vae/diffusion_pytorch_model.safetensors",
+        ],
+    },
+    "clip-vit-b32": {
+        "name": "CLIP-ViT-B-32 Pixel Auditor",
+        "kind": "vision",
+        "repo": "laion/CLIP-ViT-B-32-laion2B-s34B-b79K",
+        "variant": "fp32",
+        "files": [
+            "config.json",
+            "preprocessor_config.json",
+            "tokenizer_config.json",
+            "vocab.json",
+            "merges.txt",
+            "model.safetensors",
+        ],
+    },
+    "animatediff-sdxl-motion": {
+        "name": "AnimateDiff-SDXL Temporal Motion Transformer (FP16)",
+        "kind": "video",
+        "repo": "guoyww/animatediff-motion-adapter-sdxl-beta",
+        "variant": "fp16",
+        "files": [
+            "config.json",
+            "diffusion_pytorch_model.fp16.safetensors",
         ],
     },
 }
@@ -214,7 +277,7 @@ def verify_manifest_integrity(target_dir: Path, model_id: str) -> tuple[bool, li
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as fh:
-        while chunk := fh.read(1 << 20):
+        while chunk := fh.read(8 << 20):
             h.update(chunk)
     return h.hexdigest()
 

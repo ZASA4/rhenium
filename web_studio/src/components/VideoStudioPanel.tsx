@@ -333,6 +333,18 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                     style={{ width: `${videoJobStatus.progress}%`, backgroundColor: "var(--vs-primary)" }}
                   />
                 </div>
+                {videoJobStatus.shotThumbnails && videoJobStatus.shotThumbnails.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {videoJobStatus.shotThumbnails.map((src, ti) => (
+                      <img
+                        key={ti}
+                        src={src}
+                        alt={`Shot ${ti + 1}`}
+                        className="h-10 w-18 rounded object-cover border border-[var(--vs-border)]"
+                      />
+                    ))}
+                  </div>
+                )}
               </>
             )}
           </div>

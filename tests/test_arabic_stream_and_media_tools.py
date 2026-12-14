@@ -217,7 +217,7 @@ def test_model_manager_verified_ollama_and_hf_repos(client):
     all_specs = {**video.CATALOG, **video.EXTRA_ENGINES}
     repos = {spec["repo"] for spec in all_specs.values()}
     for repo in (
-        "Lightricks/LTX-Video",
+        "Lightricks/LTX-Video-0.9.5",
         "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
         "stabilityai/sdxl-turbo",
         "dl.fbaipublicfiles.com/demucs/htdemucs",

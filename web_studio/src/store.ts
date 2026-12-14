@@ -125,6 +125,7 @@ interface RheniumStore {
     stage: string;
     segmentCount?: number;
     planLabel?: string;
+    shotThumbnails?: string[];
     error?: string;
   } | null;
 
@@ -618,7 +619,7 @@ export const useStore = create<RheniumStore>((set, get) => ({
         method: "POST",
         body: JSON.stringify({
           prompt: p,
-          model_id: state.videoModelId === "rhenium-cinema-stack" ? "ltx-video-2b" : state.videoModelId,
+          model_id: state.videoModelId,
           aspect: state.videoAspect,
           camera: state.videoCamera,
           voice_id: state.videoVoiceId,
@@ -745,24 +746,31 @@ export const useStore = create<RheniumStore>((set, get) => ({
         await streamGetSSE(`/api/video/stream/${job.job_id}`, {
           onEvent: (ev, data) => {
             if (ev === "progress") {
-              set({
-                videoJobStatus: {
-                  jobId: job.job_id,
-                  progress: Number(data.progress ?? 0),
-                  stage: String(data.stage ?? ""),
-                  segmentCount:
-                    state.composerMode === "video"
-                      ? data.segment_count != null
-                        ? Number(data.segment_count)
-                        : job.segment_count
-                      : undefined,
-                  planLabel:
-                    state.composerMode === "video"
-                      ? data.plan_label
-                        ? String(data.plan_label)
-                        : job.plan_label
-                      : undefined,
-                },
+              set((s) => {
+                const prevThumbs = s.videoJobStatus?.shotThumbnails ?? [];
+                const nextThumb = typeof data.thumbnail_b64 === "string" && data.thumbnail_b64
+                  ? [...prevThumbs, `data:image/jpeg;base64,${data.thumbnail_b64}`].slice(-8)
+                  : prevThumbs;
+                return {
+                  videoJobStatus: {
+                    jobId: job.job_id,
+                    progress: Number(data.progress ?? 0),
+                    stage: String(data.stage ?? ""),
+                    shotThumbnails: nextThumb,
+                    segmentCount:
+                      state.composerMode === "video"
+                        ? data.segment_count != null
+                          ? Number(data.segment_count)
+                          : job.segment_count
+                        : undefined,
+                    planLabel:
+                      state.composerMode === "video"
+                        ? data.plan_label
+                          ? String(data.plan_label)
+                          : job.plan_label
+                        : undefined,
+                  },
+                };
               });
             } else if (ev === "done" && data.media) {
               const med = data.media as MediaItem;

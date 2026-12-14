@@ -7,8 +7,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from backend.app import db, main
 from rhenium_stack import (
@@ -164,9 +165,47 @@ def test_4layer_video_motion_and_optical_flow_critic_repair(tmp_path: Path) -> N
     core.synthesize_frame(shot.scene_ir, k1, work_dir=tmp_path / "k1w", width=256, height=144)
 
     out_mp4 = tmp_path / "shot0.mp4"
-    mres = video_dit_engine.render_shot_motion(shot, k0, k1, Path(proxy["depth_png"]), out_mp4, fps=12, models_root=tmp_path)
+    # Without Video DiT weights, render_shot_motion MUST fail explicitly (ZERO static-shaker fallback!)
+    with pytest.raises(video_dit_engine.VideoDiTUnavailableError):
+        video_dit_engine.render_shot_motion(shot, k0, k1, Path(proxy["depth_png"]), out_mp4, fps=12, models_root=tmp_path)
+
+    # Synthetic shaken/panned static image MUST be rejected as FAKE_STATIC_SHAKER
+    rng = np.random.default_rng(7)
+    base_bg = Image.fromarray(rng.integers(30, 210, (144, 256, 3), dtype=np.uint8), mode="RGB")
+    shaker_frames = [
+        np.asarray(
+            base_bg.crop((i * 2, i, 256 - 20 + i * 2, 144 - 10 + i)).resize((256, 144), Image.Resampling.BILINEAR),
+            dtype=np.uint8,
+        )
+        for i in range(8)
+    ]
+    shaker_audit = temporal_physics_critic.audit_frame_sequence(shaker_frames, require_non_rigid_motion=True)
+    assert shaker_audit["passed"] is False
+    assert shaker_audit["rejection_code"] == "FAKE_STATIC_SHAKER"
+    assert shaker_audit["residual_non_rigid_flow"] < 0.22
+
+    # Non-rigid moving subjects (riders + fluttering banner on textured background) PASSES
+    def _moving_dit_runner(_shot: Any, kf0: Path, _kf1: Path, _fps: int) -> list[np.ndarray]:
+        with Image.open(kf0) as im:
+            bg = im.convert("RGB").resize((256, 144))
+        seq: list[np.ndarray] = []
+        for fi in range(10):
+            t = fi / 9.0
+            fr = bg.copy()
+            dr = ImageDraw.Draw(fr)
+            cx = int(32 + t * 165)
+            dr.ellipse([cx - 18, 86, cx + 18, 124], fill=(220, 170, 75))
+            bx = int(190 - t * 110)
+            dr.rectangle([bx, 28, bx + 38, 62], fill=(185, 48, 38))
+            seq.append(np.asarray(fr, dtype=np.uint8))
+        return seq
+
+    mres = video_dit_engine.render_shot_motion(
+        shot, k0, k1, Path(proxy["depth_png"]), out_mp4, fps=12, models_root=tmp_path, dit_runner=_moving_dit_runner
+    )
     assert out_mp4.is_file() and out_mp4.stat().st_size > 1000
-    assert mres["critic"]["final"]["mean_flow_mag"] > 0.0
+    assert mres["critic"]["final"]["residual_non_rigid_flow"] >= 0.22
+    assert mres["critic"]["final"]["spatial_motion_entropy"] >= 0.35
 
     # Inject synthetic bright flicker frame and verify targeted Optical-Flow Critic repair
     frames = [np.full((64, 64, 3), 80 + i * 2, dtype=np.uint8) for i in range(6)]

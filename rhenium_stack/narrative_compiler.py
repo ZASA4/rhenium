@@ -24,6 +24,43 @@ _LATIN_WORD_RE = re.compile(r"\b[A-Za-z]{3,}\b")
 _MARKDOWN_RE = re.compile(r"[*`#]|\[[^\]]+\]\([^)]+\)")
 _DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u0640]")
 
+_META_LEAK_RE = re.compile(
+    r"(?:أريد\s+أن|تقوم\s+بصنع|بلهجة\s+عربية|مخارج\s+الحروف|صحيحة\s+اللفظ|"
+    r"لا\s+ما\s+يلام|من\s+بلايا|بلا\s+أخطاء|اصنع\s+فيديو|فيديو\s+باللغة\s+العربية)",
+    re.IGNORECASE,
+)
+
+_META_STRIP_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"(?:أريد\s+أن\s+تقوم\s+بصنع|أريد\s+أن\s+تصنع|أريد\s+صنع|قم\s+بصنع|اصنع\s+لي|اصنع)\s*(?:فيديو|مقطعاً|فيلماً)?", ""),
+    (r"(?:باللغة\s+العربية(?:\s+الفصيحة)?|فيديو\s+باللغة\s+العربية)", ""),
+    (r"(?:وأن\s+تكون|تكون)?\s*بلهجة\s+عربية\s+فصيحة(?:\s+دقيقة)?(?:\s+بلا\s+أخطاء)?", ""),
+    (r"(?:صحيحة\s+اللفظ(?:\s+و?مخارج\s+الحروف)?|مخارج\s+الحروف|دقيقة\s+بلا\s+أخطاء)", ""),
+    (r"(?:فقط\s+)?لا\s+ما\s+يلام\s+عليه(?:\s+من\s+بلايا\s+فعلها)?", ""),
+    (r"\b(?:create|make|generate)\s+(?:a\s+)?(?:arabic|historical)?\s*video\s+(?:about|on)\b", ""),
+    (r"\b(?:in\s+classical\s+arabic|with\s+accurate\s+pronunciation|without\s+mistakes)\b", ""),
+)
+
+
+def split_meta_instructions(user_prompt: str) -> dict[str, Any]:
+    """Deterministically strips delivery/meta-directives from a prompt before StoryGraph compilation."""
+    raw = (user_prompt or "").strip()
+    cleaned = raw
+    stripped: list[str] = []
+    positive_only = bool(re.search(r"لا\s+ما\s+يلام|إنجازات|انجازات|positive\s+achievements", raw, re.IGNORECASE))
+    for pat, repl in _META_STRIP_PATTERNS:
+        for m in re.finditer(pat, cleaned, flags=re.IGNORECASE):
+            seg = m.group(0).strip()
+            if seg:
+                stripped.append(seg)
+        cleaned = re.sub(pat, repl, cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"^\s*(?:عن|حول|في)\s+", "", cleaned).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ،,.؛:-")
+    return {
+        "raw_prompt": raw,
+        "topic_clean": cleaned or raw,
+        "stripped_directives": stripped,
+        "positive_focus_only": positive_only,
+    }
 _STOPWORDS_AR = {
     "في", "من", "على", "إلى", "الى", "عن", "مع", "هذا", "هذه", "ذلك", "تلك", "التي",
     "الذي", "الذين", "كان", "كانت", "يكون", "بين", "حيث", "كما", "لكن", "أو", "و",
@@ -216,6 +253,35 @@ ARABIC_TO_ENGLISH_ENTITY_MAP: dict[str, tuple[str, ...]] = {
     "التحصين": ("fortification", "fortified", "defensive", "walls"),
     "المعمارية": ("architectural", "architecture", "design", "engineering"),
     "التصميم": ("design", "architectural", "geometry", "spiral"),
+    "الحجاج": ("hajjaj", "al-hajjaj", "governor", "umayyad", "commander"),
+    "الأموية": ("umayyad", "caliphate", "islamic", "syrian"),
+    "الأموي": ("umayyad", "caliphate", "islamic"),
+    "واسط": ("wasit", "fortress", "citadel", "mesopotamia", "city"),
+    "خراسان": ("khorasan", "persia", "eastern", "frontier"),
+    "السند": ("sindh", "indus", "frontier", "eastern"),
+    "ما وراء النهر": ("transoxiana", "oxus", "central asia", "samarkand"),
+    "الدواوين": ("diwan", "registry", "scribes", "ledgers", "administration", "scrolls"),
+    "الديوان": ("diwan", "registry", "scribes", "ledgers", "scrolls"),
+    "تعريب": ("arabic", "calligraphy", "scrolls", "scribes", "manuscripts"),
+    "المصحف": ("quran", "mushaf", "manuscript", "calligraphy", "parchment"),
+    "تنقيط": ("diacritics", "calligraphy", "reed pen", "ink", "manuscript"),
+    "السكة": ("coin", "mint", "gold dinar", "silver dirham", "minting"),
+    "الدينار": ("dinar", "gold coin", "mint", "currency"),
+    "العملة": ("coin", "mint", "dinar", "currency"),
+    "الشرق": ("east", "eastern", "frontier", "khorasan"),
+    "المشرق": ("east", "eastern", "mashriq", "khorasan", "horizon"),
+    "الفتوحات": ("conquest", "campaign", "cavalry", "banners", "march"),
+    "الرايات": ("banners", "flags", "standards", "pennants"),
+    "القلعة": ("fortress", "citadel", "bastion", "ramparts"),
+    "الحصون": ("fortress", "fortifications", "bastions", "walls"),
+    "القنوات": ("canals", "irrigation", "waterways", "river"),
+    "الزراعة": ("agriculture", "fields", "crops", "palm groves", "irrigation"),
+    "قتيبة": ("qutayba", "commander", "cavalry", "khorasan"),
+    "عبد الملك": ("abd al-malik", "caliph", "umayyad", "damascus"),
+    "الإدارة": ("administration", "court", "governor", "scribes"),
+    "الخط": ("calligraphy", "script", "ink", "parchment"),
+    "النهضة": ("renaissance", "revival", "prosperity", "craftsmanship"),
+    "الجند": ("soldiers", "troops", "cavalry", "garrison"),
 }
 
 
@@ -372,9 +438,12 @@ def verify_story_graph(
     user_prompt: str,
     *,
     min_scenes: int = 4,
+    max_echo_ratio: float = 0.30,
 ) -> dict[str, Any]:
-    """Verifies anti-echo, narrative arc diversity, script purity, and entity-to-visual grounding."""
+    """Verifies anti-echo, meta-instruction isolation, script purity, and entity-to-visual grounding."""
     reasons: list[str] = []
+    meta = split_meta_instructions(user_prompt)
+    topic_clean = meta["topic_clean"]
     scenes = graph.get("scenes") if isinstance(graph, dict) else None
     if not isinstance(scenes, list) or len(scenes) < min_scenes:
         return {
@@ -386,8 +455,8 @@ def verify_story_graph(
             "beats": [],
         }
 
-    is_ar_prompt = bool(_ARABIC_RE.search(user_prompt or ""))
-    prompt_norm = _normalize_ar(user_prompt)
+    is_ar_prompt = bool(_ARABIC_RE.search(topic_clean or user_prompt or ""))
+    prompt_norm = _normalize_ar(topic_clean or user_prompt)
     topic_anchor_candidates: set[str] = {
         _fold_latin(a) for a in elevate_creative_spec(user_prompt, domain="video").get("anchors", []) if a
     }
@@ -420,6 +489,8 @@ def verify_story_graph(
 
         if has_cjk(nar):
             reasons.append(f"scene_{idx}_cjk_bleed")
+        if _META_LEAK_RE.search(nar):
+            reasons.append(f"scene_{idx}_meta_instruction_leak")
         if _MARKDOWN_RE.search(nar):
             reasons.append(f"scene_{idx}_markdown_in_narration")
         if is_ar_prompt and not _ARABIC_RE.search(nar):
@@ -428,6 +499,8 @@ def verify_story_graph(
             reasons.append(f"scene_{idx}_latin_bleed")
         if len(nar.split()) < 8:
             reasons.append(f"scene_{idx}_narration_too_short")
+        if _ARABIC_RE.search(vis):
+            reasons.append(f"scene_{idx}_arabic_in_visual_prompt")
         if len(vis.split()) < 6 or not re.search(r"[a-zA-Z]{4,}", vis):
             reasons.append(f"scene_{idx}_visual_not_english")
         if not isinstance(ents, list) or len(ents) < 2:
@@ -464,9 +537,12 @@ def verify_story_graph(
     if len(set(norm_vis)) < len(norm_vis):
         reasons.append("duplicate_visual")
 
-    echo_ratio = compute_prompt_echo_ratio(user_prompt, narrations)
-    if echo_ratio > 0.50:
-        reasons.append(f"prompt_echo:{echo_ratio:.3f}>0.50")
+    echo_ratio = max(
+        compute_prompt_echo_ratio(user_prompt, narrations),
+        compute_prompt_echo_ratio(topic_clean, narrations),
+    )
+    if echo_ratio > float(max_echo_ratio):
+        reasons.append(f"prompt_echo:{echo_ratio:.3f}>{float(max_echo_ratio):.2f}")
 
     entity_grounding_pass = grounded_count == len(scenes) and len(scenes) >= min_scenes
     return {
@@ -653,35 +729,44 @@ def compile_story_graph(
     ollama_model: str | None = None,
     ollama_base: str | None = None,
     require_ollama: bool = False,
+    min_scenes: int = 5,
 ) -> dict[str, Any]:
-    """Compiles a grammar-constrained StoryGraph via Ollama JSON Schema with 1 strict repair pass."""
-    n_scenes = max(4, min(10, round(float(duration_s) / 7.5)))
+    """Compiles a grammar-constrained StoryGraph via Ollama JSON Schema with strict repair passes."""
+    meta = split_meta_instructions(user_prompt)
+    topic_clean = meta["topic_clean"]
+    n_scenes = max(min_scenes, min(10, round(float(duration_s) / 6.0)))
     base = (ollama_base or OLLAMA_BASE).rstrip("/")
-    spec = elevate_creative_spec(user_prompt, domain="video")
+    spec = elevate_creative_spec(topic_clean, domain="video")
 
     if os.environ.get("RHENIUM_HEADLESS") == "1" and not require_ollama and ollama_base is None:
-        return _offline_ci_story_graph(user_prompt, n_scenes)
+        return _offline_ci_story_graph(topic_clean, n_scenes)
 
     chosen_model = ollama_model or _pick_narrative_ollama_model(base)
     if not chosen_model:
         if os.environ.get("RHENIUM_HEADLESS") == "1" and not require_ollama:
-            return _offline_ci_story_graph(user_prompt, n_scenes)
+            return _offline_ci_story_graph(topic_clean, n_scenes)
         raise StoryGraphVerificationError(
             "Local Ollama model is required to compile structured documentary StoryGraph.",
             reasons=["ollama_unavailable"],
         )
 
+    scope_note = (
+        " Focus strictly on verifiable historical achievements, administration, urbanism, scholarship, and eastern frontier expansion."
+        if meta["positive_focus_only"]
+        else ""
+    )
     sys_prompt = (
-        "You are an acclaimed Arabic documentary screenwriter and cinematographer. "
+        "You are an acclaimed Arabic historical documentary screenwriter and Video DiT director. "
         "Return JSON strictly conforming to the schema. CRITICAL RULES:\n"
-        f"1. Create exactly {n_scenes} chronological scenes following the documentary arc: hook -> context -> rising_action -> climax -> resolution.\n"
-        "2. narration_ar MUST be 14 to 18 words of eloquent classical documentary Arabic telling a REAL historical/factual story with concrete events, places, and figures. "
-        "NEVER echo or repeat the user prompt words. ZERO markdown (*, #, `), ZERO English/Latin letters, ZERO CJK characters.\n"
-        "3. key_entities MUST list 2 to 3 pure Arabic physical nouns/places explicitly mentioned in narration_ar (e.g., ['سامراء', 'الملوية', 'نهر دجلة']).\n"
-        "4. visual_prompt_en MUST be concise 12 to 18 word English cinematography explicitly depicting the scene's key_entities and story subject "
-        "(e.g., Samarra, Malwiya spiral minaret, Tigris River, Abbasid Caliphate, baked brick).\n"
+        f"1. Create exactly {n_scenes} chronological scenes following the documentary arc: hook -> context -> rising_action -> climax -> resolution.{scope_note}\n"
+        "2. narration_ar MUST be 14 to 20 words of eloquent classical documentary Arabic telling concrete historical facts, places, and achievements. "
+        "NEVER echo the user prompt or meta-instructions (NEVER write 'أريد أن', 'بلهجة عربية', 'مخارج', 'اصنع فيديو', 'لا ما يلام'). ZERO markdown, ZERO English/Latin letters, ZERO CJK characters.\n"
+        "3. key_entities MUST list 2 to 3 pure Arabic physical nouns/places explicitly mentioned in narration_ar.\n"
+        "4. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a KINETIC, LIVING physical scene from the exact historical era "
+        "(e.g., 'Armored Umayyad cavalry riding across sun-baked desert road toward fortified mudbrick Wasit gates, crimson banners billowing in wind, dust rising'). "
+        "NEVER depict modern rooms, TVs, sofas, cars, or static empty rooms.\n"
         "5. visual_anchors_en MUST list 1 to 3 exact English entity words that appear verbatim inside visual_prompt_en.\n"
-        "6. Set engine='cartography' with map_focus (region, highlight_cities, highlight_empire, routes) for 1 geographic/empire overview scene when relevant, and engine='neural_fast' for cinematic scenes.\n"
+        "6. Set engine='cartography' with map_focus (region, highlight_cities, highlight_empire, routes) for 1 geographic/expansion overview scene when relevant, and engine='neural_fast' for living Video DiT scenes.\n"
         f"7. Maintain visual continuity using palette: {spec['continuity_palette']}."
     )
 
@@ -695,7 +780,7 @@ def compile_story_graph(
 
     messages: list[dict[str, str]] = [
         {"role": "system", "content": sys_prompt},
-        {"role": "user", "content": f"Topic: {user_prompt}\nTarget scenes: {n_scenes}\nTotal duration: {duration_s:.0f}s"},
+        {"role": "user", "content": f"Historical Documentary Subject: {topic_clean}\nTarget scenes: {n_scenes}\nTotal duration: {duration_s:.0f}s"},
     ]
 
     raw_graph: dict[str, Any] | None = None
@@ -710,10 +795,12 @@ def compile_story_graph(
             reasons=["ollama_empty_response"],
         )
 
-    graph = _sanitize_compiled_graph(raw_graph, user_prompt)
-    report = verify_story_graph(graph, user_prompt, min_scenes=4)
+    graph = _sanitize_compiled_graph(raw_graph, topic_clean)
+    report = verify_story_graph(graph, user_prompt, min_scenes=min_scenes, max_echo_ratio=0.30)
 
-    if not report["ok"]:
+    for attempt_temp in (0.20, 0.15):
+        if report["ok"]:
+            break
         failing_details: list[str] = []
         for reason in report["reasons"]:
             if reason.endswith("_entity_ungrounded"):
@@ -725,8 +812,8 @@ def compile_story_graph(
         repair_msg = (
             "Your previous StoryGraph failed strict quality verification for these exact reasons: "
             f"{', '.join(report['reasons'])}.{detail_hint} "
-            "Repair ALL failed scenes immediately: write original factual Arabic narration (14-22 words, ZERO prompt echoing, ZERO English/CJK/markdown), "
-            "use concrete physical key_entities, and ensure EVERY visual_prompt_en (16-24 words) explicitly names the English translation of its scene's key_entities."
+            "Repair ALL failed scenes immediately: write original factual Arabic narration (14-20 words, ZERO prompt echoing, ZERO meta-instructions, ZERO English/CJK/markdown), "
+            "use concrete physical key_entities, and ensure EVERY visual_prompt_en is pure English (ZERO Arabic letters!) describing living physical motion and naming the English translation of its key_entities."
         )
         repair_messages = [
             *messages,
@@ -736,43 +823,61 @@ def compile_story_graph(
         repaired_raw: dict[str, Any] | None = None
         with contextlib.suppress(httpx.HTTPError, ValueError, OSError):
             repaired_raw = _call_ollama_story_schema(
-                base=base, model=chosen_model, messages=repair_messages, schema=schema_copy, temperature=0.20
+                base=base, model=chosen_model, messages=repair_messages, schema=schema_copy, temperature=attempt_temp
             )
         if repaired_raw is not None:
-            graph = _sanitize_compiled_graph(repaired_raw, user_prompt)
-            report = verify_story_graph(graph, user_prompt, min_scenes=4)
+            raw_graph = repaired_raw
+            graph = _sanitize_compiled_graph(repaired_raw, topic_clean)
+            report = verify_story_graph(graph, user_prompt, min_scenes=min_scenes, max_echo_ratio=0.30)
 
     if not report["ok"]:
         raise StoryGraphVerificationError(
-            f"StoryGraph verification failed after repair pass: {', '.join(report['reasons'])}",
+            f"StoryGraph verification failed after repair passes: {', '.join(report['reasons'])}",
             reasons=report["reasons"],
             report=report,
         )
 
     _GEO_ANCHORS = {
-        "samarra", "baghdad", "iraq", "tigris", "euphrates", "abbasid",
-        "damascus", "cairo", "andalusia", "mecca", "jerusalem", "caliphate",
+        "samarra", "baghdad", "iraq", "tigris", "euphrates", "abbasid", "umayyad", "umayyad_east",
+        "damascus", "cairo", "andalusia", "mecca", "jerusalem", "caliphate", "wasit", "khorasan",
+        "samarkand", "bukhara", "sindh", "east", "eastern", "hajjaj",
     }
     scenes_out = graph.get("scenes") or []
     spec_anchor_set = {_fold_latin(a) for a in (spec.get("anchors") or []) if a}
-    if not any(sc.get("engine") == "cartography" for sc in scenes_out) and (spec_anchor_set & _GEO_ANCHORS):
+    norm_prompt = _normalize_ar(topic_clean)
+    is_geo_topic = bool(spec_anchor_set & _GEO_ANCHORS) or any(
+        k in norm_prompt for k in ("العراق", "الشرق", "المشرق", "الامويه", "الاموي", "العباسيه", "فتوحات", "خراسان", "السند", "سمرقند", "بخاري", "واسط", "خريطه")
+    )
+    if not any(sc.get("engine") == "cartography" for sc in scenes_out) and is_geo_topic:
         ctx_idx = next((i for i, sc in enumerate(scenes_out) if sc.get("beat") == "context"), 1 if len(scenes_out) >= 2 else -1)
         if 0 <= ctx_idx < len(scenes_out):
-            norm_prompt = _normalize_ar(user_prompt)
-            known_cities = ["سامراء", "بغداد", "الكوفة", "البصرة", "الموصل", "دمشق", "القاهرة", "مكة", "القدس"]
+            is_umayyad_east = ("اموي" in norm_prompt or "الحجاج" in norm_prompt or "واسط" in norm_prompt or "السند" in norm_prompt)
+            known_cities = ["دمشق", "الكوفة", "واسط", "البصرة", "بغداد", "سامراء", "خراسان", "مرو", "بخارى", "سمرقند", "السند", "الديبل", "القاهرة", "مكة", "القدس"]
             found_cities = [c for c in known_cities if _normalize_ar(c) in norm_prompt]
-            if not found_cities:
-                found_cities = ["سامراء", "بغداد", "الكوفة", "دمشق"]
-            elif "بغداد" not in found_cities:
-                found_cities.append("بغداد")
+            if is_umayyad_east:
+                for req_c in ("دمشق", "الكوفة", "واسط", "البصرة", "خراسان", "سمرقند", "السند"):
+                    if req_c not in found_cities:
+                        found_cities.append(req_c)
+                emp_key = "umayyad_east"
+                reg_name = "Iraq and Eastern Umayyad Caliphate"
+                routes = ["دمشق - الكوفة - واسط - البصرة - أصفهان - نيسابور - مرو - بخارى - سمرقند", "واسط - البصرة - شيراز - السند - الديبل"]
+            else:
+                if not found_cities:
+                    found_cities = ["سامراء", "بغداد", "الكوفة", "دمشق"]
+                elif "بغداد" not in found_cities:
+                    found_cities.append("بغداد")
+                emp_key = "abbasid" if ("abbasid" in spec_anchor_set or "samarra" in spec_anchor_set) else ""
+                reg_name = "Iraq and Abbasid Caliphate" if emp_key == "abbasid" else "Middle East"
+                routes = ["بغداد - سامراء - الموصل"] if "samarra" in spec_anchor_set else []
             scenes_out[ctx_idx]["engine"] = "cartography"
             scenes_out[ctx_idx]["map_focus"] = {
-                "region": "Iraq and Abbasid Caliphate" if ("abbasid" in spec_anchor_set or "iraq" in spec_anchor_set or "samarra" in spec_anchor_set) else "Middle East",
-                "highlight_cities": found_cities[:5],
-                "highlight_empire": "abbasid" if ("abbasid" in spec_anchor_set or "caliphate" in spec_anchor_set or "samarra" in spec_anchor_set) else "",
-                "routes": ["بغداد - سامراء - الموصل"] if "samarra" in spec_anchor_set else [],
+                "region": reg_name,
+                "highlight_cities": found_cities[:7],
+                "highlight_empire": emp_key,
+                "routes": routes,
             }
 
+    graph["meta_instructions"] = meta
     graph["verification"] = report
     graph["compiler_source"] = f"ollama:{chosen_model}"
     return graph
