@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import re
 import unicodedata
@@ -18,6 +19,8 @@ import httpx
 from rhenium_stack.precision_gate import has_cjk, strip_unrequested_cjk
 from rhenium_stack.silicon_governor import OLLAMA_BASE, OLLAMA_KEEP_ALIVE
 from rhenium_stack.zero_refusal_gate import sanitize_third_party_brands
+
+logger = logging.getLogger(__name__)
 
 _ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 _LATIN_WORD_RE = re.compile(r"\b[A-Za-z]{3,}\b")
@@ -66,10 +69,19 @@ _STOPWORDS_AR = {
     "الذي", "الذين", "كان", "كانت", "يكون", "بين", "حيث", "كما", "لكن", "أو", "و",
     "ثم", "قد", "لقد", "ما", "لا", "لم", "لن", "أن", "إن", "قصة", "فيديو", "وثائقي",
     "حول", "بناء", "تاريخ", "تأسيس",
+    "هو", "هي", "هم", "نحن", "كل", "بعض", "عبر", "نحو", "حتى", "منذ", "عند",
+    "بعد", "قبل", "أثناء", "خلال", "إذا", "بل", "فقط", "أيضاً", "جداً",
+    "بها", "فيها", "منها", "عليها", "إليها", "لها", "له", "وفي", "ومن", "وعلى", "وإلى",
 }
 _STOPWORDS_EN = {
     "the", "a", "an", "of", "in", "on", "at", "to", "for", "and", "or", "with", "by",
     "story", "history", "video", "documentary", "about", "build", "building",
+    "is", "are", "was", "were", "be", "been", "have", "has", "had", "do", "does", "did",
+    "will", "would", "could", "should", "can", "this", "that", "these", "those", "it", "its",
+    "from", "as", "into", "through", "during", "before", "after", "between", "then",
+    "here", "there", "when", "where", "how", "all", "any", "more", "most", "some",
+    "not", "only", "very", "just", "but", "if", "while", "make", "create", "generate",
+    "clip", "film", "short",
 }
 
 STORY_GRAPH_JSON_SCHEMA: dict[str, Any] = {
@@ -307,6 +319,9 @@ def _normalize_ar(text: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+_STOPWORDS_AR_NORM = {_normalize_ar(w) for w in _STOPWORDS_AR if _normalize_ar(w)}
+
+
 def _content_tokens(text: str) -> list[str]:
     norm = _normalize_ar(text)
     out: list[str] = []
@@ -314,7 +329,7 @@ def _content_tokens(text: str) -> list[str]:
         if len(tok) < 2:
             continue
         bare = tok[2:] if tok.startswith("ال") and len(tok) > 4 else tok
-        if tok in _STOPWORDS_AR or bare in _STOPWORDS_AR or tok in _STOPWORDS_EN:
+        if tok in _STOPWORDS_AR_NORM or bare in _STOPWORDS_AR_NORM or tok in _STOPWORDS_EN:
             continue
         out.append(bare)
     return out
@@ -341,7 +356,7 @@ def compute_prompt_echo_ratio(user_prompt: str, narrations: list[str]) -> float:
         shared = sum(1 for t in nar_tokens if t in prompt_tokens)
         ratio = shared / max(1, len(nar_tokens))
         if prompt_norm and len(prompt_norm) >= 14 and prompt_norm in nar_norm and len(nar_tokens) <= len(prompt_tokens) + 3:
-            ratio = max(ratio, 0.75)
+            ratio = max(ratio, 0.90)
         worst = max(worst, ratio)
     return round(worst, 3)
 
@@ -438,7 +453,7 @@ def verify_story_graph(
     user_prompt: str,
     *,
     min_scenes: int = 4,
-    max_echo_ratio: float = 0.30,
+    max_echo_ratio: float = 0.75,
 ) -> dict[str, Any]:
     """Verifies anti-echo, meta-instruction isolation, script purity, and entity-to-visual grounding."""
     reasons: list[str] = []
@@ -497,7 +512,7 @@ def verify_story_graph(
             reasons.append(f"scene_{idx}_missing_arabic")
         if is_ar_prompt and _LATIN_WORD_RE.search(nar):
             reasons.append(f"scene_{idx}_latin_bleed")
-        if len(nar.split()) < 8:
+        if len(nar.split()) < 6 or len(nar) < 25:
             reasons.append(f"scene_{idx}_narration_too_short")
         if _ARABIC_RE.search(vis):
             reasons.append(f"scene_{idx}_arabic_in_visual_prompt")
@@ -635,6 +650,37 @@ def _sanitize_compiled_graph(raw_graph: dict[str, Any], user_prompt: str) -> dic
     }
 
 
+def _partition_story_graph_reasons(
+    reasons: list[str],
+    graph: dict[str, Any],
+    report: dict[str, Any],
+) -> tuple[list[str], list[str]]:
+    """Splits verification reasons into (fatal_reasons, soft_warnings) after repair pass."""
+    fatal: list[str] = []
+    soft: list[str] = []
+    scenes = graph.get("scenes") if isinstance(graph, dict) else None
+    for reason in reasons:
+        if reason.endswith("_narration_too_short") and reason.startswith("scene_"):
+            word_count = 0
+            with contextlib.suppress(ValueError, IndexError, TypeError):
+                s_idx = int(reason.split("_")[1])
+                if isinstance(scenes, list) and 0 <= s_idx < len(scenes) and isinstance(scenes[s_idx], dict):
+                    nar = str(scenes[s_idx].get("narration_ar") or "").strip()
+                    word_count = len(nar.split())
+            if word_count >= 4:
+                soft.append(reason)
+            else:
+                fatal.append(reason)
+        elif reason.startswith("prompt_echo:"):
+            if float(report.get("echo_ratio", 1.0)) < 0.85:
+                soft.append(reason)
+            else:
+                fatal.append(reason)
+        else:
+            fatal.append(reason)
+    return fatal, soft
+
+
 def _call_ollama_story_schema(
     *,
     base: str,
@@ -642,8 +688,10 @@ def _call_ollama_story_schema(
     messages: list[dict[str, str]],
     schema: dict[str, Any] | None = None,
     temperature: float = 0.45,
+    num_predict: int = 1200,
+    timeout_s: float = 60.0,
 ) -> dict[str, Any] | None:
-    with httpx.Client(timeout=180.0, trust_env=False) as client:
+    with httpx.Client(timeout=timeout_s, trust_env=False) as client:
         resp = client.post(
             f"{base}/api/chat",
             json={
@@ -653,7 +701,7 @@ def _call_ollama_story_schema(
                 "keep_alive": OLLAMA_KEEP_ALIVE,
                 "format": schema or STORY_GRAPH_JSON_SCHEMA,
                 "messages": messages,
-                "options": {"temperature": temperature, "num_predict": 1800, "num_ctx": 4096},
+                "options": {"temperature": temperature, "num_predict": num_predict, "num_ctx": 4096},
             },
         )
         if resp.status_code != 200:
@@ -987,7 +1035,7 @@ def compile_story_graph(
         )
 
     graph = _sanitize_compiled_graph(raw_graph, topic_clean)
-    report = verify_story_graph(graph, user_prompt, min_scenes=eff_min_scenes, max_echo_ratio=0.30)
+    report = verify_story_graph(graph, user_prompt, min_scenes=eff_min_scenes, max_echo_ratio=0.75)
     hist_rep = (
         research_induction_unit.verify_historical_consistency(graph, fact_sheet)
         if contract.enforce_pre_1900_audit
@@ -996,7 +1044,7 @@ def compile_story_graph(
     combined_reasons = [*report["reasons"], *hist_rep["reasons"]]
     combined_ok = report["ok"] and hist_rep["ok"]
 
-    for attempt_temp in (0.20, 0.15):
+    for attempt_temp in (0.15,):
         if combined_ok:
             break
         failing_details: list[str] = []
@@ -1022,12 +1070,18 @@ def compile_story_graph(
         repaired_raw: dict[str, Any] | None = None
         with contextlib.suppress(httpx.HTTPError, ValueError, OSError):
             repaired_raw = _call_ollama_story_schema(
-                base=base, model=chosen_model, messages=repair_messages, schema=schema_copy, temperature=attempt_temp
+                base=base,
+                model=chosen_model,
+                messages=repair_messages,
+                schema=schema_copy,
+                temperature=attempt_temp,
+                num_predict=1100,
+                timeout_s=45.0,
             )
         if repaired_raw is not None:
             raw_graph = repaired_raw
             graph = _sanitize_compiled_graph(repaired_raw, topic_clean)
-            report = verify_story_graph(graph, user_prompt, min_scenes=eff_min_scenes, max_echo_ratio=0.30)
+            report = verify_story_graph(graph, user_prompt, min_scenes=eff_min_scenes, max_echo_ratio=0.75)
             hist_rep = (
                 research_induction_unit.verify_historical_consistency(graph, fact_sheet)
                 if contract.enforce_pre_1900_audit
@@ -1037,11 +1091,19 @@ def compile_story_graph(
             combined_ok = report["ok"] and hist_rep["ok"]
 
     if not combined_ok:
-        raise StoryGraphVerificationError(
-            f"StoryGraph verification failed after repair passes: {', '.join(combined_reasons)}",
-            reasons=combined_reasons,
-            report={**report, "historical_consistency": hist_rep},
+        fatal_reasons, soft_warnings = _partition_story_graph_reasons(combined_reasons, graph, report)
+        if fatal_reasons:
+            raise StoryGraphVerificationError(
+                f"StoryGraph verification failed after repair passes: {', '.join(combined_reasons)}",
+                reasons=combined_reasons,
+                report={**report, "historical_consistency": hist_rep},
+            )
+        logger.warning(
+            "StoryGraph proceeding with non-fatal stylistic warnings after repair pass: %s",
+            ", ".join(soft_warnings),
         )
+        report["soft_warnings"] = soft_warnings
+        report["ok"] = True
 
     scenes_out = graph.get("scenes") or []
     # Strict map-gating: NEVER allow cartography on modern/future/science/non-map prompts

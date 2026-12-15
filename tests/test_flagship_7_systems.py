@@ -1,8 +1,12 @@
 """Deterministic unit & contract tests covering all 7 flagship RHENIUM systems."""
 from __future__ import annotations
 
+import http.server
+import json
 import os
+import socketserver
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -36,6 +40,7 @@ from rhenium_stack import (
     _ltx23_worker,
     cartographic_engine,
     cinema_video_stack,
+    narrative_compiler,
     neural_image_ensemble,
     neural_tts,
     pixel_anachronism_auditor,
@@ -449,3 +454,150 @@ def test_macos_darwin_thermal_sensor_and_thread_caps(monkeypatch: pytest.MonkeyP
         "VECLIB_MAXIMUM_THREADS": "4",
         "OPENBLAS_NUM_THREADS": "4",
     }
+
+
+def test_story_graph_concise_arabic_sla_and_single_repair_pass() -> None:
+    prompt = "الطاقة النووية النظيفة ومستقبل البيئة والمدن الحديثة"
+    # 10-12 word Arabic scenes with ~0.43 lexical overlap MUST pass on first pass
+    concise_scenes = [
+        {
+            "beat": "hook",
+            "narration_ar": "الطاقة النووية النظيفة تمنح المدن الحديثة كهرباء مستدامة وتحمي البيئة من الانبعاثات",
+            "key_entities": ["المفاعلات", "الكهرباء", "المدن"],
+            "visual_prompt_en": "Photorealistic 35mm cinema wide shot of modern clean nuclear facility beside a green river",
+            "visual_anchors_en": ["nuclear", "river"],
+            "engine": "neural_fast",
+            "camera_motion": "zoom_in",
+        },
+        {
+            "beat": "context",
+            "narration_ar": "تطلق أبراج التبريد الشاهقة بخار الماء النقي دون تلويث هواء المستقبل والطبيعة",
+            "key_entities": ["التبريد", "البخار", "الطبيعة"],
+            "visual_prompt_en": "Photorealistic 35mm aerial view of cooling towers releasing white vapor over pine forests",
+            "visual_anchors_en": ["cooling towers", "forests"],
+            "engine": "neural_fast",
+            "camera_motion": "pan_right",
+        },
+        {
+            "beat": "rising_action",
+            "narration_ar": "داخل غرف التحكم يراقب المهندسون كفاءة الشبكات وضمان استقرار الطاقة في المدن",
+            "key_entities": ["التحكم", "المهندسون", "الشبكات"],
+            "visual_prompt_en": "Photorealistic 35mm interior shot of engineers monitoring precision reactor control room consoles",
+            "visual_anchors_en": ["engineers", "control room"],
+            "engine": "neural_fast",
+            "camera_motion": "pan_left",
+        },
+        {
+            "beat": "resolution",
+            "narration_ar": "وهكذا ترسم الطاقة النووية النظيفة ملامح مستقبل آمن ومزدهر لحياة البشرية جمعاء",
+            "key_entities": ["المستقبل", "الحياة", "الأمان"],
+            "visual_prompt_en": "Photorealistic 35mm sunset pull-back over a clean modern riverside city horizon",
+            "visual_anchors_en": ["riverside", "horizon"],
+            "engine": "neural_fast",
+            "camera_motion": "zoom_out",
+        },
+    ]
+    echo = narrative_compiler.compute_prompt_echo_ratio(
+        prompt, [s["narration_ar"] for s in concise_scenes]
+    )
+    assert 0.35 <= echo <= 0.65
+    rep = narrative_compiler.verify_story_graph({"scenes": concise_scenes}, prompt, min_scenes=4)
+    assert rep["ok"] is True
+    assert rep["reasons"] == []
+    assert rep["echo_ratio"] == echo
+
+    # 6-word (>= 25 chars) concise scene passes without narration_too_short; 3-word fails
+    six_word_scenes = [dict(s) for s in concise_scenes]
+    six_word_scenes[0]["narration_ar"] = "تضيء المحطات السلمية آفاق المدن الخضراء"
+    assert len(six_word_scenes[0]["narration_ar"].split()) == 6
+    assert len(six_word_scenes[0]["narration_ar"]) >= 25
+    rep_6 = narrative_compiler.verify_story_graph({"scenes": six_word_scenes}, prompt, min_scenes=4)
+    assert rep_6["ok"] is True
+
+    three_word_scenes = [dict(s) for s in concise_scenes]
+    three_word_scenes[0]["narration_ar"] = "محطة طاقة حديثة"
+    rep_3 = narrative_compiler.verify_story_graph({"scenes": three_word_scenes}, prompt, min_scenes=4)
+    assert rep_3["ok"] is False
+    assert "scene_0_narration_too_short" in rep_3["reasons"]
+
+    # Normalized Arabic stopwords (على، إلى، قصة، أن) must be ignored in prompt_echo calculation
+    stop_echo = narrative_compiler.compute_prompt_echo_ratio(
+        "قصة على أن إلى",
+        ["قصة رائعة على أمل أن تصل إلى القمة"],
+    )
+    assert stop_echo < 0.30
+
+    # Mocked Ollama: soft-warning graph triggers max 1 repair pass (2 POSTs total) and succeeds cleanly
+    soft_graph = {
+        "title_ar": "الطاقة النظيفة",
+        "continuity_palette": "slate, cobalt, daylight",
+        "scenes": [
+            {
+                **concise_scenes[0],
+                # 5 words >= 4 words -> soft stylistic warning, non-fatal after 1 repair pass
+                "narration_ar": "محطات الطاقة الحديثة تنير المدن",
+            },
+            *concise_scenes[1:],
+        ],
+    }
+    very_short_graph = {
+        "title_ar": "الطاقة النظيفة",
+        "continuity_palette": "slate, cobalt, daylight",
+        "scenes": [
+            {**concise_scenes[0], "narration_ar": "طاقة حديثة"},
+            *concise_scenes[1:],
+        ],
+    }
+
+    def _run_mock_compile(payload_graph: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        post_bodies: list[dict[str, Any]] = []
+
+        class _MockOllama(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"models": [{"name": "qwen3.5:9b"}]}).encode())
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                post_bodies.append(body)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(
+                    json.dumps({"message": {"content": json.dumps(payload_graph, ensure_ascii=False)}}).encode()
+                )
+
+            def log_message(self, *_args: Any) -> None:
+                return
+
+        class _Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+
+        srv = _Srv(("127.0.0.1", 0), _MockOllama)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            compiled = narrative_compiler.compile_story_graph(
+                prompt,
+                duration_s=30.0,
+                ollama_base=f"http://127.0.0.1:{srv.server_address[1]}",
+                require_ollama=True,
+            )
+            return post_bodies, compiled
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    soft_posts, compiled_soft = _run_mock_compile(soft_graph)
+    assert len(soft_posts) == 2  # 1 initial + max 1 repair pass
+    for body in soft_posts:
+        assert body["think"] is False
+        assert body["options"]["num_predict"] <= 1200
+    assert compiled_soft is not None
+    assert compiled_soft["verification"]["ok"] is True
+    assert "scene_0_narration_too_short" in compiled_soft["verification"].get("soft_warnings", [])
+
+    # Truly empty/2-word scene remains fatal after max 1 repair pass (still max 2 POSTs)
+    with pytest.raises(narrative_compiler.StoryGraphVerificationError):
+        _run_mock_compile(very_short_graph)
