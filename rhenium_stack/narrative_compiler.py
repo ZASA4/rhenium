@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 
 from rhenium_stack.precision_gate import has_cjk, strip_unrequested_cjk
-from rhenium_stack.silicon_governor import OLLAMA_BASE, OLLAMA_KEEP_ALIVE
+from rhenium_stack.silicon_governor import OLLAMA_BASE
 from rhenium_stack.zero_refusal_gate import sanitize_third_party_brands
 
 logger = logging.getLogger(__name__)
@@ -689,29 +689,32 @@ def _call_ollama_story_schema(
     schema: dict[str, Any] | None = None,
     temperature: float = 0.45,
     num_predict: int = 1200,
-    timeout_s: float = 60.0,
+    timeout_s: float = 120.0,
 ) -> dict[str, Any] | None:
-    with httpx.Client(timeout=timeout_s, trust_env=False) as client:
-        resp = client.post(
-            f"{base}/api/chat",
-            json={
-                "model": model,
-                "stream": False,
-                "think": False,
-                "keep_alive": OLLAMA_KEEP_ALIVE,
-                "format": schema or STORY_GRAPH_JSON_SCHEMA,
-                "messages": messages,
-                "options": {"temperature": temperature, "num_predict": num_predict, "num_ctx": 4096},
-            },
-        )
-        if resp.status_code != 200:
-            return None
-        content = _strip_think_tags(str((resp.json().get("message") or {}).get("content") or ""))
-        if not content:
-            return None
-        m = re.search(r"\{[\s\S]*\}", content)
-        parsed = json.loads(m.group(0) if m else content)
-        return parsed if isinstance(parsed, dict) else None
+    try:
+        with httpx.Client(timeout=timeout_s, trust_env=False) as client:
+            resp = client.post(
+                f"{base}/api/chat",
+                json={
+                    "model": model,
+                    "stream": False,
+                    "think": False,
+                    "keep_alive": "0s",
+                    "format": schema or STORY_GRAPH_JSON_SCHEMA,
+                    "messages": messages,
+                    "options": {"temperature": temperature, "num_predict": num_predict, "num_ctx": 4096},
+                },
+            )
+    except (httpx.TimeoutException, httpx.HTTPError, TimeoutError, OSError):
+        return None
+    if resp.status_code != 200:
+        return None
+    content = _strip_think_tags(str((resp.json().get("message") or {}).get("content") or ""))
+    if not content:
+        return None
+    m = re.search(r"\{[\s\S]*\}", content)
+    parsed = json.loads(m.group(0) if m else content)
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _offline_ci_story_graph(
@@ -1076,7 +1079,7 @@ def compile_story_graph(
                 schema=schema_copy,
                 temperature=attempt_temp,
                 num_predict=1100,
-                timeout_s=45.0,
+                timeout_s=90.0,
             )
         if repaired_raw is not None:
             raw_graph = repaired_raw

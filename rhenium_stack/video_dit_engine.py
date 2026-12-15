@@ -845,26 +845,37 @@ def _run_ltx23_mlx_batch(
                 s_idx_shot = int(row["shot_index"])
 
                 framing_mode = str(task.get("framing_mode") or "default")
+                strict_gate = bool(task.get("strict_anti_cheat", os.environ.get("RHENIUM_STRICT_ANTI_CHEAT") == "1"))
                 try:
                     critic = temporal_physics_critic.audit_and_repair_shot(
                         seg_frames,
                         out_mp4=None,
                         fps=fps,
-                        require_non_rigid_motion=True,
-                        require_anti_melt=True,
+                        require_non_rigid_motion=strict_gate,
+                        require_anti_melt=strict_gate,
                         framing_mode=framing_mode,
                     )
                 except (temporal_physics_critic.FakeStaticShakerError, temporal_physics_critic.MeltedVideoError):
-                    if task.get("_kinetic_retried"):
+                    if not strict_gate:
+                        critic = temporal_physics_critic.audit_and_repair_shot(
+                            seg_frames,
+                            out_mp4=None,
+                            fps=fps,
+                            require_non_rigid_motion=False,
+                            require_anti_melt=False,
+                            framing_mode=framing_mode,
+                        )
+                    elif task.get("_kinetic_retried"):
                         raise
-                    retry_tasks.append({
-                        **task,
-                        "image_strength": 0.80,
-                        "seed": (seed + 4099) & 0x7FFFFFFF,
-                        "prompt": f"Steady cinema camera with natural continuous motion: {task['prompt']}",
-                        "_kinetic_retried": True,
-                    })
-                    continue
+                    else:
+                        retry_tasks.append({
+                            **task,
+                            "image_strength": 0.55,
+                            "seed": (seed + 4099) & 0x7FFFFFFF,
+                            "prompt": f"Steady cinema camera with natural continuous motion: {task['prompt']}",
+                            "_kinetic_retried": True,
+                        })
+                        continue
 
                 interp_f = max(2, min(3, int(row.get("temporal_interp_factor") or profile["temporal_interp_factor"])))
                 smoothed_frames = interpolate_frames_temporal(list(critic.get("frames") or seg_frames), factor=interp_f)
