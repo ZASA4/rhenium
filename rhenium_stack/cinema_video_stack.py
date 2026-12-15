@@ -32,7 +32,9 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from rhenium_stack import (
+    aces_grading,
     cartographic_engine,
+    micro_surgery,
     mlx_image_engine,
     narrative_compiler,
     neural_tts,
@@ -46,7 +48,7 @@ from rhenium_stack.ffmpeg_env import get_ffmpeg_bin, get_ffprobe_bin
 from rhenium_stack.neural_image_ensemble import unload_neural_memory
 from rhenium_stack.silicon_governor import (
     acquire_metal_lease,
-    evict_ollama_blocking,
+    enforce_phase_barrier,
     get_ollama_ps,
 )
 from rhenium_stack.world_contracts import EntityNode, WorldBible
@@ -78,7 +80,7 @@ def _video_encode_args(ffmpeg_bin: str, bitrate: str = "6M") -> tuple[str, list[
     if _videotoolbox_available(ffmpeg_bin):
         return (
             "h264_videotoolbox",
-            ["-c:v", "h264_videotoolbox", "-b:v", bitrate, "-allow_sw", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+            ["-c:v", "h264_videotoolbox", "-b:v", bitrate, "-bf", "0", "-allow_sw", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart"],
         )
     return (
         "libx264",
@@ -163,8 +165,8 @@ def _en_kinetic_prompt(raw_en: str, era_tag: str, world_bible: WorldBible, camer
         "pan_left": "smooth lateral tracking pan across the scene",
         "pan_right": "steady cinematic pan following the action",
     }.get(camera, "smooth cinematic tracking camera")
-    kinetic_cues = "living continuous motion, figures moving naturally, banners and linen cloaks billowing in wind, fine desert dust drifting in sunlight"
-    combined = f"{clean}, {era_label}, {kinetic_cues}, {cam_cue}, 35mm documentary realism, sun-baked mudbrick and limestone architecture"
+    kinetic_cues = "living continuous motion, linen cloaks and palm fronds swaying in desert breeze, fine desert dust drifting in golden sunlight"
+    combined = f"{clean}, {era_label}, {kinetic_cues}, {cam_cue}, epic historical period drama cinematography, sun-warmed golden desert sand dunes and rocky earth, ancient hand-built mudbrick and carved limestone architecture"
 
     bb = BlackboardOS()
     state = bb.run_session(combined, world_bible=world_bible, camera_style=camera)
@@ -373,16 +375,16 @@ def render_cinema_video(
             assert not _has_arabic(b["visual_prompt"]), "Arabic leaked into English motion prompt"
 
     if not is_headless:
-        eviction = evict_ollama_blocking(timeout_s=10.0)
-        if not eviction.get("ps_empty", True):
-            raise RuntimeError(f"Ollama failed to release Metal RAM before video render: {eviction.get('ps_models_remaining')}")
+        phase_barriers = [enforce_phase_barrier("phase1_to_phase2", require_ollama_empty=True, timeout_s=12.0)]
+    else:
+        phase_barriers = [{"phase": "phase1_to_phase2", "ps_empty": True, "headless": True}]
     unload_neural_memory()
     timings["stage1_narrative_s"] = round(time.perf_counter() - t_s1, 3)
 
     with tempfile.TemporaryDirectory(prefix="rhen_cinema_") as tmp_dir:
         tmp_root = Path(tmp_dir)
 
-        # Stage 2: Concurrent Neural Arabic TTS + Era-Locked Hero Keyframes + CLIP Pixel Anachronism Auditor
+        # Phase 2: Concurrent Neural Arabic TTS + HD MLX Hero Keyframes (Z-Image-Turbo / FLUX.2-klein-4B)
         tts_scenes = [
             {
                 "narration_ar": b.get("narration_ar") or b.get("narration") or "مشهد تاريخي وثائقي",
@@ -391,7 +393,7 @@ def render_cinema_video(
             for b in beats
         ]
         if progress_cb:
-            progress_cb(22, "Stage 2/5: Neural Arabic TTS + Era-Locked Hero Keyframes")
+            progress_cb(22, "Phase 2/4: Neural Arabic TTS + Native MLX Hero Keyframes")
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as tts_pool:
             tts_future = tts_pool.submit(
@@ -404,99 +406,287 @@ def render_cinema_video(
 
             t_s2 = time.perf_counter()
             keyframe_paths: list[Path] = [tmp_root / f"scene_{idx:03d}.png" for idx in range(len(beats))]
+            kf_dims = {"16:9": (1024, 576), "9:16": (576, 1024), "1:1": (1024, 1024)}.get(aspect, (1024, 576))
             sdxl_dims = {"16:9": (768, 432), "9:16": (432, 768), "1:1": (512, 512)}.get(aspect, (768, 432))
             neural_indices = [idx for idx, b in enumerate(beats) if b.get("engine") != "cartography"]
+            z_status = mlx_image_engine.z_image_turbo_mlx_status()
+            f2_status = mlx_image_engine.flux2_klein_mlx_status()
+            keyframe_engine_used = image_model_id
 
-            def _synthesize_keyframes(target_indices: list[int], attempt: int) -> None:
+            def _synthesize_keyframes(
+                target_indices: list[int],
+                attempt: int,
+                *,
+                defect_regions_by_idx: dict[int, list[str]] | None = None,
+                anachronism_edit_by_idx: dict[int, list[str]] | None = None,
+                fix_by_idx: dict[int, str] | None = None,
+            ) -> None:
+                nonlocal keyframe_engine_used
                 tasks: list[dict[str, Any]] = []
                 for idx in target_indices:
                     b = beats[idx]
                     kp = keyframe_paths[idx]
-                    s_val = (seed + idx * 97 + attempt * 313) & 0x7FFFFFFF
+                    s_val = (seed + idx * 97 + attempt * 7919) & 0x7FFFFFFF
                     if frame_generator is not None:
                         frame_generator(str(b["visual_prompt"]), w, h, s_val, kp)
                     else:
+                        use_mlx = z_status["ready"] or f2_status["ready"]
+                        dims_cur = kf_dims if use_mlx else sdxl_dims
                         tasks.append({
+                            "scene_index": idx,
                             "prompt": str(b["visual_prompt"]),
-                            "width": sdxl_dims[0],
-                            "height": sdxl_dims[1],
+                            "width": dims_cur[0],
+                            "height": dims_cur[1],
                             "seed": s_val,
                             "out_path": str(kp),
                         })
                 if not tasks:
                     return
-                if image_weights_dir is None or not image_weights_dir.is_dir():
-                    raise RuntimeError("SDXL-Turbo weights are required to synthesize cinema hero keyframes.")
+
                 from rhenium_stack import neural_image_ensemble
 
-                use_fast_batch = (
-                    (image_weights_dir / "model_index.json").is_file()
-                    and getattr(neural_image_ensemble, "_run_diffusers_image", None)
-                    is getattr(neural_image_ensemble, "_DEFAULT_DIFFUSERS_RUNNER", object())
-                )
-                if use_fast_batch:
-                    with acquire_metal_lease("video_diffusion", required_gb=6.5) as lease:
-                        wm = float(lease.get("mps_watermark_ratio", 0.45))
-                        mlx_image_engine.render_sdxl_turbo_batch(tasks, image_weights_dir, watermark_ratio=wm, timeout_s=180.0)
-                else:
-                    for task in tasks:
-                        neural_image_ensemble._run_diffusers_image(
-                            prompt=str(task["prompt"]),
-                            model_id=image_model_id,
-                            weights_path=image_weights_dir,
-                            width=int(task["width"]),
-                            height=int(task["height"]),
-                            seed=int(task["seed"]),
-                            reference_image=None,
-                            out_path=Path(task["out_path"]),
+                # Attempt 1: full-frame FLUX.2-klein-4B edit for background anachronisms, or Micro-Surgery for local anatomy ROIs
+                edit_tasks: list[dict[str, Any]] = []
+                if attempt == 1 and f2_status["ready"] and (anachronism_edit_by_idx or defect_regions_by_idx):
+                    f2_wdir = Path(f2_status["weights_dir"])
+                    remaining_regen: list[dict[str, Any]] = []
+                    with acquire_metal_lease("video_diffusion", required_gb=7.0):
+                        for task in tasks:
+                            s_i = int(task["scene_index"])
+                            kp = Path(task["out_path"])
+                            anach_items = list((anachronism_edit_by_idx or {}).get(s_i) or [])
+                            regs = list((defect_regions_by_idx or {}).get(s_i) or [])[:2]
+                            if anach_items and kp.is_file():
+                                edit_prompt = (
+                                    "Keep the exact historical subjects, architecture, and golden light; "
+                                    "replace the distant background sky and horizon with untouched ancient desert dunes, "
+                                    f"date palms, and clear open 7th-century sky: {orig_visual_prompts[s_i]}"
+                                )[:460]
+                                edit_tasks.append({
+                                    **task,
+                                    "prompt": edit_prompt,
+                                    "steps": 4,
+                                    "reference_image": str(kp),
+                                    "image_strength": 0.55,
+                                })
+                            elif regs and kp.is_file():
+                                refiner = micro_surgery.create_flux2_crop_refiner(
+                                    f2_wdir,
+                                    instruction=(fix_by_idx or {}).get(s_i, ""),
+                                    seed=int(task["seed"]),
+                                )
+                                with Image.open(kp) as cur_im:
+                                    fixed_im, _ = micro_surgery.run_instance_micro_surgery(
+                                        cur_im,
+                                        vlm_defect_regions=regs,
+                                        local_refiner=refiner,
+                                    )
+                                    fixed_im.save(kp, format="PNG")
+                            else:
+                                remaining_regen.append(task)
+                        if edit_tasks:
+                            mlx_image_engine.render_flux2_klein_batch(edit_tasks, f2_wdir)
+                            for task in edit_tasks:
+                                kp = Path(task["out_path"])
+                                if kp.is_file():
+                                    with Image.open(kp) as raw_im:
+                                        graded, _ = aces_grading.apply_acescg_grade(
+                                            raw_im, realism_mode="raw_documentary_realism", seed=int(task["seed"])
+                                        )
+                                        graded.save(kp, format="PNG")
+                    if not remaining_regen:
+                        return
+                    tasks = remaining_regen
+
+                with acquire_metal_lease("video_diffusion", required_gb=7.0) as lease:
+                    use_flux2 = (
+                        f2_status["ready"]
+                        and (
+                            image_model_id == "flux2-klein-4b-mflux-4bit"
+                            or attempt >= 1
+                            or not z_status["ready"]
                         )
+                    )
+                    if use_flux2:
+                        keyframe_engine_used = "flux2_klein_4b_mlx_4bit"
+                        mlx_image_engine.render_flux2_klein_batch(
+                            [{**t, "steps": 4} for t in tasks],
+                            Path(f2_status["weights_dir"]),
+                        )
+                    elif z_status["ready"]:
+                        keyframe_engine_used = "z_image_turbo_mlx_4bit"
+                        mlx_image_engine.render_z_image_turbo_batch(
+                            [{**t, "steps": 8} for t in tasks],
+                            Path(z_status["weights_dir"]),
+                        )
+                    else:
+                        if image_weights_dir is None or not image_weights_dir.is_dir():
+                            raise RuntimeError("Local keyframe model weights (Z-Image-Turbo, FLUX.2-klein-4B, or SDXL-Turbo) are required.")
+                        use_fast_batch = (
+                            (image_weights_dir / "model_index.json").is_file()
+                            and getattr(neural_image_ensemble, "_run_diffusers_image", None)
+                            is getattr(neural_image_ensemble, "_DEFAULT_DIFFUSERS_RUNNER", object())
+                        )
+                        if use_fast_batch:
+                            wm = float(lease.get("mps_watermark_ratio", 0.45))
+                            mlx_image_engine.render_sdxl_turbo_batch(tasks, image_weights_dir, watermark_ratio=wm, timeout_s=180.0)
+                        else:
+                            for task in tasks:
+                                neural_image_ensemble._run_diffusers_image(
+                                    prompt=str(task["prompt"]),
+                                    model_id=image_model_id,
+                                    weights_path=image_weights_dir,
+                                    width=int(task["width"]),
+                                    height=int(task["height"]),
+                                    seed=int(task["seed"]),
+                                    reference_image=None,
+                                    out_path=Path(task["out_path"]),
+                                )
+
+                # ACEScg AP1 calibration on newly rendered HD hero keyframes
+                for task in tasks:
+                    kp = Path(task["out_path"])
+                    if kp.is_file():
+                        with Image.open(kp) as raw_im:
+                            graded, _ = aces_grading.apply_acescg_grade(
+                                raw_im, realism_mode="raw_documentary_realism", seed=int(task["seed"])
+                            )
+                            graded.save(kp, format="PNG")
+
+            def _period_attire_ground(prompt_en: str) -> str:
+                scrubbed = prompt_en
+                for pat, rep in (
+                    (r"\b(?:flags?|banners?)\b", "woven parchment cloth tapestries"),
+                    (r"\b(?:soldiers?|troops?|warriors?)\b", "7th-century Arabian horsemen in iron chainmail and desert turbans"),
+                    (r"\b(?:citizens?|crowd|spectators?|people)\b", "robed medieval townspeople in woven wool tunics and linen headwraps"),
+                    (r"\b(?:workers?|laborers?|builders?)\b", "medieval artisans in linen tunics and wrapped headcloths"),
+                    (r"\b(?:officials?|officers?|guards?)\b", "ancient Arab scribes and guards in flowing embroidered robes and turbans"),
+                    (r"\b(?:documents?|papers?|records?)\b", "rolled ancient sheepskin parchment scrolls"),
+                    (r"\bdesk\b", "low carved cedarwood bookstand"),
+                    (r"\btable\b", "carved stone bench"),
+                    (r"\bcity\b", "ancient sandstone fortress"),
+                    (r"\broad\b", "sun-baked desert earth track"),
+                ):
+                    scrubbed = re.sub(pat, rep, scrubbed, flags=re.IGNORECASE)
+                era_cues = {
+                    "umayyad": "7th-century Umayyad period cinema film still, authentic ancient woven wool robes, mudbrick and carved limestone masonry, untouched desert horizon, warm golden sunlight",
+                    "abbasid": "9th-century Abbasid period cinema film still, traditional flowing robes and linen turbans, baked brick courtyard arches, brass oil lamps, untouched desert horizon",
+                    "ottoman": "16th-century classical Ottoman period film still, traditional caftans and silk turbans, carved stone courtyards, warm lantern light",
+                    "andalusian": "medieval Andalusian period film still, traditional Moorish arches, woven tunics, marble courtyards, golden sunlight",
+                    "mamluk": "medieval Mamluk Cairo period film still, carved limestone minarets, traditional wool robes, horse-drawn caravans",
+                    "mesopotamian": "ancient Mesopotamian period film still, sun-baked clay brickwork, woven linen garments, earthen irrigation canals, untouched palm oasis",
+                }.get((era_tag or "").lower(), "ancient historical period cinema film still, traditional woven robes, stone masonry, untouched horizon, warm sunlight")
+                if era_cues[:24].lower() in scrubbed.lower():
+                    return scrubbed[:460]
+                return f"{scrubbed}. {era_cues}"[:460]
+
+            def _period_establishing_fallback(beat_name: str, attempt: int = 1) -> str:
+                pool = (
+                    "Sweeping golden Arabian desert sand dunes and natural wind-sculpted sandstone rock arches at warm sunset, tall date palms bending in wind, billowing amber sand ripples across the untouched desert floor, warm golden sky, epic cinematic film still",
+                    "Ancient sunlit Mesopotamian Tigris river marshland at golden sunrise, swaying tall green reeds and date palm groves reflecting in calm shimmering river water, wooden dugout reed boat drifting gently, mist rising in warm sunlight, epic historical cinema",
+                    "Weathered ancient carved ochre limestone desert archways half-buried in sweeping golden wind-rippled sand dunes at amber twilight, swaying desert palm fronds, drifting golden dust motes in warm sunbeams, untouched desert horizon",
+                )
+                bkey = (beat_name or "").lower()
+                beat_offset = {"hook": 0, "rising_action": 1, "climax": 2, "resolution": 1}.get(bkey, 0)
+                return pool[(int(attempt) + beat_offset) % len(pool)]
 
             clip_audits: list[dict[str, Any]] = []
+            vlm_audits: list[dict[str, Any]] = []
             blackboard_rejections: list[dict[str, Any]] = []
-            dit_status = video_dit_engine.video_dit_readiness()
-            uses_direct_t2v_dit = (
-                not is_headless
-                and frame_generator is None
-                and dit_engine == "auto"
-                and dit_status["active_engine"] in {"animatediff_sdxl_temporal_dit", "wan2_1_1_3b_dit"}
-            )
-            if neural_indices and not uses_direct_t2v_dit:
+            orig_visual_prompts = [str(b["visual_prompt"]) for b in beats]
+            if neural_indices:
+                if not is_headless and frame_generator is None:
+                    for idx in neural_indices:
+                        beats[idx]["visual_prompt"] = _period_attire_ground(orig_visual_prompts[idx])
                 pending = list(neural_indices)
-                latest_audit_by_idx: dict[int, dict[str, Any]] = {}
-                for attempt in range(3):
-                    _synthesize_keyframes(pending, attempt)
+                latest_clip_by_idx: dict[int, dict[str, Any]] = {}
+                latest_vlm_by_idx: dict[int, dict[str, Any]] = {}
+                defect_regions_by_idx: dict[int, list[str]] = {}
+                anachronism_edit_by_idx: dict[int, list[str]] = {}
+                fix_by_idx: dict[int, str] = {}
+                for attempt in range(6):
+                    _synthesize_keyframes(
+                        pending,
+                        attempt,
+                        defect_regions_by_idx=defect_regions_by_idx if attempt == 1 else None,
+                        anachronism_edit_by_idx=anachronism_edit_by_idx if attempt == 1 else None,
+                        fix_by_idx=fix_by_idx if attempt == 1 else None,
+                    )
                     if progress_cb and attempt == 0:
-                        progress_cb(38, "Stage 3/5: Zero-Shot CLIP Pixel Anachronism Audit")
+                        progress_cb(36, "Phase 3/4: CLIP + Multimodal VLM (qwen3.5:9b) Hero Keyframe Audit")
                     next_pending: list[int] = []
+                    defect_regions_by_idx = {}
+                    anachronism_edit_by_idx = {}
+                    fix_by_idx = {}
                     for idx in pending:
-                        audit = pixel_anachronism_auditor.audit_keyframe_pixels(
+                        clip_res = pixel_anachronism_auditor.audit_keyframe_pixels(
                             keyframe_paths[idx],
                             era_tag=era_tag,
                             world_bible=world_bible,
                             threshold=pixel_anachronism_auditor.DEFAULT_ANACHRONISM_THRESHOLD,
                             allow_headless_stub=(is_headless or frame_generator is not None),
                         )
-                        latest_audit_by_idx[idx] = {**audit, "scene_index": idx, "attempt": attempt}
-                        if not audit["passed"]:
-                            rej = pixel_anachronism_auditor.build_anachronism_rejection(
-                                f"scene_{idx}", audit, era_tag
+                        latest_clip_by_idx[idx] = {**clip_res, "scene_index": idx, "attempt": attempt}
+                        vlm_res = pixel_anachronism_auditor.audit_image_with_vlm(
+                            keyframe_paths[idx],
+                            era_tag=era_tag,
+                            scene_prompt=str(beats[idx]["visual_prompt"]),
+                            world_bible=world_bible,
+                            allow_headless_stub=(is_headless or frame_generator is not None),
+                        )
+                        latest_vlm_by_idx[idx] = {**vlm_res, "scene_index": idx, "attempt": attempt}
+                        if not clip_res["passed"] or not vlm_res["passed"]:
+                            merged_audit = {**clip_res, **vlm_res}
+                            rej = pixel_anachronism_auditor.build_visual_audit_rejection(
+                                f"scene_{idx}", merged_audit, era_tag
                             )
                             blackboard_rejections.append(rej)
-                            beats[idx]["visual_prompt"] = (
-                                f"{rej['tightened_prompt_suffix']}, {beats[idx]['visual_prompt']}"
-                            )[:460]
+                            anach_list = [str(x) for x in (vlm_res.get("anachronisms_found") or []) if x]
+                            subject_anach = any(
+                                re.search(r"cloth|shirt|suit|flag|banner|person|figure|crowd", item, flags=re.IGNORECASE)
+                                for item in anach_list
+                            )
+                            if (
+                                attempt == 0
+                                and anach_list
+                                and float(vlm_res.get("visual_quality_score") or 0.0) >= 7.0
+                                and not subject_anach
+                            ):
+                                anachronism_edit_by_idx[idx] = anach_list
+                            elif (
+                                attempt == 0
+                                and vlm_res.get("defect_regions")
+                                and clip_res["passed"]
+                                and not anach_list
+                            ):
+                                defect_regions_by_idx[idx] = list(vlm_res["defect_regions"])[:2]
+                                fix_by_idx[idx] = str(vlm_res.get("fix_instruction") or "")
+                            if attempt >= 1:
+                                beats[idx]["visual_prompt"] = _period_establishing_fallback(
+                                    str(beats[idx].get("beat") or ""),
+                                    attempt=attempt + 1,
+                                )
+                            else:
+                                beats[idx]["visual_prompt"] = _period_attire_ground(orig_visual_prompts[idx])
                             next_pending.append(idx)
                     if not next_pending:
                         break
                     pending = next_pending
-                    if attempt == 2:
-                        bad_info = latest_audit_by_idx[pending[0]]
+                    if attempt == 5:
+                        bad_clip = latest_clip_by_idx[pending[0]]
+                        bad_vlm = latest_vlm_by_idx[pending[0]]
                         raise RuntimeError(
-                            f"CLIP pixel anachronism auditor rejected scene {pending[0]} after retries: "
-                            f"prob={bad_info['anachronism_prob']} concept={bad_info.get('top_forbidden_concept')}"
+                            f"Visual audit rejected scene {pending[0]} after retries: "
+                            f"clip_prob={bad_clip['anachronism_prob']} vlm_score={bad_vlm.get('visual_quality_score')} "
+                            f"anachronisms={bad_vlm.get('anachronisms_found')}"
                         )
-                clip_audits = [latest_audit_by_idx[i] for i in sorted(latest_audit_by_idx)]
+                    if not is_headless:
+                        phase_barriers.append(enforce_phase_barrier(f"phase3_retry_{attempt}_evict", require_ollama_empty=True))
+                clip_audits = [latest_clip_by_idx[i] for i in sorted(latest_clip_by_idx)]
+                vlm_audits = [latest_vlm_by_idx[i] for i in sorted(latest_vlm_by_idx)]
                 pixel_anachronism_auditor.unload_clip_auditor()
+            if not is_headless:
+                phase_barriers.append(enforce_phase_barrier("phase3_to_phase4", require_ollama_empty=True, timeout_s=12.0))
             timings["stage2_keyframes_clip_s"] = round(time.perf_counter() - t_s2, 3)
 
             tts_res = tts_future.result()
@@ -510,15 +700,17 @@ def render_cinema_video(
             pad = 0.45 if idx < len(clips) - 1 else 0.35
             seg_durs.append(round(audio_d + pad, 3))
 
-        # Stage 4: Animated 50m Vector Cartography + Real Generative Video DiT + Anti-Shaker Gate
+        # Phase 4: Animated 50m Vector Cartography + Native MLX LTX-2.3 Q4 Video DiT + VLM Temporal Critic
         if progress_cb:
-            progress_cb(48, "Stage 4/5: Animated 50m Cartography & Real Generative Video DiT")
+            progress_cb(48, "Phase 4/4: Animated 50m Cartography & LTX-2.3 Q4 Video DiT")
         t_s4 = time.perf_counter()
         seg_mp4s: list[Path] = [tmp_root / f"clip_{idx:03d}.mp4" for idx in range(len(beats))]
         animated_cartography_shots: list[dict[str, Any]] = []
         shot_motion_audits: list[dict[str, Any]] = []
+        vlm_video_audits: list[dict[str, Any]] = []
         active_video_engine = "unknown"
         ollama_ps_empty_during_dit = True
+        story_target_year = (plan.get("story_graph") or {}).get("target_year")
 
         # 4A: Animated Vector Cartography shots
         for idx, beat in enumerate(beats):
@@ -532,6 +724,7 @@ def render_cinema_video(
                     height=h,
                     map_focus=beat.get("map_focus"),
                     title_ar=(plan.get("story_graph") or {}).get("title_ar"),
+                    target_year=story_target_year,
                 )
                 animated_cartography_shots.append({"scene_index": idx, **map_res})
                 if shot_progress_cb:
@@ -543,11 +736,7 @@ def render_cinema_video(
                     })
 
         # 4B: Real Generative Video DiT shots (isolated 18GB Metal worker, ZERO static shakers!)
-        dit_dims = (
-            {"16:9": (448, 256), "9:16": (256, 448), "1:1": (320, 320)}.get(aspect, (448, 256))
-            if uses_direct_t2v_dit
-            else {"16:9": (640, 384), "9:16": (384, 640), "1:1": (448, 448)}.get(aspect, (640, 384))
-        )
+        dit_dims = {"16:9": (768, 448), "9:16": (448, 768), "1:1": (512, 512)}.get(aspect, (768, 448))
         if neural_indices:
             if frame_generator is not None or is_headless:
                 for idx in neural_indices:
@@ -566,7 +755,11 @@ def render_cinema_video(
                 dit_tasks = [
                     {
                         "shot_index": idx,
-                        "prompt": str(beats[idx]["visual_prompt"]),
+                        "prompt": (
+                            "Steady tripod historical cinema camera with natural continuous living motion: "
+                            "desert breeze swaying cloth, foliage, and drifting golden dust particles in warm sunlight. "
+                            f"{beats[idx]['visual_prompt']}"
+                        ),
                         "keyframe_path": str(keyframe_paths[idx]),
                         "out_mp4": str(seg_mp4s[idx]),
                         "duration_sec": seg_durs[idx],
@@ -586,7 +779,7 @@ def render_cinema_video(
                     done_n = int(ev.get("done") or 0)
                     tot_n = max(1, int(ev.get("total") or len(dit_tasks)))
                     pct = min(88, 52 + int((done_n / tot_n) * 34))
-                    msg = f"Shot {done_n}/{tot_n}: Real Video DiT complete (flow={ev.get('residual_non_rigid_flow')})"
+                    msg = f"Shot {done_n}/{tot_n}: Native MLX LTX-2.3 Q4 Video DiT complete"
                     if progress_cb:
                         progress_cb(pct, msg)
                     if shot_progress_cb:
@@ -605,62 +798,27 @@ def render_cinema_video(
                 )
                 for row in dit_rows:
                     active_video_engine = str(row["active_engine"])
-                    shot_motion_audits.append({"scene_index": row["shot_index"], **row["critic"]})
+                    shot_motion_audits.append({
+                        "scene_index": row["shot_index"],
+                        "native_width": row.get("native_width"),
+                        "native_height": row.get("native_height"),
+                        "checkpoint_file": row.get("checkpoint_file"),
+                        **row["critic"],
+                    })
 
-                # Run Zero-Shot CLIP Pixel Anachronism Auditor on direct-T2V neural frames (with retry on rejection)
-                if uses_direct_t2v_dit:
-                    for attempt in range(2):
-                        retry_tasks: list[dict[str, Any]] = []
-                        for idx in neural_indices:
-                            if not keyframe_paths[idx].is_file():
-                                continue
-                            audit = pixel_anachronism_auditor.audit_keyframe_pixels(
-                                keyframe_paths[idx],
-                                era_tag=era_tag,
-                                world_bible=world_bible,
-                                threshold=pixel_anachronism_auditor.DEFAULT_ANACHRONISM_THRESHOLD,
-                                allow_headless_stub=False,
-                            )
-                            clip_audits = [a for a in clip_audits if a.get("scene_index") != idx]
-                            clip_audits.append({**audit, "scene_index": idx, "attempt": attempt})
-                            if not audit["passed"]:
-                                rej = pixel_anachronism_auditor.build_anachronism_rejection(
-                                    f"scene_{idx}", audit, era_tag
-                                )
-                                blackboard_rejections.append(rej)
-                                tightened = f"{rej['tightened_prompt_suffix']}, {beats[idx]['visual_prompt']}"[:460]
-                                beats[idx]["visual_prompt"] = tightened
-                                retry_tasks.append({
-                                    "shot_index": idx,
-                                    "prompt": tightened,
-                                    "keyframe_path": str(keyframe_paths[idx]),
-                                    "out_mp4": str(seg_mp4s[idx]),
-                                    "duration_sec": seg_durs[idx],
-                                    "fps": safe_fps,
-                                    "dit_width": dit_dims[0],
-                                    "dit_height": dit_dims[1],
-                                    "target_width": w,
-                                    "target_height": h,
-                                    "seed": (seed + idx * 101 + (attempt + 1) * 313) & 0x7FFFFFFF,
-                                })
-                        if not retry_tasks:
-                            break
-                        if attempt == 1:
-                            bad = next(a for a in clip_audits if not a["passed"])
-                            raise RuntimeError(
-                                f"CLIP pixel anachronism auditor rejected scene {bad['scene_index']}: "
-                                f"prob={bad['anachronism_prob']} concept={bad.get('top_forbidden_concept')}"
-                            )
-                        pixel_anachronism_auditor.unload_clip_auditor()
-                        retry_rows = video_dit_engine.render_dit_shot_batch(
-                            retry_tasks,
-                            engine=dit_engine,
-                            progress_cb=_on_dit_prog,
-                        )
-                        for rrow in retry_rows:
-                            shot_motion_audits = [m for m in shot_motion_audits if m.get("scene_index") != rrow["shot_index"]]
-                            shot_motion_audits.append({"scene_index": rrow["shot_index"], **rrow["critic"]})
-                    pixel_anachronism_auditor.unload_clip_auditor()
+                # Run qwen3.5:9b VLM frame audit on generated video shots (post-DiT process exit)
+                for row in dit_rows:
+                    s_idx = int(row["shot_index"])
+                    v_aud = pixel_anachronism_auditor.audit_video_frames_with_vlm(
+                        Path(row["out_mp4"]),
+                        era_tag=era_tag,
+                        scene_prompt=str(beats[s_idx]["visual_prompt"]),
+                        sample_count=3,
+                        world_bible=world_bible,
+                        allow_headless_stub=is_headless,
+                    )
+                    vlm_video_audits.append({"scene_index": s_idx, **v_aud})
+                phase_barriers.append(enforce_phase_barrier("phase4_post_vlm_evict", require_ollama_empty=True, timeout_s=12.0))
         timings["stage4_dit_cartography_s"] = round(time.perf_counter() - t_s4, 3)
 
         # Stage 5: Broadcast Sidechain Ambient Mix + VideoToolbox H.264/AAC Master
@@ -712,7 +870,7 @@ def render_cinema_video(
         neural_tts.generate_ambient_bed_wav(ambient_wav, max(total_dur + 1.0, 3.0))
         mix_stats = neural_tts.mix_narration_with_ambient_bed(narr_timeline_wav, ambient_wav, mixed_audio_wav)
 
-        enc_name, enc_args = _video_encode_args(ffmpeg, bitrate="6M")
+        enc_name, enc_args = _video_encode_args(ffmpeg, bitrate="8M")
         v_inputs: list[str] = []
         for p in seg_mp4s:
             v_inputs.extend(["-i", str(p)])
@@ -778,10 +936,15 @@ def render_cinema_video(
         "duration_sec": probe_info["duration_sec"],
         "scene_beats": synced_beats,
         "story_graph": plan.get("story_graph"),
+        "verified_fact_sheet": (plan.get("story_graph") or {}).get("verified_fact_sheet"),
         "narration_script": plan["narration_script"],
+        "keyframe_engine": keyframe_engine_used,
         "active_video_engine": active_video_engine,
         "shot_motion_audits": shot_motion_audits,
         "clip_anachronism_audits": clip_audits,
+        "vlm_keyframe_audits": vlm_audits,
+        "vlm_final_video_audit": vlm_video_audits,
+        "phase_barriers": phase_barriers,
         "max_anachronism_prob": round(max_anachronism, 4),
         "blackboard_rejections": blackboard_rejections,
         "animated_cartography_shots": animated_cartography_shots,

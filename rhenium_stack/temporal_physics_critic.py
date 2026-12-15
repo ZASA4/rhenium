@@ -18,12 +18,20 @@ from rhenium_stack.ffmpeg_env import get_ffmpeg_bin, get_ffprobe_bin
 
 MIN_RESIDUAL_NON_RIGID_FLOW = 0.22
 MIN_SPATIAL_MOTION_ENTROPY = 0.35
+MIN_LAPLACIAN_VAR = 25.0
+MIN_ANTI_MELT_SSIM = 0.70
 
 
 class FakeStaticShakerError(RuntimeError):
     """Raised when a video shot fails the homography-subtracted non-rigid motion gate."""
 
     code = "FAKE_STATIC_SHAKER"
+
+
+class MeltedVideoError(RuntimeError):
+    """Raised when a video shot fails the anti-melt sharpness or temporal SSIM gate."""
+
+    code = "MELTED_WATERCOLOR_OUTPUT"
 
 
 @functools.lru_cache(maxsize=1)
@@ -88,6 +96,31 @@ def compute_ssim(a_gray: np.ndarray, b_gray: np.ndarray) -> float:
     num = (2 * mu_a * mu_b + c1) * (2 * cov + c2)
     den = (mu_a**2 + mu_b**2 + c1) * (va + vb + c2)
     return round(float(num / max(1e-6, den)), 4)
+
+
+def compute_frame_sharpness(gray: np.ndarray) -> dict[str, float]:
+    """Computes pure-NumPy 3x3 discrete Laplacian variance & Sobel edge contrast (anti-melt gate)."""
+    g = gray.astype(np.float32)
+    if g.shape[0] < 4 or g.shape[1] < 4:
+        return {"laplacian_var": 0.0, "edge_contrast": 0.0}
+    p = np.pad(g, 1, mode="edge")
+    lap = (
+        p[:-2, 1:-1] + p[2:, 1:-1] + p[1:-1, :-2] + p[1:-1, 2:]
+        - 4.0 * p[1:-1, 1:-1]
+    )
+    gx = (
+        (p[:-2, 2:] + 2.0 * p[1:-1, 2:] + p[2:, 2:])
+        - (p[:-2, :-2] + 2.0 * p[1:-1, :-2] + p[2:, :-2])
+    ) * 0.25
+    gy = (
+        (p[2:, :-2] + 2.0 * p[2:, 1:-1] + p[2:, 2:])
+        - (p[:-2, :-2] + 2.0 * p[:-2, 1:-1] + p[:-2, 2:])
+    ) * 0.25
+    edge = np.sqrt(gx * gx + gy * gy)
+    return {
+        "laplacian_var": round(float(lap.var()), 2),
+        "edge_contrast": round(float(edge.mean()), 2),
+    }
 
 
 def estimate_camera_homography(prev_gray: np.ndarray, next_gray: np.ndarray) -> tuple[np.ndarray, str]:
@@ -261,11 +294,15 @@ def audit_frame_sequence(
     frames: list[np.ndarray],
     *,
     require_non_rigid_motion: bool = False,
+    require_anti_melt: bool = False,
     min_residual_flow: float = MIN_RESIDUAL_NON_RIGID_FLOW,
     min_spatial_entropy: float = MIN_SPATIAL_MOTION_ENTROPY,
+    min_laplacian_var: float = MIN_LAPLACIAN_VAR,
+    min_anti_melt_ssim: float = MIN_ANTI_MELT_SSIM,
 ) -> dict[str, Any]:
-    """Audits camera-compensated non-rigid motion, flicker delta, and SSIM stability."""
+    """Audits camera-compensated non-rigid motion, flicker delta, SSIM stability, and anti-melt sharpness."""
     if len(frames) < 2:
+        sharp = compute_frame_sharpness(np.asarray(Image.fromarray(frames[0]).convert("L"), dtype=np.uint8)) if frames else {"laplacian_var": 0.0, "edge_contrast": 0.0}
         return {
             "passed": not require_non_rigid_motion,
             "frame_count": len(frames),
@@ -276,6 +313,9 @@ def audit_frame_sequence(
             "spatial_motion_entropy": 0.0,
             "max_flicker_delta": 0.0,
             "min_ssim": 1.0,
+            "laplacian_var": sharp["laplacian_var"],
+            "edge_contrast": sharp["edge_contrast"],
+            "anti_melt_passed": sharp["laplacian_var"] >= float(min_laplacian_var),
             "defective_intervals": [],
             "rejection_code": "FAKE_STATIC_SHAKER" if require_non_rigid_motion else None,
         }
@@ -297,6 +337,10 @@ def audit_frame_sequence(
         if luma_delta > 28.0 or ssim_val < 0.45:
             bad_frames.append((i, "flicker_or_morph_spike"))
 
+    sharp_samples = [compute_frame_sharpness(grays[idx]) for idx in range(0, len(grays), max(1, len(grays) // 8))]
+    med_lap = round(float(np.median([s["laplacian_var"] for s in sharp_samples])), 2) if sharp_samples else 0.0
+    med_edge = round(float(np.median([s["edge_contrast"] for s in sharp_samples])), 2) if sharp_samples else 0.0
+
     # Sample up to 16 evenly spaced consecutive pairs for fast homography-subtracted verification
     pair_indices = list(range(1, len(grays)))
     if len(pair_indices) > 16:
@@ -316,6 +360,7 @@ def audit_frame_sequence(
     max_res_flow = round(float(np.max(res_flows)), 4) if res_flows else 0.0
     mean_p90_flow = round(float(np.mean(p90_flows)), 4) if p90_flows else 0.0
     mean_entropy = round(float(np.mean(entropies)), 4) if entropies else 0.0
+    min_ssim_val = round(float(np.min(ssims)), 4)
 
     intervals: list[dict[str, Any]] = []
     for f_idx, reason in bad_frames:
@@ -327,10 +372,16 @@ def audit_frame_sequence(
     shaker_rejected = require_non_rigid_motion and (
         mean_res_flow < float(min_residual_flow) or mean_entropy < float(min_spatial_entropy)
     )
-    rejection_code = "FAKE_STATIC_SHAKER" if shaker_rejected else None
+    anti_melt_ok = (med_lap >= float(min_laplacian_var)) and (min_ssim_val >= float(min_anti_melt_ssim))
+    melt_rejected = require_anti_melt and not anti_melt_ok
+    rejection_code = (
+        "FAKE_STATIC_SHAKER"
+        if shaker_rejected
+        else ("MELTED_WATERCOLOR_OUTPUT" if melt_rejected else None)
+    )
 
     return {
-        "passed": len(intervals) == 0 and not shaker_rejected,
+        "passed": len(intervals) == 0 and not shaker_rejected and not melt_rejected,
         "frame_count": len(frames),
         "mean_flow_mag": round(float(np.mean(flow_mags)), 4),
         "max_flow_mag": round(float(np.max(flow_mags)), 4),
@@ -339,7 +390,10 @@ def audit_frame_sequence(
         "p90_residual_flow": mean_p90_flow,
         "spatial_motion_entropy": mean_entropy,
         "max_flicker_delta": round(float(np.max(flickers)), 2),
-        "min_ssim": round(float(np.min(ssims)), 4),
+        "min_ssim": min_ssim_val,
+        "laplacian_var": med_lap,
+        "edge_contrast": med_edge,
+        "anti_melt_passed": anti_melt_ok,
         "defective_intervals": intervals,
         "rejection_code": rejection_code,
     }
@@ -376,7 +430,7 @@ def encode_frames_mp4(frames: list[np.ndarray], out_mp4: Path, fps: int = 24) ->
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     enc = "h264_videotoolbox" if _vt_available(ffmpeg) else "libx264"
     enc_args = (
-        ["-c:v", "h264_videotoolbox", "-b:v", "6M", "-allow_sw", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+        ["-c:v", "h264_videotoolbox", "-b:v", "8M", "-bf", "0", "-allow_sw", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
         if enc == "h264_videotoolbox"
         else ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
     )
@@ -399,25 +453,51 @@ def audit_and_repair_shot(
     out_mp4: Path | None = None,
     fps: int = 24,
     require_non_rigid_motion: bool = False,
+    require_anti_melt: bool = False,
     min_residual_flow: float = MIN_RESIDUAL_NON_RIGID_FLOW,
     min_spatial_entropy: float = MIN_SPATIAL_MOTION_ENTROPY,
+    min_laplacian_var: float = MIN_LAPLACIAN_VAR,
+    min_anti_melt_ssim: float = MIN_ANTI_MELT_SSIM,
 ) -> dict[str, Any]:
-    """Audits homography-subtracted motion + flicker, repairs defective intervals, and optionally encodes MP4."""
+    """Audits homography-subtracted motion + flicker + anti-melt sharpness, repairs defective intervals, and optionally encodes MP4."""
     initial = audit_frame_sequence(
         frames,
         require_non_rigid_motion=require_non_rigid_motion,
+        require_anti_melt=require_anti_melt,
         min_residual_flow=min_residual_flow,
         min_spatial_entropy=min_spatial_entropy,
+        min_laplacian_var=min_laplacian_var,
+        min_anti_melt_ssim=min_anti_melt_ssim,
     )
     fixed_frames = frames
     repair_info: dict[str, Any] = {"repaired_count": 0, "repaired_indices": []}
-    if initial["defective_intervals"]:
-        fixed_frames, repair_info = repair_defective_intervals(frames, initial["defective_intervals"])
+    repair_intervals = list(initial["defective_intervals"])
+    if (
+        require_anti_melt
+        and float(initial.get("laplacian_var") or 0.0) >= float(min_laplacian_var)
+        and float(initial.get("min_ssim") or 1.0) < float(min_anti_melt_ssim)
+    ):
+        grays = [np.asarray(Image.fromarray(f).convert("L"), dtype=np.uint8) for f in frames]
+        low_idxs = [
+            i for i in range(1, len(grays))
+            if compute_ssim(grays[i - 1], grays[i]) < float(min_anti_melt_ssim)
+        ]
+        if 0 < len(low_idxs) <= max(2, int(0.05 * len(frames))):
+            seen = {int(iv["f_start"]) for iv in repair_intervals}
+            for li in low_idxs:
+                if li not in seen:
+                    repair_intervals.append({"f_start": li, "f_end": li, "reason": "isolated_ssim_dip"})
+                    seen.add(li)
+    if repair_intervals:
+        fixed_frames, repair_info = repair_defective_intervals(frames, repair_intervals)
     final_audit = audit_frame_sequence(
         fixed_frames,
         require_non_rigid_motion=require_non_rigid_motion,
+        require_anti_melt=require_anti_melt,
         min_residual_flow=min_residual_flow,
         min_spatial_entropy=min_spatial_entropy,
+        min_laplacian_var=min_laplacian_var,
+        min_anti_melt_ssim=min_anti_melt_ssim,
     )
     if require_non_rigid_motion and final_audit.get("rejection_code") == "FAKE_STATIC_SHAKER":
         raise FakeStaticShakerError(
@@ -425,8 +505,14 @@ def audit_and_repair_shot(
             f"residual_non_rigid_flow={final_audit['residual_non_rigid_flow']} (<{min_residual_flow}), "
             f"spatial_motion_entropy={final_audit['spatial_motion_entropy']} (<{min_spatial_entropy})"
         )
+    if require_anti_melt and final_audit.get("rejection_code") == "MELTED_WATERCOLOR_OUTPUT":
+        raise MeltedVideoError(
+            "Shot rejected as MELTED_WATERCOLOR_OUTPUT: "
+            f"laplacian_var={final_audit['laplacian_var']} (<{min_laplacian_var}), "
+            f"min_ssim={final_audit['min_ssim']} (<{min_anti_melt_ssim})"
+        )
     encoder = encode_frames_mp4(fixed_frames, out_mp4, fps=fps) if out_mp4 is not None else None
-    return {"initial": initial, "repair": repair_info, "final": final_audit, "encoder": encoder}
+    return {"initial": initial, "repair": repair_info, "final": final_audit, "encoder": encoder, "frames": fixed_frames}
 
 
 def _decode_mp4_frames_ffmpeg(mp4_path: Path) -> list[np.ndarray]:

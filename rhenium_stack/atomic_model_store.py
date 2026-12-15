@@ -27,9 +27,11 @@ MODEL_ALIASES: dict[str, str] = {
     "sdxl-turbo": "sdxl-turbo-local",
     "instruct-pix2pix": "instruct-pix2pix-local",
     "flux-schnell": "flux-1-schnell-local",
+    "flux2-klein": "flux2-klein-4b-mflux-4bit",
+    "z-image-turbo": "z-image-turbo-mflux-4bit",
+    "ltx-2.3": "ltx-2.3-mlx-q4",
     "ltx-video": "ltx-video-2b",
     "wan2.1-1.3b": "wan2.1-t2v-1.3b",
-    "animatediff-sdxl": "animatediff-sdxl-motion",
     "clip-auditor": "clip-vit-b32",
     "htdemucs": "htdemucs-vocal",
     "rhenium-instant-director": "rhenium-cinema-stack",
@@ -187,15 +189,42 @@ PINNED_MANIFESTS: dict[str, dict[str, Any]] = {
             "model.safetensors",
         ],
     },
-    "animatediff-sdxl-motion": {
-        "name": "AnimateDiff-SDXL Temporal Motion Transformer (FP16)",
+    "flux2-klein-4b-mflux-4bit": {
+        "name": "FLUX.2-klein-4B (Fast + Edit MLX)",
+        "kind": "image",
+        "repo": "ar9av/FLUX.2-klein-4B-mflux-4bit",
+        "variant": "4bit",
+        "preprovisioned_dirs": ["text_encoder", "tokenizer", "transformer", "vae"],
+        "files": [],
+    },
+    "z-image-turbo-mflux-4bit": {
+        "name": "Z-Image-Turbo (Ultra 6B MLX)",
+        "kind": "image",
+        "repo": "filipstrand/Z-Image-Turbo-mflux-4bit",
+        "variant": "4bit",
+        "preprovisioned_dirs": ["text_encoder", "tokenizer", "transformer", "vae"],
+        "files": [],
+    },
+    "ltx-2.3-mlx-q4": {
+        "name": "LTX-2.3 Q4 Distilled 1.1 (Native MLX)",
         "kind": "video",
-        "repo": "guoyww/animatediff-motion-adapter-sdxl-beta",
-        "variant": "fp16",
+        "repo": "dgrauet/ltx-2.3-mlx-q4",
+        "variant": "q4",
         "files": [
+            "transformer-distilled-1.1.safetensors",
+            "connector.safetensors",
+            "vae_decoder.safetensors",
+            "vae_encoder.safetensors",
             "config.json",
-            "diffusion_pytorch_model.fp16.safetensors",
         ],
+    },
+    "gemma-3-12b-it-4bit": {
+        "name": "Gemma 3 12B IT 4-bit (LTX-2.3 Text Encoder)",
+        "kind": "text_encoder",
+        "repo": "mlx-community/gemma-3-12b-it-4bit",
+        "variant": "4bit",
+        "preprovisioned_dirs": [],
+        "files": ["config.json"],
     },
 }
 
@@ -324,11 +353,28 @@ def read_ready_metadata(model_id: str, models_root: Path | None = None) -> dict[
 def is_model_ready(model_id: str, models_root: Path | None = None) -> bool:
     mid = resolve_model_id(model_id)
     if mid == "rhenium-cinema-stack":
-        return is_model_ready("sdxl-turbo-local", models_root) or is_model_ready("flux-1-schnell-local", models_root)
+        return (
+            is_model_ready("z-image-turbo-mflux-4bit", models_root)
+            or is_model_ready("flux2-klein-4b-mflux-4bit", models_root)
+            or is_model_ready("sdxl-turbo-local", models_root)
+            or is_model_ready("flux-1-schnell-local", models_root)
+        )
     manifest = PINNED_MANIFESTS.get(mid)
     if not manifest:
         return False
     final_dir = model_final_dir(mid, models_root=models_root)
+    if not final_dir.is_dir():
+        return False
+    pre_dirs = manifest.get("preprovisioned_dirs")
+    if pre_dirs:
+        return all((final_dir / d).is_dir() for d in pre_dirs) and any(
+            (final_dir / d).glob("*.safetensors") for d in ("transformer", "vae") if (final_dir / d).is_dir()
+        )
+    if mid in {"ltx-2.3-mlx-q4", "gemma-3-12b-it-4bit"}:
+        files_ok = all((final_dir / rel).is_file() for rel in manifest.get("files", []))
+        if mid == "gemma-3-12b-it-4bit":
+            return files_ok and any(final_dir.glob("*.safetensors"))
+        return files_ok
     if not (final_dir / READY_MARKER).is_file():
         return False
     return all((final_dir / rel).is_file() for rel in manifest.get("files", []))

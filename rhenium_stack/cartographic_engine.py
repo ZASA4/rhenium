@@ -33,66 +33,68 @@ _MAP_TRIGGER_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Verified coordinates (lat, lon) + tier (1=capital/major, 2=regional, 3=historical)
+# Verified coordinates (lat, lon) + founding/end years + tier (1=capital/major, 2=regional, 3=historical)
 HISTORICAL_CITIES: list[dict[str, Any]] = [
-    {"ar": "بغداد", "en": "Baghdad", "lat": 33.315, "lon": 44.366, "tier": 1, "tags": ["abbasid", "iraq", "islamic_world"]},
-    {"ar": "سامراء", "en": "Samarra", "lat": 34.198, "lon": 43.874, "tier": 1, "tags": ["abbasid", "iraq"]},
-    {"ar": "الكوفة", "en": "Kufa", "lat": 32.030, "lon": 44.400, "tier": 2, "tags": ["abbasid", "umayyad", "umayyad_east", "rashidun", "iraq"]},
-    {"ar": "البصرة", "en": "Basra", "lat": 30.508, "lon": 47.783, "tier": 2, "tags": ["abbasid", "umayyad", "umayyad_east", "rashidun", "iraq"]},
-    {"ar": "الموصل", "en": "Mosul", "lat": 36.340, "lon": 43.130, "tier": 2, "tags": ["abbasid", "iraq", "ottoman"]},
-    {"ar": "تكريت", "en": "Tikrit", "lat": 34.615, "lon": 43.678, "tier": 3, "tags": ["iraq"]},
-    {"ar": "واسط", "en": "Wasit", "lat": 32.510, "lon": 45.820, "tier": 1, "tags": ["umayyad", "umayyad_east", "iraq"]},
-    {"ar": "أربيل", "en": "Erbil", "lat": 36.191, "lon": 44.009, "tier": 3, "tags": ["iraq"]},
-    {"ar": "دمشق", "en": "Damascus", "lat": 33.513, "lon": 36.276, "tier": 1, "tags": ["umayyad", "umayyad_east", "abbasid", "levant", "islamic_world", "ottoman"]},
-    {"ar": "القدس", "en": "Jerusalem", "lat": 31.768, "lon": 35.214, "tier": 1, "tags": ["levant", "umayyad", "abbasid", "rashidun", "ottoman", "islamic_world"]},
-    {"ar": "حلب", "en": "Aleppo", "lat": 36.202, "lon": 37.134, "tier": 2, "tags": ["levant", "abbasid", "umayyad", "ottoman"]},
-    {"ar": "بيروت", "en": "Beirut", "lat": 33.893, "lon": 35.501, "tier": 3, "tags": ["levant"]},
-    {"ar": "عمان", "en": "Amman", "lat": 31.953, "lon": 35.910, "tier": 3, "tags": ["levant"]},
-    {"ar": "مكة المكرمة", "en": "Mecca", "lat": 21.422, "lon": 39.826, "tier": 1, "tags": ["arabia", "rashidun", "umayyad", "abbasid", "islamic_world", "ottoman"]},
-    {"ar": "المدينة المنورة", "en": "Medina", "lat": 24.467, "lon": 39.611, "tier": 1, "tags": ["arabia", "rashidun", "umayyad", "abbasid", "islamic_world"]},
-    {"ar": "الرياض", "en": "Riyadh", "lat": 24.713, "lon": 46.675, "tier": 2, "tags": ["arabia"]},
-    {"ar": "جدة", "en": "Jeddah", "lat": 21.485, "lon": 39.192, "tier": 3, "tags": ["arabia"]},
-    {"ar": "صنعاء", "en": "Sanaa", "lat": 15.369, "lon": 44.191, "tier": 2, "tags": ["arabia", "abbasid", "islamic_world"]},
-    {"ar": "مسقط", "en": "Muscat", "lat": 23.588, "lon": 58.382, "tier": 2, "tags": ["arabia"]},
-    {"ar": "القاهرة", "en": "Cairo", "lat": 30.044, "lon": 31.235, "tier": 1, "tags": ["abbasid", "umayyad", "islamic_world", "ottoman", "egypt"]},
-    {"ar": "الإسكندرية", "en": "Alexandria", "lat": 31.200, "lon": 29.918, "tier": 2, "tags": ["egypt", "umayyad", "abbasid", "ottoman"]},
-    {"ar": "أسوان", "en": "Aswan", "lat": 24.088, "lon": 32.899, "tier": 3, "tags": ["egypt"]},
-    {"ar": "القيروان", "en": "Kairouan", "lat": 35.678, "lon": 10.096, "tier": 2, "tags": ["umayyad", "abbasid", "islamic_world"]},
-    {"ar": "تونس", "en": "Tunis", "lat": 36.806, "lon": 10.181, "tier": 3, "tags": ["ottoman"]},
-    {"ar": "فاس", "en": "Fez", "lat": 34.018, "lon": -5.007, "tier": 2, "tags": ["islamic_world", "andalusia"]},
-    {"ar": "مراكش", "en": "Marrakesh", "lat": 31.629, "lon": -7.981, "tier": 2, "tags": ["islamic_world"]},
-    {"ar": "قرطبة", "en": "Cordoba", "lat": 37.888, "lon": -4.779, "tier": 1, "tags": ["andalusia", "umayyad", "islamic_world"]},
-    {"ar": "غرناطة", "en": "Granada", "lat": 37.177, "lon": -3.598, "tier": 2, "tags": ["andalusia"]},
-    {"ar": "إشبيلية", "en": "Seville", "lat": 37.389, "lon": -5.984, "tier": 2, "tags": ["andalusia"]},
-    {"ar": "طليطلة", "en": "Toledo", "lat": 39.862, "lon": -4.027, "tier": 2, "tags": ["andalusia"]},
-    {"ar": "بلنسية", "en": "Valencia", "lat": 39.469, "lon": -0.376, "tier": 3, "tags": ["andalusia"]},
-    {"ar": "القسطنطينية", "en": "Constantinople", "lat": 41.008, "lon": 28.978, "tier": 1, "tags": ["ottoman", "umayyad", "abbasid", "europe"]},
-    {"ar": "أنقرة", "en": "Ankara", "lat": 39.933, "lon": 32.859, "tier": 2, "tags": ["ottoman"]},
-    {"ar": "أصفهان", "en": "Isfahan", "lat": 32.654, "lon": 51.668, "tier": 2, "tags": ["abbasid", "umayyad", "umayyad_east", "islamic_world"]},
-    {"ar": "شيراز", "en": "Shiraz", "lat": 29.591, "lon": 52.583, "tier": 2, "tags": ["abbasid", "umayyad_east", "islamic_world"]},
-    {"ar": "طهران", "en": "Tehran", "lat": 35.689, "lon": 51.389, "tier": 2, "tags": ["iran"]},
-    {"ar": "نيسابور", "en": "Nishapur", "lat": 36.213, "lon": 58.795, "tier": 2, "tags": ["abbasid", "umayyad_east", "islamic_world"]},
-    {"ar": "خراسان", "en": "Khorasan", "lat": 36.260, "lon": 59.610, "tier": 1, "tags": ["umayyad", "umayyad_east", "abbasid", "islamic_world"]},
-    {"ar": "مرو", "en": "Merv", "lat": 37.662, "lon": 62.192, "tier": 2, "tags": ["abbasid", "umayyad", "umayyad_east", "islamic_world"]},
-    {"ar": "بخارى", "en": "Bukhara", "lat": 39.774, "lon": 64.428, "tier": 2, "tags": ["abbasid", "umayyad", "umayyad_east", "islamic_world"]},
-    {"ar": "بلخ", "en": "Balkh", "lat": 36.758, "lon": 66.897, "tier": 3, "tags": ["umayyad", "umayyad_east", "abbasid"]},
-    {"ar": "سمرقند", "en": "Samarkand", "lat": 39.654, "lon": 66.959, "tier": 1, "tags": ["abbasid", "umayyad", "umayyad_east", "islamic_world"]},
-    {"ar": "السند", "en": "Sindh", "lat": 25.890, "lon": 68.520, "tier": 1, "tags": ["umayyad", "umayyad_east", "islamic_world"]},
-    {"ar": "الديبل", "en": "Debal", "lat": 24.750, "lon": 67.520, "tier": 2, "tags": ["umayyad", "umayyad_east", "islamic_world"]},
-    {"ar": "كابل", "en": "Kabul", "lat": 34.555, "lon": 69.207, "tier": 3, "tags": ["abbasid", "umayyad_east", "islamic_world"]},
-    {"ar": "لاهور", "en": "Lahore", "lat": 31.520, "lon": 74.358, "tier": 3, "tags": ["islamic_world"]},
-    {"ar": "دلهي", "en": "Delhi", "lat": 28.613, "lon": 77.209, "tier": 3, "tags": ["islamic_world"]},
-    {"ar": "الخرطوم", "en": "Khartoum", "lat": 15.500, "lon": 32.559, "tier": 3, "tags": ["egypt"]},
-    {"ar": "أثينا", "en": "Athens", "lat": 37.983, "lon": 23.727, "tier": 2, "tags": ["europe", "ottoman"]},
-    {"ar": "روما", "en": "Rome", "lat": 41.902, "lon": 12.496, "tier": 1, "tags": ["europe"]},
-    {"ar": "باريس", "en": "Paris", "lat": 48.856, "lon": 2.352, "tier": 1, "tags": ["europe"]},
-    {"ar": "لندن", "en": "London", "lat": 51.507, "lon": -0.127, "tier": 1, "tags": ["europe"]},
-    {"ar": "مدريد", "en": "Madrid", "lat": 40.416, "lon": -3.703, "tier": 2, "tags": ["europe", "andalusia"]},
-    {"ar": "فيينا", "en": "Vienna", "lat": 48.208, "lon": 16.373, "tier": 2, "tags": ["europe", "ottoman"]},
-    {"ar": "طرابلس", "en": "Tripoli", "lat": 32.887, "lon": 13.191, "tier": 3, "tags": ["umayyad", "ottoman"]},
-    {"ar": "عدن", "en": "Aden", "lat": 12.785, "lon": 45.018, "tier": 3, "tags": ["arabia"]},
-    {"ar": "تبوك", "en": "Tabuk", "lat": 28.383, "lon": 36.566, "tier": 3, "tags": ["arabia", "rashidun"]},
-    {"ar": "حمص", "en": "Homs", "lat": 34.732, "lon": 36.713, "tier": 3, "tags": ["levant"]},
+    {"ar": "بغداد", "en": "Baghdad", "lat": 33.315, "lon": 44.366, "tier": 1, "founded_year": 762, "end_year": None, "tags": ["abbasid", "iraq", "islamic_world"]},
+    {"ar": "سامراء", "en": "Samarra", "lat": 34.198, "lon": 43.874, "tier": 1, "founded_year": 836, "end_year": None, "tags": ["abbasid", "iraq"]},
+    {"ar": "الكوفة", "en": "Kufa", "lat": 32.030, "lon": 44.400, "tier": 2, "founded_year": 638, "end_year": None, "tags": ["abbasid", "umayyad", "umayyad_east", "rashidun", "iraq"]},
+    {"ar": "البصرة", "en": "Basra", "lat": 30.508, "lon": 47.783, "tier": 2, "founded_year": 636, "end_year": None, "tags": ["abbasid", "umayyad", "umayyad_east", "rashidun", "iraq"]},
+    {"ar": "الموصل", "en": "Mosul", "lat": 36.340, "lon": 43.130, "tier": 2, "founded_year": -700, "end_year": None, "tags": ["abbasid", "umayyad", "iraq", "ottoman"]},
+    {"ar": "تكريت", "en": "Tikrit", "lat": 34.615, "lon": 43.678, "tier": 3, "founded_year": -500, "end_year": None, "tags": ["iraq"]},
+    {"ar": "واسط", "en": "Wasit", "lat": 32.510, "lon": 45.820, "tier": 1, "founded_year": 702, "end_year": None, "tags": ["umayyad", "umayyad_east", "iraq"]},
+    {"ar": "أربيل", "en": "Erbil", "lat": 36.191, "lon": 44.009, "tier": 3, "founded_year": -2300, "end_year": None, "tags": ["iraq"]},
+    {"ar": "دمشق", "en": "Damascus", "lat": 33.513, "lon": 36.276, "tier": 1, "founded_year": -3000, "end_year": None, "tags": ["umayyad", "umayyad_east", "abbasid", "levant", "islamic_world", "ottoman"]},
+    {"ar": "القدس", "en": "Jerusalem", "lat": 31.768, "lon": 35.214, "tier": 1, "founded_year": -3000, "end_year": None, "tags": ["levant", "umayyad", "abbasid", "rashidun", "ottoman", "islamic_world"]},
+    {"ar": "حلب", "en": "Aleppo", "lat": 36.202, "lon": 37.134, "tier": 2, "founded_year": -2000, "end_year": None, "tags": ["levant", "abbasid", "umayyad", "ottoman"]},
+    {"ar": "بيروت", "en": "Beirut", "lat": 33.893, "lon": 35.501, "tier": 3, "founded_year": -1500, "end_year": None, "tags": ["levant"]},
+    {"ar": "عمان", "en": "Amman", "lat": 31.953, "lon": 35.910, "tier": 3, "founded_year": -1200, "end_year": None, "tags": ["levant"]},
+    {"ar": "مكة المكرمة", "en": "Mecca", "lat": 21.422, "lon": 39.826, "tier": 1, "founded_year": -2000, "end_year": None, "tags": ["arabia", "rashidun", "umayyad", "abbasid", "islamic_world", "ottoman"]},
+    {"ar": "المدينة المنورة", "en": "Medina", "lat": 24.467, "lon": 39.611, "tier": 1, "founded_year": -1000, "end_year": None, "tags": ["arabia", "rashidun", "umayyad", "abbasid", "islamic_world"]},
+    {"ar": "الرياض", "en": "Riyadh", "lat": 24.713, "lon": 46.675, "tier": 2, "founded_year": 1746, "end_year": None, "tags": ["arabia"]},
+    {"ar": "جدة", "en": "Jeddah", "lat": 21.485, "lon": 39.192, "tier": 3, "founded_year": 647, "end_year": None, "tags": ["arabia"]},
+    {"ar": "صنعاء", "en": "Sanaa", "lat": 15.369, "lon": 44.191, "tier": 2, "founded_year": -500, "end_year": None, "tags": ["arabia", "abbasid", "islamic_world"]},
+    {"ar": "مسقط", "en": "Muscat", "lat": 23.588, "lon": 58.382, "tier": 2, "founded_year": -500, "end_year": None, "tags": ["arabia"]},
+    {"ar": "الفسطاط", "en": "Fustat", "lat": 30.006, "lon": 31.231, "tier": 1, "founded_year": 641, "end_year": 969, "tags": ["umayyad", "umayyad_east", "rashidun", "abbasid", "egypt", "islamic_world"]},
+    {"ar": "القاهرة", "en": "Cairo", "lat": 30.044, "lon": 31.235, "tier": 1, "founded_year": 969, "end_year": None, "tags": ["islamic_world", "ottoman", "egypt"]},
+    {"ar": "الإسكندرية", "en": "Alexandria", "lat": 31.200, "lon": 29.918, "tier": 2, "founded_year": -331, "end_year": None, "tags": ["egypt", "umayyad", "abbasid", "ottoman"]},
+    {"ar": "أسوان", "en": "Aswan", "lat": 24.088, "lon": 32.899, "tier": 3, "founded_year": -2000, "end_year": None, "tags": ["egypt"]},
+    {"ar": "القيروان", "en": "Kairouan", "lat": 35.678, "lon": 10.096, "tier": 2, "founded_year": 670, "end_year": None, "tags": ["umayyad", "abbasid", "islamic_world"]},
+    {"ar": "تونس", "en": "Tunis", "lat": 36.806, "lon": 10.181, "tier": 3, "founded_year": 698, "end_year": None, "tags": ["ottoman"]},
+    {"ar": "فاس", "en": "Fez", "lat": 34.018, "lon": -5.007, "tier": 2, "founded_year": 789, "end_year": None, "tags": ["islamic_world", "andalusia"]},
+    {"ar": "مراكش", "en": "Marrakesh", "lat": 31.629, "lon": -7.981, "tier": 2, "founded_year": 1070, "end_year": None, "tags": ["islamic_world"]},
+    {"ar": "قرطبة", "en": "Cordoba", "lat": 37.888, "lon": -4.779, "tier": 1, "founded_year": -152, "end_year": None, "tags": ["andalusia", "umayyad", "islamic_world"]},
+    {"ar": "غرناطة", "en": "Granada", "lat": 37.177, "lon": -3.598, "tier": 2, "founded_year": 1013, "end_year": None, "tags": ["andalusia"]},
+    {"ar": "إشبيلية", "en": "Seville", "lat": 37.389, "lon": -5.984, "tier": 2, "founded_year": -200, "end_year": None, "tags": ["andalusia"]},
+    {"ar": "طليطلة", "en": "Toledo", "lat": 39.862, "lon": -4.027, "tier": 2, "founded_year": -192, "end_year": None, "tags": ["andalusia"]},
+    {"ar": "بلنسية", "en": "Valencia", "lat": 39.469, "lon": -0.376, "tier": 3, "founded_year": -138, "end_year": None, "tags": ["andalusia"]},
+    {"ar": "القسطنطينية", "en": "Constantinople", "lat": 41.008, "lon": 28.978, "tier": 1, "founded_year": 330, "end_year": None, "tags": ["ottoman", "umayyad", "abbasid", "europe"]},
+    {"ar": "أنقرة", "en": "Ankara", "lat": 39.933, "lon": 32.859, "tier": 2, "founded_year": -1000, "end_year": None, "tags": ["ottoman"]},
+    {"ar": "أصفهان", "en": "Isfahan", "lat": 32.654, "lon": 51.668, "tier": 2, "founded_year": -500, "end_year": None, "tags": ["abbasid", "umayyad", "umayyad_east", "islamic_world"]},
+    {"ar": "الري", "en": "Rayy", "lat": 35.597, "lon": 51.434, "tier": 2, "founded_year": -1000, "end_year": None, "tags": ["umayyad", "umayyad_east", "abbasid", "islamic_world"]},
+    {"ar": "شيراز", "en": "Shiraz", "lat": 29.591, "lon": 52.583, "tier": 2, "founded_year": 693, "end_year": None, "tags": ["abbasid", "umayyad_east", "islamic_world"]},
+    {"ar": "طهران", "en": "Tehran", "lat": 35.689, "lon": 51.389, "tier": 2, "founded_year": 1786, "end_year": None, "tags": ["iran"]},
+    {"ar": "نيسابور", "en": "Nishapur", "lat": 36.213, "lon": 58.795, "tier": 2, "founded_year": 250, "end_year": None, "tags": ["abbasid", "umayyad_east", "islamic_world"]},
+    {"ar": "خراسان", "en": "Khorasan", "lat": 36.260, "lon": 59.610, "tier": 1, "founded_year": -500, "end_year": None, "tags": ["umayyad", "umayyad_east", "abbasid", "islamic_world"]},
+    {"ar": "مرو", "en": "Merv", "lat": 37.662, "lon": 62.192, "tier": 2, "founded_year": -500, "end_year": None, "tags": ["abbasid", "umayyad", "umayyad_east", "islamic_world"]},
+    {"ar": "بخارى", "en": "Bukhara", "lat": 39.774, "lon": 64.428, "tier": 2, "founded_year": -500, "end_year": None, "tags": ["abbasid", "umayyad", "umayyad_east", "islamic_world"]},
+    {"ar": "بلخ", "en": "Balkh", "lat": 36.758, "lon": 66.897, "tier": 3, "founded_year": -1000, "end_year": None, "tags": ["umayyad", "umayyad_east", "abbasid"]},
+    {"ar": "سمرقند", "en": "Samarkand", "lat": 39.654, "lon": 66.959, "tier": 1, "founded_year": -700, "end_year": None, "tags": ["abbasid", "umayyad", "umayyad_east", "islamic_world"]},
+    {"ar": "السند", "en": "Sindh", "lat": 25.890, "lon": 68.520, "tier": 1, "founded_year": -500, "end_year": None, "tags": ["umayyad", "umayyad_east", "islamic_world"]},
+    {"ar": "الديبل", "en": "Debal", "lat": 24.750, "lon": 67.520, "tier": 2, "founded_year": 711, "end_year": None, "tags": ["umayyad", "umayyad_east", "islamic_world"]},
+    {"ar": "كابل", "en": "Kabul", "lat": 34.555, "lon": 69.207, "tier": 3, "founded_year": -500, "end_year": None, "tags": ["abbasid", "umayyad_east", "islamic_world"]},
+    {"ar": "لاهور", "en": "Lahore", "lat": 31.520, "lon": 74.358, "tier": 3, "founded_year": 1000, "end_year": None, "tags": ["islamic_world"]},
+    {"ar": "دلهي", "en": "Delhi", "lat": 28.613, "lon": 77.209, "tier": 3, "founded_year": 736, "end_year": None, "tags": ["islamic_world"]},
+    {"ar": "الخرطوم", "en": "Khartoum", "lat": 15.500, "lon": 32.559, "tier": 3, "founded_year": 1821, "end_year": None, "tags": ["egypt"]},
+    {"ar": "أثينا", "en": "Athens", "lat": 37.983, "lon": 23.727, "tier": 2, "founded_year": -3000, "end_year": None, "tags": ["europe", "ottoman"]},
+    {"ar": "روما", "en": "Rome", "lat": 41.902, "lon": 12.496, "tier": 1, "founded_year": -753, "end_year": None, "tags": ["europe"]},
+    {"ar": "باريس", "en": "Paris", "lat": 48.856, "lon": 2.352, "tier": 1, "founded_year": -250, "end_year": None, "tags": ["europe"]},
+    {"ar": "لندن", "en": "London", "lat": 51.507, "lon": -0.127, "tier": 1, "founded_year": 43, "end_year": None, "tags": ["europe"]},
+    {"ar": "مدريد", "en": "Madrid", "lat": 40.416, "lon": -3.703, "tier": 2, "founded_year": 852, "end_year": None, "tags": ["europe", "andalusia"]},
+    {"ar": "فيينا", "en": "Vienna", "lat": 48.208, "lon": 16.373, "tier": 2, "founded_year": 15, "end_year": None, "tags": ["europe", "ottoman"]},
+    {"ar": "طرابلس", "en": "Tripoli", "lat": 32.887, "lon": 13.191, "tier": 3, "founded_year": -700, "end_year": None, "tags": ["umayyad", "ottoman"]},
+    {"ar": "عدن", "en": "Aden", "lat": 12.785, "lon": 45.018, "tier": 3, "founded_year": -500, "end_year": None, "tags": ["arabia"]},
+    {"ar": "تبوك", "en": "Tabuk", "lat": 28.383, "lon": 36.566, "tier": 3, "founded_year": -500, "end_year": None, "tags": ["arabia", "rashidun"]},
+    {"ar": "حمص", "en": "Homs", "lat": 34.732, "lon": 36.713, "tier": 3, "founded_year": -2300, "end_year": None, "tags": ["levant"]},
 ]
 
 # Historical Empire & Region definitions: polygons in (lon, lat), default bounds (min_lon, min_lat, max_lon, max_lat)
@@ -114,13 +116,13 @@ HISTORICAL_EMPIRES: dict[str, dict[str, Any]] = {
     },
     "umayyad_east": {
         "title_ar": "خريطة العراق والمشرق الأموي في عهد الحجاج",
-        "bounds": (33.5, 22.0, 73.5, 43.0),
+        "bounds": (30.5, 22.5, 72.5, 42.5),
         "color": (212, 152, 52),
         "polygons": [
             [
-                (35.0, 31.0), (36.0, 37.0), (44.0, 38.5), (54.0, 38.0),
-                (67.5, 41.5), (72.5, 36.0), (70.5, 24.5), (58.5, 22.5),
-                (48.0, 29.8), (38.8, 29.5),
+                (30.8, 31.2), (35.0, 31.0), (36.0, 37.0), (44.0, 38.5), (54.0, 38.0),
+                (67.5, 41.2), (71.5, 36.0), (70.0, 24.5), (58.5, 23.0),
+                (48.0, 29.8), (38.8, 29.5), (34.5, 28.5), (32.0, 29.5),
             ]
         ],
     },
@@ -388,7 +390,198 @@ def _catmull_rom_spline(pts: list[tuple[float, float]], samples_per_seg: int = 1
     return out
 
 
-def _resolve_cartography_spec(prompt: str, map_focus: dict[str, Any] | None, title_ar: str | None) -> dict[str, Any]:
+def sutherland_hodgman_clip(
+    poly: list[tuple[float, float]],
+    xmin: float,
+    ymin: float,
+    xmax: float,
+    ymax: float,
+) -> list[tuple[float, float]]:
+    """Exact Sutherland-Hodgman polygon clipping against [xmin, xmax] x [ymin, ymax]."""
+    if len(poly) < 3:
+        return []
+
+    def _clip_edge(
+        pts: list[tuple[float, float]],
+        inside_fn: Any,
+        intersect_fn: Any,
+    ) -> list[tuple[float, float]]:
+        if not pts:
+            return []
+        out: list[tuple[float, float]] = []
+        s = pts[-1]
+        for e in pts:
+            s_in = inside_fn(s)
+            e_in = inside_fn(e)
+            if e_in:
+                if not s_in:
+                    out.append(intersect_fn(s, e))
+                out.append(e)
+            elif s_in:
+                out.append(intersect_fn(s, e))
+            s = e
+        return out
+
+    def _lerp_x(a: tuple[float, float], b: tuple[float, float], x_edge: float) -> tuple[float, float]:
+        dx = b[0] - a[0]
+        if abs(dx) < 1e-9:
+            return (x_edge, a[1])
+        t = (x_edge - a[0]) / dx
+        return (x_edge, a[1] + t * (b[1] - a[1]))
+
+    def _lerp_y(a: tuple[float, float], b: tuple[float, float], y_edge: float) -> tuple[float, float]:
+        dy = b[1] - a[1]
+        if abs(dy) < 1e-9:
+            return (a[0], y_edge)
+        t = (y_edge - a[1]) / dy
+        return (a[0] + t * (b[0] - a[0]), y_edge)
+
+    clipped = list(poly)
+    clipped = _clip_edge(clipped, lambda p: p[0] >= xmin, lambda a, b: _lerp_x(a, b, xmin))
+    clipped = _clip_edge(clipped, lambda p: p[0] <= xmax, lambda a, b: _lerp_x(a, b, xmax))
+    clipped = _clip_edge(clipped, lambda p: p[1] >= ymin, lambda a, b: _lerp_y(a, b, ymin))
+    clipped = _clip_edge(clipped, lambda p: p[1] <= ymax, lambda a, b: _lerp_y(a, b, ymax))
+
+    # Deduplicate consecutive identical points and ensure counter-clockwise closed winding
+    dedup: list[tuple[float, float]] = []
+    for pt in clipped:
+        if not dedup or (abs(pt[0] - dedup[-1][0]) > 1e-4 or abs(pt[1] - dedup[-1][1]) > 1e-4):
+            dedup.append((round(pt[0], 2), round(pt[1], 2)))
+    if len(dedup) >= 3 and abs(dedup[0][0] - dedup[-1][0]) < 1e-4 and abs(dedup[0][1] - dedup[-1][1]) < 1e-4:
+        dedup.pop()
+    if len(dedup) < 3:
+        return []
+    area2 = sum(dedup[i][0] * dedup[(i + 1) % len(dedup)][1] - dedup[(i + 1) % len(dedup)][0] * dedup[i][1] for i in range(len(dedup)))
+    if area2 < 0:
+        dedup.reverse()
+    return dedup
+
+
+def clip_polyline_to_rect(
+    pts: list[tuple[float, float]],
+    xmin: float,
+    ymin: float,
+    xmax: float,
+    ymax: float,
+) -> list[tuple[float, float]]:
+    """Liang-Barsky segment clipping keeping animated route splines strictly inside viewport."""
+    if len(pts) < 2:
+        return []
+    out: list[tuple[float, float]] = []
+    for i in range(len(pts) - 1):
+        x0, y0 = pts[i]
+        x1, y1 = pts[i + 1]
+        dx, dy = x1 - x0, y1 - y0
+        t0, t1 = 0.0, 1.0
+        ok = True
+        for p, q in ((-dx, x0 - xmin), (dx, xmax - x0), (-dy, y0 - ymin), (dy, ymax - y0)):
+            if abs(p) < 1e-9:
+                if q < 0:
+                    ok = False
+                    break
+            else:
+                r = q / p
+                if p < 0:
+                    if r > t1:
+                        ok = False
+                        break
+                    t0 = max(t0, r)
+                else:
+                    if r < t0:
+                        ok = False
+                        break
+                    t1 = min(t1, r)
+        if not ok:
+            continue
+        cx0, cy0 = round(x0 + t0 * dx, 2), round(y0 + t0 * dy, 2)
+        cx1, cy1 = round(x0 + t1 * dx, 2), round(y0 + t1 * dy, 2)
+        if not out or abs(out[-1][0] - cx0) > 1e-3 or abs(out[-1][1] - cy0) > 1e-3:
+            out.append((cx0, cy0))
+        out.append((cx1, cy1))
+    return out
+
+
+def _interior_border_runs(
+    clipped_poly: list[tuple[float, float]],
+    xmin: float,
+    ymin: float,
+    xmax: float,
+    ymax: float,
+) -> list[list[tuple[float, float]]]:
+    """Extracts ONLY interior polygon edges so clipped viewport boundaries never draw stray edge lines."""
+    n = len(clipped_poly)
+    if n < 3:
+        return []
+    eps = 0.75
+
+    def _on_boundary_seg(a: tuple[float, float], b: tuple[float, float]) -> bool:
+        return (
+            (abs(a[0] - xmin) < eps and abs(b[0] - xmin) < eps)
+            or (abs(a[0] - xmax) < eps and abs(b[0] - xmax) < eps)
+            or (abs(a[1] - ymin) < eps and abs(b[1] - ymin) < eps)
+            or (abs(a[1] - ymax) < eps and abs(b[1] - ymax) < eps)
+        )
+
+    runs: list[list[tuple[float, float]]] = []
+    cur: list[tuple[float, float]] = []
+    for i in range(n):
+        a = clipped_poly[i]
+        b = clipped_poly[(i + 1) % n]
+        if _on_boundary_seg(a, b):
+            if len(cur) >= 2:
+                runs.append(cur)
+            cur = []
+        else:
+            if not cur:
+                cur = [a, b]
+            else:
+                cur.append(b)
+    if len(cur) >= 2:
+        runs.append(cur)
+    return runs
+
+
+def resolve_target_year(
+    prompt: str,
+    empire_key: str | None,
+    map_focus: dict[str, Any] | None = None,
+    target_year: int | None = None,
+) -> int | None:
+    if target_year is not None:
+        return int(target_year)
+    if isinstance(map_focus, dict) and map_focus.get("target_year") is not None:
+        return int(map_focus["target_year"])
+    blob = (prompt or "").lower()
+    if empire_key == "umayyad_east" or "الحجاج" in blob:
+        return 705
+    if empire_key == "umayyad" or "الأموي" in blob or "الاموي" in blob or "umayyad" in blob:
+        return 715
+    if empire_key == "rashidun" or "الراشد" in blob:
+        return 655
+    if empire_key == "abbasid" or "العباس" in blob or "سامراء" in blob:
+        return 850
+    if empire_key == "ottoman" or "العثمان" in blob:
+        return 1560
+    return None
+
+
+def _city_valid_for_year(city: dict[str, Any], target_year: int | None) -> bool:
+    if target_year is None:
+        return True
+    founded = city.get("founded_year")
+    if founded is not None and int(founded) > int(target_year) + 15:
+        return False
+    ended = city.get("end_year")
+    return not (ended is not None and int(ended) < int(target_year) - 15)
+
+
+def _resolve_cartography_spec(
+    prompt: str,
+    map_focus: dict[str, Any] | None,
+    title_ar: str | None,
+    *,
+    target_year: int | None = None,
+) -> dict[str, Any]:
     blob = f"{prompt or ''} {json.dumps(map_focus or {}, ensure_ascii=False)}".lower()
 
     empire_key: str | None = None
@@ -416,12 +609,18 @@ def _resolve_cartography_spec(prompt: str, map_focus: dict[str, Any] | None, tit
     if empire_key == "umayyad" and any(k in blob for k in ("الشرق", "المشرق", "العراق", "واسط", "خراسان", "سمرقند", "بخارى", "السند", "east", "khorasan", "sindh")):
         empire_key = "umayyad_east"
 
+    resolved_year = resolve_target_year(prompt, empire_key, map_focus=map_focus, target_year=target_year)
+
     requested_cities: list[dict[str, Any]] = []
+    excluded_cities: list[str] = []
     seen_city_ar: set[str] = set()
     focus_cities_blob = " ".join(str(c) for c in ((map_focus or {}).get("highlight_cities") or [])).lower()
     search_blob = f"{blob} {focus_cities_blob}"
 
     for c in HISTORICAL_CITIES:
+        if not _city_valid_for_year(c, resolved_year):
+            excluded_cities.append(c["ar"])
+            continue
         ar_core = c["ar"].split()[0]
         if (c["ar"] in search_blob or ar_core in search_blob or c["en"].lower() in search_blob) and c["ar"] not in seen_city_ar:
             requested_cities.append(c)
@@ -436,7 +635,6 @@ def _resolve_cartography_spec(prompt: str, map_focus: dict[str, Any] | None, tit
         if requested_cities and empire_key != "umayyad_east":
             lons = [c["lon"] for c in requested_cities]
             lats = [c["lat"] for c in requested_cities]
-            # Tighten around requested cities if they fall tightly inside a focused region
             if len(requested_cities) >= 2 and (max(lons) - min(lons)) < 16.0 and ("العراق" in blob or empire_key == "iraq"):
                 bounds = (min(lons) - 5.0, min(lats) - 4.0, max(lons) + 5.0, max(lats) + 4.0)
             else:
@@ -453,10 +651,14 @@ def _resolve_cartography_spec(prompt: str, map_focus: dict[str, Any] | None, tit
         pad_lat = max(4.5, (max(lats) - min(lats)) * 0.35)
         bounds = (min(lons) - pad_lon, min(lats) - pad_lat, max(lons) + pad_lon, max(lats) + pad_lat)
 
-    # Select contextual regional cities + requested cities
+    # Select contextual regional cities + requested cities (strictly temporally valid!)
     city_candidates: list[tuple[bool, dict[str, Any]]] = [(True, c) for c in requested_cities]
     for c in HISTORICAL_CITIES:
         if c["ar"] in seen_city_ar:
+            continue
+        if not _city_valid_for_year(c, resolved_year):
+            if c["ar"] not in excluded_cities:
+                excluded_cities.append(c["ar"])
             continue
         if (
             bounds[0] + 1.5 <= c["lon"] <= bounds[2] - 1.5
@@ -479,6 +681,8 @@ def _resolve_cartography_spec(prompt: str, map_focus: dict[str, Any] | None, tit
         "cities": selected_cities,
         "requested_set": seen_city_ar,
         "title_ar": resolved_title,
+        "target_year": resolved_year,
+        "excluded_anachronistic_cities": excluded_cities,
     }
 
 
@@ -489,18 +693,21 @@ def _prepare_cartography_scene(
     height: int,
     map_focus: dict[str, Any] | None = None,
     title_ar: str | None = None,
+    target_year: int | None = None,
     include_static_empire: bool = True,
     include_static_routes: bool = True,
     include_static_cities: bool = True,
 ) -> dict[str, Any]:
     """Builds 2x-supersampled 50m Natural Earth layers and collision-free label placements."""
     layers = load_ne50m_layers()
-    spec = _resolve_cartography_spec(prompt, map_focus, title_ar)
+    spec = _resolve_cartography_spec(prompt, map_focus, title_ar, target_year=target_year)
 
     w2, h2 = int(width) * 2, int(height) * 2
     vp = _fit_mercator_viewport(spec["bounds"], w2, h2)
     proj = vp["project"]
     vis_bbox = vp["vis_bbox"]
+    pad2 = 36.0
+    clip_xmin, clip_ymin, clip_xmax, clip_ymax = pad2, pad2, float(w2) - pad2, float(h2) - pad2
 
     # 1. Bathymetric deep ocean gradient (NumPy vectorized)
     yy = np.linspace(0.0, 1.0, h2, dtype=np.float32)[:, None]
@@ -586,18 +793,21 @@ def _prepare_cartography_scene(
     canvas.alpha_composite(border_layer)
     del border_layer
 
-    # 5. Empire mask (clipped strictly to landmass)
+    # 5. Empire mask (Sutherland-Hodgman clipped to padded viewport + strictly masked to landmass)
     emp = spec.get("empire")
     emp_mask_1x: np.ndarray | None = None
-    emp_border_pts: list[list[tuple[float, float]]] = []
+    emp_border_runs_2x: list[list[tuple[float, float]]] = []
     if emp and emp.get("polygons"):
         emp_mask = Image.new("L", (w2, h2), 0)
         e_draw = ImageDraw.Draw(emp_mask)
         for poly in emp["polygons"]:
-            pts = [proj(lon, lat) for lon, lat in poly]
-            if len(pts) >= 3:
-                e_draw.polygon(pts, fill=255)
-                emp_border_pts.append(pts)
+            raw_pts = [proj(lon, lat) for lon, lat in poly]
+            clipped_pts = sutherland_hodgman_clip(raw_pts, clip_xmin, clip_ymin, clip_xmax, clip_ymax)
+            if len(clipped_pts) >= 3:
+                e_draw.polygon(clipped_pts, fill=255)
+                emp_border_runs_2x.extend(
+                    _interior_border_runs(clipped_pts, clip_xmin, clip_ymin, clip_xmax, clip_ymax)
+                )
         emp_arr = np.minimum(np.asarray(emp_mask, dtype=np.uint8), np.asarray(land_mask, dtype=np.uint8))
         del emp_mask
         clipped_mask = Image.fromarray(emp_arr, mode="L")
@@ -609,8 +819,9 @@ def _prepare_cartography_scene(
             del emp_fill
             emp_border = Image.new("RGBA", (w2, h2), (0, 0, 0, 0))
             eb_draw = ImageDraw.Draw(emp_border)
-            for pts in emp_border_pts:
-                eb_draw.line([*pts, pts[0]], fill=(230, 178, 68, 195), width=5, joint="curve")
+            for run in emp_border_runs_2x:
+                if len(run) >= 2:
+                    eb_draw.line(run, fill=(230, 178, 68, 195), width=5, joint="curve")
             canvas.alpha_composite(emp_border)
             del emp_border
         emp_mask_1x = np.asarray(
@@ -643,14 +854,16 @@ def _prepare_cartography_scene(
     canvas.alpha_composite(grid_layer)
     del grid_layer
 
-    # 7. Smooth Cubic-Spline Routes
+    # 7. Smooth Cubic-Spline Routes (clipped cleanly inside viewport)
     city_by_ar = {c["ar"]: c for _, c in spec["cities"]}
     route_splines_2x: list[list[tuple[float, float]]] = []
     for chain in HISTORICAL_ROUTES:
         present = [city_by_ar[name] for name in chain if name in city_by_ar]
         if len(present) >= 2 and (any(name in spec["requested_set"] for name in chain) or spec["empire_key"] == "umayyad_east"):
             pts = [proj(c["lon"], c["lat"]) for c in present]
-            route_splines_2x.append(_catmull_rom_spline(pts, samples_per_seg=14))
+            clipped_sp = clip_polyline_to_rect(_catmull_rom_spline(pts, samples_per_seg=14), clip_xmin, clip_ymin, clip_xmax, clip_ymax)
+            if len(clipped_sp) >= 2:
+                route_splines_2x.append(clipped_sp)
 
     if include_static_routes and route_splines_2x:
         route_layer = Image.new("RGBA", (w2, h2), (0, 0, 0, 0))
@@ -796,7 +1009,7 @@ def _prepare_cartography_scene(
         "overlap_count": overlap_count,
         "font_path": font_path,
         "emp_mask_1x": emp_mask_1x,
-        "emp_border_1x": [[(x * 0.5, y * 0.5) for x, y in pts] for pts in emp_border_pts],
+        "emp_border_1x": [[(x * 0.5, y * 0.5) for x, y in pts] for pts in emp_border_runs_2x],
         "route_splines_1x": [[(x * 0.5, y * 0.5) for x, y in sp] for sp in route_splines_2x],
         "placed_city_specs": placed_city_specs,
     }
@@ -810,6 +1023,7 @@ def render_historical_map(
     height: int = 1080,
     map_focus: dict[str, Any] | None = None,
     title_ar: str | None = None,
+    target_year: int | None = None,
 ) -> dict[str, Any]:
     """Renders a 2x-supersampled broadcast-grade 50m Natural Earth Arabic historical map."""
     t0 = time.perf_counter()
@@ -819,6 +1033,7 @@ def render_historical_map(
         height=int(height),
         map_focus=map_focus,
         title_ar=title_ar,
+        target_year=target_year,
         include_static_empire=True,
         include_static_routes=True,
         include_static_cities=True,
@@ -841,6 +1056,9 @@ def render_historical_map(
         "overlap_count": prep["overlap_count"],
         "font_path": prep["font_path"],
         "title_ar": prep["spec"]["title_ar"],
+        "target_year": prep["spec"]["target_year"],
+        "excluded_anachronistic_cities": prep["spec"]["excluded_anachronistic_cities"],
+        "clipped_polygons": True,
     }
 
 
@@ -866,6 +1084,7 @@ def render_animated_map_clip(
     height: int = 720,
     map_focus: dict[str, Any] | None = None,
     title_ar: str | None = None,
+    target_year: int | None = None,
 ) -> dict[str, Any]:
     """Renders true sequential 24fps animated 50m vector cartography (territory sweep, Bezier arrows, beacons)."""
     t0 = time.perf_counter()
@@ -883,6 +1102,7 @@ def render_animated_map_clip(
         height=h,
         map_focus=map_focus,
         title_ar=title_ar,
+        target_year=target_year,
         include_static_empire=False,
         include_static_routes=False,
         include_static_cities=False,
@@ -925,12 +1145,12 @@ def render_animated_map_clip(
             ov = Image.new("RGBA", (w, h), (0, 0, 0, 0))
             dr = ImageDraw.Draw(ov)
 
-            # Progressive empire border trace
+            # Progressive empire border trace (strictly interior clipped runs — zero frame-edge lines!)
             if prep["emp_border_1x"]:
                 b_alpha = int(min(200, 40 + 165 * min(1.0, p / 0.55)))
-                for pts in prep["emp_border_1x"]:
-                    if len(pts) >= 3:
-                        dr.line([*pts, pts[0]], fill=(230, 178, 68, b_alpha), width=3, joint="curve")
+                for run in prep["emp_border_1x"]:
+                    if len(run) >= 2:
+                        dr.line(run, fill=(230, 178, 68, b_alpha), width=3, joint="curve")
 
             # 2. Animated Bezier campaign/expansion arrows
             route_p = min(1.0, max(0.0, (p - 0.06) / 0.78))
@@ -941,14 +1161,18 @@ def render_animated_map_clip(
                 sub = smooth[:k_end]
                 dr.line(sub, fill=(180, 96, 36, 185), width=5, joint="curve")
                 dr.line(sub, fill=(250, 212, 112, 240), width=2, joint="curve")
-                # Directional arrowhead at advancing tip
+                # Directional arrowhead at advancing tip (clamped inside padded map frame)
                 x1, y1 = sub[-1]
                 x0, y0 = sub[max(0, len(sub) - 3)]
                 ang = math.atan2(y1 - y0, x1 - x0)
                 ah = 11.0
-                p_left = (x1 - ah * math.cos(ang - 0.45), y1 - ah * math.sin(ang - 0.45))
-                p_right = (x1 - ah * math.cos(ang + 0.45), y1 - ah * math.sin(ang + 0.45))
-                dr.polygon([(x1, y1), p_left, p_right], fill=(255, 224, 130, 250))
+                pad1 = 18.0
+                p_tip = (max(pad1, min(float(w) - pad1, x1)), max(pad1, min(float(h) - pad1, y1)))
+                lx, ly = x1 - ah * math.cos(ang - 0.45), y1 - ah * math.sin(ang - 0.45)
+                rx, ry = x1 - ah * math.cos(ang + 0.45), y1 - ah * math.sin(ang + 0.45)
+                p_left = (max(pad1, min(float(w) - pad1, lx)), max(pad1, min(float(h) - pad1, ly)))
+                p_right = (max(pad1, min(float(w) - pad1, rx)), max(pad1, min(float(h) - pad1, ry)))
+                dr.polygon([p_tip, p_left, p_right], fill=(255, 224, 130, 250))
 
             # 3. Pulsing city beacons + staggered crisp Arabic labels
             for idx_c, cs in enumerate(city_specs):
@@ -1014,4 +1238,7 @@ def render_animated_map_clip(
         "overlap_count": prep["overlap_count"],
         "encoder": enc_name,
         "title_ar": prep["spec"]["title_ar"],
+        "target_year": prep["spec"]["target_year"],
+        "excluded_anachronistic_cities": prep["spec"]["excluded_anachronistic_cities"],
+        "clipped_polygons": True,
     }

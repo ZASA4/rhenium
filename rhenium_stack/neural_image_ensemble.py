@@ -26,7 +26,7 @@ OLLAMA_BASE = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/"
 ASPECT_IMAGE_DIMS: dict[str, tuple[int, int]] = {
     "16:9": (1024, 576),
     "9:16": (576, 1024),
-    "1:1": (768, 768),
+    "1:1": (1024, 1024),
 }
 SDXL_TURBO_DIMS: dict[str, tuple[int, int]] = {
     "16:9": (768, 432),
@@ -125,7 +125,7 @@ def _pick_local_ollama_model() -> str | None:
             if r.status_code != 200:
                 return None
             names = [str(m.get("name") or "") for m in r.json().get("models", []) if m.get("name")]
-            for pref in ("rhenium-chat:v1", "qwen2.5:14b", "qwen3:14b", "qwen2.5:7b", "qwen3:8b", "gemma3"):
+            for pref in ("rhenium-chat:v1", "qwen3:14b", "qwen2.5:14b", "qwen3.5:9b", "qwen2.5:7b", "qwen3:8b", "gemma3"):
                 match = next((n for n in names if pref in n.lower() and "coder" not in n.lower()), None)
                 if match:
                     return match
@@ -266,7 +266,7 @@ def architect_image_prompt(
                 },
             )
             if resp.status_code == 200:
-                raw = str(resp.json().get("message", {}).get("content", ""))
+                raw = re.sub(r"<think>[\s\S]*?</think>", "", str(resp.json().get("message", {}).get("content", "")), flags=re.IGNORECASE).strip()
                 m_json = re.search(r"\{[\s\S]*\}", raw)
                 if m_json:
                     parsed = json.loads(m_json.group(0))
@@ -364,7 +364,8 @@ def _run_mflux_t2i(prompt: str, width: int, height: int, seed: int, out_path: Pa
             height=height,
             width=width,
         )
-        image.save(path=str(out_path))
+        out_path.unlink(missing_ok=True)
+        image.save(path=str(out_path), overwrite=True)
         return out_path
     finally:
         del flux
@@ -564,7 +565,9 @@ def generate_neural_image(
         read_silicon_memory_telemetry,
     )
 
-    if reference_image is None and backend_runner is None and cartographic_engine.is_cartography_prompt(prompt):
+    if reference_image is None and backend_runner is None and (
+        model_id == "cartography-50m-v2" or cartographic_engine.is_cartography_prompt(prompt)
+    ):
         map_dims = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1440, 1440)}.get(aspect, (1920, 1080))
         if progress_cb:
             progress_cb(35, "Rendering 2x-supersampled 50m Arabic Cartography")
@@ -579,6 +582,7 @@ def generate_neural_image(
         return {
             "ok": True,
             "mode": "cartography",
+            "engine_used": "cartographic_engine_v2",
             "english_prompt": f"Natural Earth 50m cartography: {res_map['title_ar']}",
             "overlay_text": None,
             "architect_model": "cartographic_engine_v2",
@@ -589,7 +593,7 @@ def generate_neural_image(
         }
 
     dims_map = SDXL_TURBO_DIMS if model_id == "sdxl-turbo-local" else ASPECT_IMAGE_DIMS
-    width, height = dims_map.get(aspect, (768, 432) if model_id == "sdxl-turbo-local" else (768, 768))
+    width, height = dims_map.get(aspect, (768, 432) if model_id == "sdxl-turbo-local" else (1024, 1024))
     if progress_cb:
         progress_cb(18, "Stage 1/3: Architecting photographic diffusion prompt")
     arch = architect_image_prompt(prompt, has_reference=reference_image is not None)
@@ -602,13 +606,14 @@ def generate_neural_image(
         evict_ollama_blocking(timeout_s=8.0)
 
     if progress_cb:
-        label = "Portrait Retouch (Img2Img)" if reference_image else model_id
+        label = "FLUX.2-klein-4B Edit" if (reference_image and "flux2" in model_id) else ("Portrait Retouch (Img2Img)" if reference_image else model_id)
         progress_cb(42, f"Stage 2/3: Running neural diffusion ({label})")
 
     cond_pack = synthesis_core.compile_long_conditioning(arch["english_prompt"], scene_ir=scene_ir)
     conditioned_prompt = cond_pack["t5_prompt"] if scene_ir is not None else arch["english_prompt"]
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    engine_used = model_id
     ctx = acquire_metal_lease("diffusion", required_gb=6.5) if (manage_memory and backend_runner is None) else contextlib.nullcontext()
     with ctx as lease:
         if backend_runner is not None:
@@ -622,7 +627,60 @@ def generate_neural_image(
                 reference_image=reference_image,
                 out_path=out_path,
             )
+        elif model_id == "flux2-klein-4b-mflux-4bit" and mlx_image_engine.default_mflux_python() is not None:
+            engine_used = "flux2_klein_4b_mlx_4bit"
+            mlx_image_engine.render_flux2_klein_batch(
+                [
+                    {
+                        "prompt": conditioned_prompt,
+                        "width": width,
+                        "height": height,
+                        "seed": seed,
+                        "steps": 4,
+                        "reference_image": str(reference_image) if reference_image else None,
+                        "out_path": str(out_path),
+                    }
+                ],
+                weights_path,
+            )
+        elif model_id == "z-image-turbo-mflux-4bit" and mlx_image_engine.default_mflux_python() is not None:
+            from rhenium_stack import atomic_model_store
+
+            if reference_image is not None and atomic_model_store.is_model_ready("flux2-klein-4b-mflux-4bit"):
+                engine_used = "flux2_klein_4b_mlx_4bit"
+                flux2_wdir = atomic_model_store.model_final_dir("flux2-klein-4b-mflux-4bit")
+                mlx_image_engine.render_flux2_klein_batch(
+                    [
+                        {
+                            "prompt": conditioned_prompt,
+                            "width": width,
+                            "height": height,
+                            "seed": seed,
+                            "steps": 4,
+                            "reference_image": str(reference_image),
+                            "out_path": str(out_path),
+                        }
+                    ],
+                    flux2_wdir,
+                )
+            else:
+                engine_used = "z_image_turbo_mlx_4bit"
+                mlx_image_engine.render_z_image_turbo_batch(
+                    [
+                        {
+                            "prompt": conditioned_prompt,
+                            "width": width,
+                            "height": height,
+                            "seed": seed,
+                            "steps": 8,
+                            "reference_image": str(reference_image) if reference_image else None,
+                            "out_path": str(out_path),
+                        }
+                    ],
+                    weights_path,
+                )
         elif model_id == "flux-1-schnell-local" and reference_image is None and mflux_available():
+            engine_used = "mflux_flux1_schnell_4bit"
             mlx_image_engine.render_flux_schnell_mlx(
                 conditioned_prompt,
                 width,
@@ -632,6 +690,7 @@ def generate_neural_image(
                 weights_path=weights_path if weights_path.is_dir() else None,
             )
         elif model_id == "sdxl-turbo-local" and reference_image is None and (weights_path / "model_index.json").is_file() and _run_diffusers_image is _DEFAULT_DIFFUSERS_RUNNER:
+            engine_used = "sdxl_turbo_draft"
             wm = (
                 float(lease["mps_watermark_ratio"])
                 if isinstance(lease, dict) and lease.get("mps_watermark_ratio") is not None
@@ -683,6 +742,7 @@ def generate_neural_image(
     return {
         "ok": True,
         "mode": arch["mode"],
+        "engine_used": engine_used,
         "english_prompt": arch["english_prompt"],
         "overlay_text": arch.get("overlay_text"),
         "architect_model": arch.get("architect_model"),

@@ -113,12 +113,14 @@ def _conversational_score(model: dict[str, Any], arabic: bool) -> int:
         # Hard penalty so coder models NEVER win Arabic/general chat unless zero non-coder models exist
         return -500 if arabic else -250
     score = 100
-    if "qwen2.5" in mid and "14b" in mid:
+    if "qwen3" in mid and "14b" in mid:
+        score += 98
+    elif "qwen2.5" in mid and "14b" in mid:
         score += 96
+    elif "qwen3.5" in mid:
+        score += 95
     elif "qwen3.8" in mid:
         score += 95
-    elif "qwen3" in mid and "14b" in mid:
-        score += 93
     elif "qwen3" in mid:
         score += 90
     elif "bonsai" in mid:
@@ -168,6 +170,8 @@ def select_smart_model(
     prompt: str,
     requested_model_id: str,
     live_installed_models: list[dict[str, Any]],
+    *,
+    has_images: bool = False,
 ) -> tuple[str | None, str, dict[str, Any] | None]:
     """Resolves `(runtime_model_id, display_label, vertical_stack_meta)` honestly from live local models."""
     if not live_installed_models:
@@ -177,6 +181,18 @@ def select_smart_model(
     target_lang = resolve_target_language(prompt)
     arabic = target_lang == "ar"
     coding = is_coding_intent(prompt)
+
+    if has_images and req in {"", "rhenium:auto", "auto", "rhenium:chat", "rhenium:vertical-stack"}:
+        from rhenium_stack.sovereign_models import pick_vision_model
+
+        ollama_tags = [
+            str(m["id"])[len("ollama:"):]
+            for m in live_installed_models
+            if str(m.get("id", "")).startswith("ollama:")
+        ]
+        v_tag = pick_vision_model(ollama_tags)
+        if v_tag:
+            return f"ollama:{v_tag}", f"{format_model_name(v_tag)} · Vision", None
 
     vertical_meta: dict[str, Any] | None = None
     if req == "rhenium:vertical-stack":
@@ -360,8 +376,8 @@ async def _stream_ollama_live(
         "keep_alive": OLLAMA_KEEP_ALIVE,
         "options": opts,
     }
-    if effort in {"high", "max"} and traits["native_think"]:
-        req_body["think"] = True
+    if traits["native_think"]:
+        req_body["think"] = effort in {"high", "xhigh", "max"}
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=2.5), trust_env=False) as client:
         async with client.stream("POST", f"{OLLAMA_BASE}/api/chat", json=req_body) as resp:
@@ -939,7 +955,12 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
             yield _sse("done", {"model_id": "rhenium:code", "source": "error", "elapsed_ms": 0})
         return
 
-    model_id, display_model_name, vertical_meta = select_smart_model(prompt, requested_model_id, installed_live)
+    model_id, display_model_name, vertical_meta = select_smart_model(
+        prompt,
+        requested_model_id,
+        installed_live,
+        has_images=bool(image_b64s),
+    )
     if not model_id:
         yield _sse(
             "offline",
@@ -991,7 +1012,9 @@ async def stream_chat_events(payload: dict[str, Any]) -> AsyncIterator[str]:
         if role in {"user", "assistant", "system"} and raw_content:
             messages.append({"role": role, "content": raw_content})
     user_msg_payload: dict[str, Any] = {"role": "user", "content": expanded_prompt}
-    if image_b64s and any(v in model_id.lower() for v in ("llava", "vision", "vl", "minicpm")):
+    if image_b64s and any(
+        v in model_id.lower() for v in ("qwen3.5", "qwen3-vl", "qwen2.5vl", "gemma3", "llava", "vision", "vl", "minicpm")
+    ):
         user_msg_payload["images"] = image_b64s
     messages.append(user_msg_payload)
 

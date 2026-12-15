@@ -1,7 +1,7 @@
-"""Apple Silicon Native MLX (FLUX.1-schnell-4bit) & Single-Load MPS SDXL-Turbo Batch Worker.
+"""Apple Silicon Native MLX (Z-Image-Turbo 6B, FLUX.2-klein-4B, FLUX.1-schnell-4bit) & Draft SDXL-Turbo Worker.
 
-Loads diffusion weights ONCE per isolated child worker process and exits immediately on
-completion so macOS XNU reclaims 100% of Metal/MPS GPU pages without memory leaks.
+Loads diffusion weights ONCE per isolated child worker process (`HF_HUB_OFFLINE=1`) and exits
+immediately on completion so macOS XNU reclaims 100% of Metal/MPS GPU pages without memory leaks.
 """
 from __future__ import annotations
 
@@ -18,8 +18,54 @@ from pathlib import Path
 from typing import Any
 
 
+def default_mflux_python() -> Path | None:
+    """Returns the dedicated mflux>=0.24 MLX venv Python if provisioned, else sys.executable if modern mflux is installed."""
+    override = os.environ.get("RHENIUM_MFLUX_PYTHON")
+    if override and Path(override).is_file():
+        return Path(override)
+    if sys.platform == "darwin":
+        cand = Path.home() / "Library" / "Application Support" / "Rhenium" / "engines" / "mflux-mlx" / ".venv" / "bin" / "python"
+        if cand.is_file():
+            return cand
+    if importlib.util.find_spec("mflux.models.flux2") is not None:
+        return Path(sys.executable)
+    return None
+
+
 def mflux_available() -> bool:
-    return importlib.util.find_spec("mflux") is not None
+    return default_mflux_python() is not None or importlib.util.find_spec("mflux") is not None
+
+
+def flux2_klein_mlx_status(models_root: Path | None = None) -> dict[str, Any]:
+    """Reports local mflux runtime and FLUX.2-klein-4B (4-bit MLX) readiness."""
+    from rhenium_stack import atomic_model_store
+
+    mflux_py = default_mflux_python()
+    ready = atomic_model_store.is_model_ready("flux2-klein-4b-mflux-4bit", models_root=models_root)
+    wdir = atomic_model_store.model_final_dir("flux2-klein-4b-mflux-4bit", models_root=models_root)
+    return {
+        "mflux_installed": mflux_py is not None,
+        "mflux_python": str(mflux_py) if mflux_py else None,
+        "weights_ready": ready,
+        "weights_dir": str(wdir),
+        "ready": bool(mflux_py is not None and ready),
+    }
+
+
+def z_image_turbo_mlx_status(models_root: Path | None = None) -> dict[str, Any]:
+    """Reports local mflux runtime and Z-Image-Turbo (6B 4-bit MLX) readiness."""
+    from rhenium_stack import atomic_model_store
+
+    mflux_py = default_mflux_python()
+    ready = atomic_model_store.is_model_ready("z-image-turbo-mflux-4bit", models_root=models_root)
+    wdir = atomic_model_store.model_final_dir("z-image-turbo-mflux-4bit", models_root=models_root)
+    return {
+        "mflux_installed": mflux_py is not None,
+        "mflux_python": str(mflux_py) if mflux_py else None,
+        "weights_ready": ready,
+        "weights_dir": str(wdir),
+        "ready": bool(mflux_py is not None and ready),
+    }
 
 
 def flux_schnell_mlx_status(models_root: Path | None = None) -> dict[str, Any]:
@@ -274,6 +320,174 @@ def _execute_sdxl_batch_in_process(manifest: dict[str, Any]) -> list[dict[str, A
     return results
 
 
+def _clear_mlx_cache() -> None:
+    with contextlib.suppress(ImportError, RuntimeError, AttributeError):
+        import mlx.core as mx  # type: ignore
+
+        if hasattr(mx, "clear_cache"):
+            mx.clear_cache()
+        elif hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
+            mx.metal.clear_cache()
+
+
+def _execute_flux2_klein_batch_in_process(manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    """Executes offline MLX FLUX.2-klein-4B (txt2img and Flux2KleinEdit reference-guided edit) in-process."""
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    import gc
+
+    from mflux.models.common.config.model_config import ModelConfig  # type: ignore
+    from mflux.models.flux2.variants.edit.flux2_klein_edit import Flux2KleinEdit  # type: ignore
+    from mflux.models.flux2.variants.txt2img.flux2_klein import Flux2Klein  # type: ignore
+
+    weights_path = str(manifest["weights_path"])
+    tasks: list[dict[str, Any]] = list(manifest.get("tasks") or [])
+    if not tasks:
+        return []
+
+    has_edits = any(bool(t.get("reference_image")) for t in tasks)
+    has_txt2img = any(not t.get("reference_image") for t in tasks)
+    t2i_model: Any = None
+    edit_model: Any = None
+    results: list[dict[str, Any]] = []
+
+    try:
+        if has_txt2img and not has_edits:
+            t2i_model = Flux2Klein(model_path=weights_path, model_config=ModelConfig.flux2_klein_4b())
+        for idx, task in enumerate(tasks):
+            t0 = time.perf_counter()
+            prompt = str(task["prompt"])
+            w = int(task.get("width", 1024))
+            h = int(task.get("height", 576))
+            seed = int(task.get("seed", 42)) & 0x7FFFFFFF
+            steps = max(4, min(8, int(task.get("steps", 4))))
+            out_path = Path(task["out_path"])
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            ref_img = task.get("reference_image")
+
+            if ref_img:
+                if t2i_model is not None:
+                    del t2i_model
+                    t2i_model = None
+                    gc.collect()
+                    _clear_mlx_cache()
+                if edit_model is None:
+                    edit_model = Flux2KleinEdit(model_path=weights_path, model_config=ModelConfig.flux2_klein_4b())
+                strength = task.get("image_strength")
+                gen_kw: dict[str, Any] = {
+                    "seed": seed,
+                    "prompt": prompt,
+                    "num_inference_steps": steps,
+                    "height": h,
+                    "width": w,
+                    "guidance": float(task.get("guidance", 1.0)),
+                    "image_paths": [str(ref_img)],
+                }
+                if strength is not None:
+                    gen_kw["image_strength"] = float(strength)
+                img = edit_model.generate_image(**gen_kw)
+            else:
+                if edit_model is not None:
+                    del edit_model
+                    edit_model = None
+                    gc.collect()
+                    _clear_mlx_cache()
+                if t2i_model is None:
+                    t2i_model = Flux2Klein(model_path=weights_path, model_config=ModelConfig.flux2_klein_4b())
+                img = t2i_model.generate_image(
+                    seed=seed,
+                    prompt=prompt,
+                    num_inference_steps=steps,
+                    height=h,
+                    width=w,
+                    guidance=float(task.get("guidance", 1.0)),
+                )
+
+            out_path.unlink(missing_ok=True)
+            img.save(path=str(out_path), overwrite=True)
+            _clear_mlx_cache()
+            results.append(
+                {
+                    "index": idx,
+                    "ok": True,
+                    "out_path": str(out_path),
+                    "width": w,
+                    "height": h,
+                    "bytes": out_path.stat().st_size,
+                    "elapsed_s": round(time.perf_counter() - t0, 3),
+                    "engine": "flux2_klein_4b_mlx_4bit",
+                    "edited_from_reference": bool(ref_img),
+                }
+            )
+    finally:
+        t2i_model = None
+        edit_model = None
+        gc.collect()
+        _clear_mlx_cache()
+    return results
+
+
+def _execute_z_image_turbo_batch_in_process(manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    """Executes offline MLX Z-Image-Turbo (6B 4-bit, 8 steps) in-process."""
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    import gc
+
+    from mflux.models.common.config.model_config import ModelConfig  # type: ignore
+    from mflux.models.z_image.variants.z_image import ZImage  # type: ignore
+
+    weights_path = str(manifest["weights_path"])
+    tasks: list[dict[str, Any]] = list(manifest.get("tasks") or [])
+    if not tasks:
+        return []
+
+    z_model = ZImage(model_path=weights_path, model_config=ModelConfig.z_image_turbo())
+    results: list[dict[str, Any]] = []
+    try:
+        for idx, task in enumerate(tasks):
+            t0 = time.perf_counter()
+            prompt = str(task["prompt"])
+            w = int(task.get("width", 1024))
+            h = int(task.get("height", 576))
+            seed = int(task.get("seed", 42)) & 0x7FFFFFFF
+            steps = max(6, min(12, int(task.get("steps", 8))))
+            out_path = Path(task["out_path"])
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            gen_kw: dict[str, Any] = {
+                "seed": seed,
+                "prompt": prompt,
+                "num_inference_steps": steps,
+                "height": h,
+                "width": w,
+            }
+            if task.get("reference_image"):
+                gen_kw["image_path"] = str(task["reference_image"])
+                if task.get("image_strength") is not None:
+                    gen_kw["image_strength"] = float(task["image_strength"])
+            img = z_model.generate_image(**gen_kw)
+            out_path.unlink(missing_ok=True)
+            img.save(path=str(out_path), overwrite=True)
+            _clear_mlx_cache()
+            results.append(
+                {
+                    "index": idx,
+                    "ok": True,
+                    "out_path": str(out_path),
+                    "width": w,
+                    "height": h,
+                    "bytes": out_path.stat().st_size,
+                    "elapsed_s": round(time.perf_counter() - t0, 3),
+                    "engine": "z_image_turbo_mlx_4bit",
+                    "edited_from_reference": bool(task.get("reference_image")),
+                }
+            )
+    finally:
+        del z_model
+        gc.collect()
+        _clear_mlx_cache()
+    return results
+
+
 def _execute_mflux_in_process(manifest: dict[str, Any]) -> dict[str, Any]:
     t0 = time.perf_counter()
     prompt = str(manifest["prompt"])
@@ -297,7 +511,8 @@ def _execute_mflux_in_process(manifest: dict[str, Any]) -> dict[str, Any]:
             height=height,
             width=width,
         )
-        image.save(path=str(out_path))
+        out_path.unlink(missing_ok=True)
+        image.save(path=str(out_path), overwrite=True)
         return {
             "ok": True,
             "out_path": str(out_path),
@@ -363,6 +578,72 @@ def render_sdxl_turbo_batch(
         return list(json.loads(result_path.read_text(encoding="utf-8")).get("results") or [])
 
 
+def _run_mflux_batch_subprocess(
+    kind: str,
+    tasks: list[dict[str, Any]],
+    weights_path: Path,
+    *,
+    timeout_s: float = 360.0,
+) -> list[dict[str, Any]]:
+    if not tasks:
+        return []
+    mflux_py = default_mflux_python()
+    if mflux_py is None:
+        raise RuntimeError("Modern mflux MLX runtime is not installed.")
+    with tempfile.TemporaryDirectory(prefix=f"rhen_{kind}_") as tmp_dir:
+        tmp = Path(tmp_dir)
+        manifest_path = tmp / "manifest.json"
+        result_path = tmp / "result.json"
+        manifest_path.write_text(
+            json.dumps(
+                {
+                    "kind": kind,
+                    "weights_path": str(weights_path),
+                    "tasks": tasks,
+                    "result_path": str(result_path),
+                }
+            ),
+            encoding="utf-8",
+        )
+        env = dict(os.environ)
+        env["HF_HUB_OFFLINE"] = "1"
+        env["TRANSFORMERS_OFFLINE"] = "1"
+        repo_root = str(Path(__file__).resolve().parents[1])
+        env["PYTHONPATH"] = f"{repo_root}:{env['PYTHONPATH']}" if env.get("PYTHONPATH") else repo_root
+        proc = subprocess.run(
+            [str(mflux_py), str(Path(__file__).resolve()), "--batch-json", str(manifest_path)],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            env=env,
+            check=False,
+        )
+        if proc.returncode != 0 or not result_path.is_file():
+            err = (proc.stderr or proc.stdout or "").strip()[-400:]
+            raise RuntimeError(f"{kind} MLX worker failed (rc={proc.returncode}): {err}")
+        return list(json.loads(result_path.read_text(encoding="utf-8")).get("results") or [])
+
+
+def render_flux2_klein_batch(
+    tasks: list[dict[str, Any]],
+    weights_path: Path,
+    *,
+    timeout_s: float = 360.0,
+) -> list[dict[str, Any]]:
+    """Spawns an isolated FLUX.2-klein-4B MLX child worker (txt2img or reference-guided edit) and exits."""
+    return _run_mflux_batch_subprocess("flux2_klein_batch", tasks, weights_path, timeout_s=timeout_s)
+
+
+def render_z_image_turbo_batch(
+    tasks: list[dict[str, Any]],
+    weights_path: Path,
+    *,
+    timeout_s: float = 420.0,
+) -> list[dict[str, Any]]:
+    """Spawns an isolated Z-Image-Turbo 6B MLX child worker and exits so macOS reclaims 100% RAM."""
+    return _run_mflux_batch_subprocess("z_image_turbo_batch", tasks, weights_path, timeout_s=timeout_s)
+
+
 def render_flux_schnell_mlx(
     prompt: str,
     width: int,
@@ -416,6 +697,12 @@ def _main(argv: list[str]) -> int:
     if manifest.get("kind") == "mflux":
         res = _execute_mflux_in_process(manifest)
         result_path.write_text(json.dumps({"result": res}), encoding="utf-8")
+    elif manifest.get("kind") == "flux2_klein_batch":
+        rows = _execute_flux2_klein_batch_in_process(manifest)
+        result_path.write_text(json.dumps({"results": rows}), encoding="utf-8")
+    elif manifest.get("kind") == "z_image_turbo_batch":
+        rows = _execute_z_image_turbo_batch_in_process(manifest)
+        result_path.write_text(json.dumps({"results": rows}), encoding="utf-8")
     else:
         rows = _execute_sdxl_batch_in_process(manifest)
         result_path.write_text(json.dumps({"results": rows}), encoding="utf-8")

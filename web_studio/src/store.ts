@@ -296,7 +296,7 @@ export const useStore = create<RheniumStore>((set, get) => ({
   streamAbort: null,
 
   videoModelId: "rhenium-cinema-stack",
-  imageModelId: "sdxl-turbo-local",
+  imageModelId: "z-image-turbo-mflux-4bit",
   videoVoiceId: "ar-SA-HamedNeural",
   lastMediaPrompt: "",
   videoAspect: "16:9",

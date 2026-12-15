@@ -60,15 +60,54 @@ CATALOG: dict[str, dict[str, Any]] = {
 }
 
 EXTRA_ENGINES: dict[str, dict[str, Any]] = {
+    "ltx-2.3-mlx-q4": {
+        "name": "LTX-2.3 Q4 Distilled 1.1 (Native MLX)",
+        "kind": "video",
+        "repo": "dgrauet/ltx-2.3-mlx-q4",
+        "allow": r".*",
+        "pipeline": "DistilledPipeline",
+        "i2v": "DistilledPipeline",
+        "ram_gb": 10.5,
+    },
     "rhenium-cinema-stack": {
         "name": "RHENIUM Cinema Stack",
         "kind": "video",
-        "repo": "stabilityai/sdxl-turbo",
+        "repo": "dgrauet/ltx-2.3-mlx-q4",
         "allow": "",
         "pipeline": "cinema_stack",
         "i2v": "cinema_stack",
-        "ram_gb": 6.5,
+        "ram_gb": 10.5,
         "cinema_stack": True,
+    },
+    "z-image-turbo-mflux-4bit": {
+        "name": "Z-Image-Turbo (Ultra 6B MLX)",
+        "kind": "image",
+        "repo": "filipstrand/Z-Image-Turbo-mflux-4bit",
+        "allow": r".*",
+        "pipeline": "ZImage",
+        "i2v": "ZImage",
+        "ram_gb": 5.5,
+        "open_licenses": ("apache", "mit", "other", "unknown"),
+    },
+    "flux2-klein-4b-mflux-4bit": {
+        "name": "FLUX.2-klein-4B (Fast + Edit MLX)",
+        "kind": "image",
+        "repo": "ar9av/FLUX.2-klein-4B-mflux-4bit",
+        "allow": r".*",
+        "pipeline": "Flux2Klein",
+        "i2v": "Flux2KleinEdit",
+        "ram_gb": 4.3,
+        "open_licenses": ("apache", "mit", "other", "unknown"),
+    },
+    "cartography-50m-v2": {
+        "name": "50m Cartography v2",
+        "kind": "image",
+        "repo": "natural-earth/50m",
+        "allow": "",
+        "pipeline": "cartographic_engine_v2",
+        "i2v": None,
+        "ram_gb": 0.2,
+        "instant": True,
     },
     "sdxl-turbo-local": {
         "name": "SDXL-Turbo",
@@ -180,8 +219,15 @@ def weights_dir(model_id: str) -> Path:
 
 def weights_installed(model_id: str) -> bool:
     mid = atomic_model_store.resolve_model_id(model_id)
+    if mid == "cartography-50m-v2":
+        return True
     if mid == "rhenium-cinema-stack":
-        return weights_installed("sdxl-turbo-local") or weights_installed("flux-1-schnell-local")
+        return (
+            weights_installed("z-image-turbo-mflux-4bit")
+            or weights_installed("flux2-klein-4b-mflux-4bit")
+            or weights_installed("sdxl-turbo-local")
+            or weights_installed("flux-1-schnell-local")
+        )
     if weights_root() == _default_weights_root() and mid in atomic_model_store.PINNED_MANIFESTS:
         return atomic_model_store.is_model_ready(mid, models_root=paths.MODELS_DIR)
     wdir = weights_dir(mid)
@@ -231,24 +277,33 @@ def _matches_patterns(filename: str, spec: dict[str, Any]) -> bool:
 
 
 def runtime_available() -> bool:
+    from rhenium_stack import mlx_image_engine
+
     return (
         all(importlib.util.find_spec(m) is not None for m in ("torch", "diffusers"))
         or neural_image_ensemble.mflux_available()
+        or mlx_image_engine.default_mflux_python() is not None
+        or video_dit_engine.default_ltx23_engine_python() is not None
         or video_director.mlx_video_installed()
     )
 
 
 def _status_entry(mid: str, spec: dict[str, Any]) -> dict[str, Any]:
     if spec.get("cinema_stack"):
-        sdxl_ready = weights_installed("sdxl-turbo-local") or weights_installed("flux-1-schnell-local")
+        kf_ready = (
+            weights_installed("z-image-turbo-mflux-4bit")
+            or weights_installed("flux2-klein-4b-mflux-4bit")
+            or weights_installed("sdxl-turbo-local")
+            or weights_installed("flux-1-schnell-local")
+        )
         return {
             "id": mid, "name": spec["name"], "family": spec["kind"], "category": spec["kind"],
             "provider": "RHENIUM Neural Ensemble", "ram_gb": spec["ram_gb"],
-            "status": "neural-ready" if (sdxl_ready and runtime_available()) else "not-installed",
-            "weights_installed": sdxl_ready,
+            "status": "neural-ready" if (kf_ready and runtime_available()) else "not-installed",
+            "weights_installed": kf_ready,
             "runtime_installed": runtime_available(), "downloading": mid in _DOWNLOADING, "license": "Apache 2.0",
             "repo": spec["repo"],
-            "description": "Multi-Model Cinema Stack (Qwen2.5 Director + SDXL-Turbo FP16 + Arabic Voiceover + FFmpeg H.264/AAC).",
+            "description": "2026 Apple Silicon MLX Cinema Stack (Qwen3-14B + Z-Image/FLUX.2-klein + Qwen3.5 VLM + LTX-2.3 Q4 + 50m Cartography + VideoToolbox).",
             "capabilities": ["t2v", "camera", "seed_lock", "arabic_voiceover"],
         }
     installed = weights_installed(mid)
@@ -911,14 +966,19 @@ def precheck(model_id: str, start_frame: str | None = None, end_frame: str | Non
     if spec.get("cinema_stack"):
         if not runtime_available():
             raise GenerationUnavailable("runtime_missing", "Install local torch/diffusers or mlx runtime to execute.")
-        if not (weights_installed("sdxl-turbo-local") or weights_installed("flux-1-schnell-local")):
-            raise GenerationUnavailable("weights_missing", "SDXL-Turbo or FLUX.1-schnell weights are required for Cinema Stack keyframes.")
+        if not (
+            weights_installed("z-image-turbo-mflux-4bit")
+            or weights_installed("flux2-klein-4b-mflux-4bit")
+            or weights_installed("sdxl-turbo-local")
+            or weights_installed("flux-1-schnell-local")
+        ):
+            raise GenerationUnavailable("weights_missing", "Z-Image-Turbo, FLUX.2-klein-4B, or SDXL-Turbo weights are required for Cinema Stack keyframes.")
         if os.environ.get("RHENIUM_HEADLESS") != "1":
             dit_st = video_dit_engine.video_dit_readiness(models_root=paths.MODELS_DIR)
             if dit_st["active_engine"] == "unavailable":
-                raise GenerationUnavailable("weights_missing", "Real Video DiT weights (LTX-Video-0.9.5, Wan2.1-1.3B, or AnimateDiff-SDXL) are required.")
+                raise GenerationUnavailable("weights_missing", "Real Video DiT weights (LTX-2.3 Q4 MLX, LTX-Video-0.9.5, or Wan2.1-1.3B) are required.")
         return spec
-    if spec.get("kind") == "image" and not start_frame and cartographic_engine.is_cartography_prompt(prompt):
+    if spec.get("kind") == "image" and not start_frame and (model_id == "cartography-50m-v2" or cartographic_engine.is_cartography_prompt(prompt)):
         return spec
     if not weights_installed(model_id):
         raise GenerationUnavailable("weights_missing", f"{spec['name']} weights are not installed. Download them in Settings → Local Models & Media.")
@@ -995,6 +1055,23 @@ def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = 
 
     vault = MemoryVault(vault_dir=paths.DATA_DIR)
     prior_thread = vault.get_media_thread_state(conv_id)
+    # True v1 -> v2 -> v3 iterative reference-guided editing in Image Studio chats
+    effective_start_frame = start_frame
+    effective_model_id = resolved_catalog_id
+    if (
+        spec["kind"] == "image"
+        and not effective_start_frame
+        and prior_thread
+        and prior_thread.get("latest_media_id")
+        and resolved_catalog_id != "cartography-50m-v2"
+        and not cartographic_engine.is_cartography_prompt(prompt)
+    ):
+        prev_item = db.media_item(str(prior_thread["latest_media_id"]))
+        if prev_item and prev_item.get("kind") == "image" and (paths.MEDIA_DIR / prev_item["file_name"]).is_file():
+            effective_start_frame = str(prior_thread["latest_media_id"])
+            if weights_installed("flux2-klein-4b-mflux-4bit"):
+                effective_model_id = "flux2-klein-4b-mflux-4bit"
+
     bb = BlackboardOS(vault_dir=paths.DATA_DIR)
     if prior_thread and prior_thread.get("scene_ir"):
         prev_ir = SceneGraphIR.model_validate(prior_thread["scene_ir"])
@@ -1024,7 +1101,7 @@ def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = 
     job_id = db.new_id("vidjob")
     _JOBS[job_id] = {
         "job_id": job_id, "prompt": clean_user_prompt, "user_prompt": clean_user_prompt, "title": clean_conv_title,
-        "model_id": resolved_catalog_id,
+        "model_id": effective_model_id,
         "requested_engine_id": model_id,
         "auto_bootstrap": bool(auto_bootstrap),
         "director_plan": director_plan,
@@ -1032,7 +1109,7 @@ def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = 
         "scene_ir_version": scene_ir.version,
         "world_bible_id": scene_ir.bible_id,
         "aspect": aspect if aspect in ASPECT_DIMENSIONS else "16:9",
-        "camera": safe_cam, "start_frame": start_frame, "end_frame": end_frame, "seed": used_seed,
+        "camera": safe_cam, "start_frame": effective_start_frame, "end_frame": end_frame, "seed": used_seed,
         "seed_lock": seed_lock, "duration_sec": clamped_duration, "fps": safe_fps,
         "motion": max(0.0, min(float(motion), 1.0)), "conversation_id": conv_id, "take_number": take_number,
         "extend_from": extend_from, "voice_id": voice_id or neural_tts.DEFAULT_VOICE_ID,
@@ -1098,7 +1175,7 @@ def _resolve_reference_image(start_frame: str | None) -> Path | None:
 
 
 def _pick_installed_image_model() -> tuple[str, Path] | None:
-    for mid in ("sdxl-turbo-local", "flux-1-schnell-local"):
+    for mid in ("z-image-turbo-mflux-4bit", "flux2-klein-4b-mflux-4bit", "flux-1-schnell-local", "sdxl-turbo-local"):
         if weights_installed(mid):
             return mid, weights_dir(mid)
     return None
@@ -1115,7 +1192,7 @@ def _run_pipeline(
 
     if spec["kind"] != "video":
         ref_path = _resolve_reference_image(job.get("start_frame"))
-        if ref_path is None and cartographic_engine.is_cartography_prompt(job["prompt"]):
+        if ref_path is None and (job["model_id"] == "cartography-50m-v2" or cartographic_engine.is_cartography_prompt(job["prompt"])):
             res_img = neural_image_ensemble.generate_neural_image(
                 prompt=job["prompt"],
                 model_id=job["model_id"],
@@ -1128,7 +1205,9 @@ def _run_pipeline(
             )
             job["image_result"] = res_img
             return
-        if ref_path is not None and weights_installed("instruct-pix2pix-local") and job["model_id"] == "instruct-pix2pix-local":
+        if ref_path is not None and weights_installed("flux2-klein-4b-mflux-4bit") and job["model_id"] != "instruct-pix2pix-local":
+            img_model_id = "flux2-klein-4b-mflux-4bit"
+        elif ref_path is not None and weights_installed("instruct-pix2pix-local") and job["model_id"] == "instruct-pix2pix-local":
             img_model_id = "instruct-pix2pix-local"
         else:
             img_model_id = job["model_id"]
@@ -1367,6 +1446,8 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
         "world_bible_id": job.get("world_bible_id"),
         "is_neural": True,
         "render_mode": img_res.get("mode") or ("cinema_stack" if is_cinema else "neural"),
+        "engine_used": img_res.get("engine_used") or cin_res.get("active_video_engine"),
+        "keyframe_engine": cin_res.get("keyframe_engine"),
         "tier_label": (
             "50m Arabic Cartography v2"
             if img_res.get("mode") == "cartography"
@@ -1385,6 +1466,10 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
         "active_video_engine": cin_res.get("active_video_engine"),
         "shot_motion_audits": cin_res.get("shot_motion_audits") or [],
         "clip_anachronism_audits": cin_res.get("clip_anachronism_audits") or [],
+        "vlm_keyframe_audits": cin_res.get("vlm_keyframe_audits") or [],
+        "vlm_final_video_audit": cin_res.get("vlm_final_video_audit") or [],
+        "phase_barriers": cin_res.get("phase_barriers") or [],
+        "verified_fact_sheet": cin_res.get("verified_fact_sheet"),
         "max_anachronism_prob": cin_res.get("max_anachronism_prob"),
         "animated_cartography_shots": cin_res.get("animated_cartography_shots") or [],
         "blackboard_rejections": cin_res.get("blackboard_rejections") or [],

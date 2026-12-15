@@ -54,6 +54,8 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
     stopAllMedia,
     videoPreset,
     setVideoPreset,
+    imageModelId,
+    setImageModelId,
     videoJobStatus,
     importMediaFile,
     exportVideo,
@@ -254,6 +256,30 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {isImageMode && (
+            <div className="hidden md:inline-flex items-center rounded-lg p-0.5 border border-[var(--vs-border)] gap-0.5" style={{ backgroundColor: "var(--vs-secondary)" }}>
+              {([
+                { id: "z-image-turbo-mflux-4bit", label: "Z-Image-Turbo" },
+                { id: "flux2-klein-4b-mflux-4bit", label: "FLUX.2-klein-4B" },
+                { id: "sdxl-turbo-local", label: "SDXL Draft" },
+                { id: "cartography-50m-v2", label: "50m Map" },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setImageModelId(opt.id)}
+                  className="px-2 py-0.5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors"
+                  style={{
+                    backgroundColor: imageModelId === opt.id ? "var(--vs-primary)" : "transparent",
+                    color: imageModelId === opt.id ? "var(--vs-primary-fg)" : "var(--vs-text)",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Instant Preset 1 / Preset 2 switch */}
           <div className="inline-flex rounded-lg p-0.5 border border-[var(--vs-border)]" style={{ backgroundColor: "var(--vs-secondary)" }}>
             <button

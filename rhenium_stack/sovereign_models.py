@@ -60,12 +60,13 @@ def estimate_prompt_tokens(text: str) -> int:
 
 
 def pick_chat_base_model(installed_names: list[str]) -> str | None:
-    """Selects the strongest installed conversational base model (14B preferred, 7B fallback)."""
+    """Selects the strongest installed conversational base model (qwen3:14b flagship first)."""
     lowered = [(n, n.lower()) for n in installed_names if n]
     for target in (
+        "qwen3:14b",
         "qwen2.5:14b-instruct-q4_k_m",
         "qwen2.5:14b",
-        "qwen3:14b",
+        "qwen3.5:9b",
         "qwen2.5:7b-instruct-q4_k_m",
         "qwen2.5:7b",
         "qwen3:8b",
@@ -79,6 +80,25 @@ def pick_chat_base_model(installed_names: list[str]) -> str | None:
         return non_coder[0]
     fallback = [orig for orig, low in lowered if "rhenium-" not in low]
     return fallback[0] if fallback else None
+
+
+def pick_vision_model(installed_names: list[str]) -> str | None:
+    """Selects the strongest local native multimodal Vision model (qwen3.5:9b preferred)."""
+    lowered = [(n, n.lower()) for n in installed_names if n]
+    for target in (
+        "qwen3.5:9b",
+        "qwen3.5",
+        "qwen3-vl",
+        "qwen2.5vl",
+        "qwen2.5-vl",
+        "llava",
+        "minicpm-v",
+        "gemma3",
+    ):
+        for orig, low in lowered:
+            if (low == target or target in low) and "coder" not in low and "rhenium-" not in low:
+                return orig
+    return None
 
 
 def pick_code_base_model(installed_names: list[str]) -> str | None:
@@ -113,6 +133,10 @@ def route_specialist_model(
     if not lowered:
         return None
     kind = (task_kind or "chat").lower()
+    if kind == "vision":
+        v_hit = pick_vision_model(installed_tags)
+        if v_hit:
+            return v_hit
     if kind == "fast":
         for pref in ("qwen2.5:7b-instruct-q4_k_m", "qwen2.5:7b", "qwen3:8b", RHENIUM_CHAT_MODEL):
             hit = next((orig for orig, low in lowered if pref in low), None)

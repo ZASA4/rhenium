@@ -1,9 +1,9 @@
-"""Video Layer 3: Real 18GB Apple Silicon Generative Video DiT (LTX-Video-0.9.5 / Wan2.1-1.3B).
+"""Video Layer 3: Real 18GB Apple Silicon Generative Video DiT (Native MLX LTX-2.3 Q4 / LTX-Video / Wan2.1).
 
 ZERO static-image camera shakers (`zoompan` / `depth_parallax_optical_flow` permanently deleted).
+ZERO legacy SDXL motion-adapter mismatch and ZERO DIS optical-flow ghosting interpolation.
 Executes in an isolated single-batch child process under `acquire_metal_lease("video_dit")`
-after asserting Ollama `/api/ps == []`, using strict 3-phase sequential memory isolation
-(T5 text encoding -> offload -> 2B DiT + tiled 3D VAE -> exit so XNU reclaims 100% RAM).
+after asserting Ollama `/api/ps == []`, then exits so macOS XNU reclaims 100% Metal RAM.
 """
 from __future__ import annotations
 
@@ -26,11 +26,23 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from rhenium_stack import atomic_model_store, temporal_physics_critic
-from rhenium_stack.silicon_governor import acquire_metal_lease
+from rhenium_stack import aces_grading, atomic_model_store, temporal_physics_critic
+from rhenium_stack.ffmpeg_env import get_ffmpeg_bin
+from rhenium_stack.silicon_governor import (
+    acquire_metal_lease,
+    read_silicon_memory_telemetry,
+)
 from rhenium_stack.world_contracts import ShotSpec
 
 VIDEO_DIT_ADAPTERS: dict[str, dict[str, Any]] = {
+    "ltx-2.3-mlx-q4": {
+        "name": "LTX-2.3 Q4 Distilled 1.1 (Native MLX)",
+        "repo": "dgrauet/ltx-2.3-mlx-q4",
+        "pipeline": "DistilledPipeline",
+        "ram_gb": 10.5,
+        "fps": 24,
+        "default_dims": {"16:9": (768, 448), "9:16": (448, 768), "1:1": (512, 512)},
+    },
     "ltx-video-2b": {
         "name": "LTX-Video 0.9.5 (2B DiT)",
         "repo": "Lightricks/LTX-Video-0.9.5",
@@ -47,14 +59,6 @@ VIDEO_DIT_ADAPTERS: dict[str, dict[str, Any]] = {
         "fps": 16,
         "default_dims": {"16:9": (640, 384), "9:16": (384, 640), "1:1": (448, 448)},
     },
-    "animatediff-sdxl-motion": {
-        "name": "AnimateDiff-SDXL Temporal Motion Transformer (FP16)",
-        "repo": "guoyww/animatediff-motion-adapter-sdxl-beta",
-        "pipeline": "AnimateDiffSDXLPipeline",
-        "ram_gb": 7.5,
-        "fps": 24,
-        "default_dims": {"16:9": (448, 256), "9:16": (256, 448), "1:1": (320, 320)},
-    },
 }
 
 DEFAULT_VIDEO_NEGATIVE_PROMPT = (
@@ -70,27 +74,50 @@ class VideoDiTUnavailableError(RuntimeError):
     code = "video_dit_unavailable"
 
 
+def default_ltx23_engine_python() -> Path | None:
+    override = os.environ.get("RHENIUM_LTX2_ENGINE_PYTHON")
+    if override:
+        p = Path(override).expanduser()
+        return p if p.is_file() else None
+    if sys.platform == "darwin":
+        cand = Path.home() / "Library" / "Application Support" / "Rhenium" / "engines" / "ltx-2-mlx" / ".venv" / "bin" / "python"
+        if cand.is_file():
+            return cand
+    return None
+
+
+def default_gemma_encoder_dir(models_root: Path | None = None) -> Path:
+    override = os.environ.get("RHENIUM_GEMMA_DIR")
+    if override:
+        return Path(override).expanduser().resolve()
+    return atomic_model_store.model_final_dir("gemma-3-12b-it-4bit", models_root=models_root)
+
+
 def video_dit_readiness(models_root: Path | None = None) -> dict[str, Any]:
-    """Reports local generative Video DiT weight & runtime readiness (ZERO fake shaker fallback)."""
+    """Reports local generative Video DiT weight & runtime readiness (ZERO fake shaker / legacy motion adapter)."""
+    ltx23_py = default_ltx23_engine_python()
+    ltx23_weights = atomic_model_store.is_model_ready("ltx-2.3-mlx-q4", models_root=models_root)
+    gemma_dir = default_gemma_encoder_dir(models_root=models_root)
+    gemma_ready = gemma_dir.is_dir() and (gemma_dir / "config.json").is_file() and any(gemma_dir.glob("*.safetensors"))
+    ltx23_ready = bool(ltx23_py is not None and ltx23_weights and gemma_ready)
+
     ltx_ready = atomic_model_store.is_model_ready("ltx-video-2b", models_root=models_root)
     wan_ready = atomic_model_store.is_model_ready("wan2.1-t2v-1.3b", models_root=models_root)
-    animatediff_ready = (
-        atomic_model_store.is_model_ready("animatediff-sdxl-motion", models_root=models_root)
-        and atomic_model_store.is_model_ready("sdxl-turbo-local", models_root=models_root)
-    )
     diffusers_ok = importlib.util.find_spec("diffusers") is not None and importlib.util.find_spec("torch") is not None
-    if ltx_ready and diffusers_ok:
+    if ltx23_ready:
+        active = "ltx_2_3_mlx_q4"
+    elif ltx_ready and diffusers_ok:
         active = "ltx_video_0_9_5_dit"
     elif wan_ready and diffusers_ok:
         active = "wan2_1_1_3b_dit"
-    elif animatediff_ready and diffusers_ok:
-        active = "animatediff_sdxl_temporal_dit"
     else:
         active = "unavailable"
     return {
+        "ltx_2_3_mlx_ready": ltx23_ready,
+        "ltx_2_3_weights_ready": ltx23_weights,
+        "gemma_encoder_ready": gemma_ready,
         "ltx_video_ready": ltx_ready,
         "wan21_ready": wan_ready,
-        "animatediff_sdxl_ready": animatediff_ready,
         "diffusers_ok": diffusers_ok,
         "active_engine": active,
         "adapters": list(VIDEO_DIT_ADAPTERS.keys()),
@@ -500,317 +527,185 @@ def _execute_wan_batch_in_process(manifest: dict[str, Any]) -> list[dict[str, An
     return results
 
 
-def _encode_sdxl_single(
-    tok1: Any,
-    tok2: Any,
-    enc1: Any,
-    enc2: Any,
-    txt: str,
-    device: str,
-) -> tuple[Any, Any]:
-    import torch  # type: ignore
+def _run_ltx23_mlx_batch(
+    tasks: list[dict[str, Any]],
+    *,
+    models_root: Path | None = None,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    timeout_s: float = 2400.0,
+) -> list[dict[str, Any]]:
+    """Executes native MLX LTX-2.3 Q4 (distilled-1.1) offline in an isolated child process, then grades & encodes 8M VideoToolbox."""
+    engine_py = default_ltx23_engine_python()
+    if engine_py is None:
+        raise VideoDiTUnavailableError("ltx-2-mlx engine venv is not installed.")
+    wdir = atomic_model_store.model_final_dir("ltx-2.3-mlx-q4", models_root=models_root)
+    gemma_dir = default_gemma_encoder_dir(models_root=models_root)
+    worker_script = Path(__file__).resolve().parent / "_ltx23_worker.py"
+    ffmpeg_bin = get_ffmpeg_bin() or "ffmpeg"
 
-    t1 = tok1(txt, padding="max_length", max_length=77, truncation=True, return_tensors="pt").input_ids.to(device)
-    t2 = tok2(txt, padding="max_length", max_length=77, truncation=True, return_tensors="pt").input_ids.to(device)
-    with torch.inference_mode():
-        o1 = enc1(t1, output_hidden_states=True)
-        o2 = enc2(t2, output_hidden_states=True)
-        h1 = o1.hidden_states[-2]
-        h2 = o2.hidden_states[-2]
-        pe = torch.cat([h1, h2], dim=-1)
-        ppe = o2[0]
-    return pe.detach().to("cpu"), ppe.detach().to("cpu")
+    with acquire_metal_lease("video_dit", required_gb=10.5) as lease:
+        if os.environ.get("RHENIUM_HEADLESS") != "1" and not lease.get("ps_empty", True):
+            raise RuntimeError("Ollama failed to release Metal RAM (/api/ps non-empty) before LTX-2.3 Q4.")
 
+        telem = read_silicon_memory_telemetry()
+        avail_mb = float(telem.get("available_mb") or 0.0)
+        # Dynamic 18GB safety resolution cap (>= 640x384 on 16:9, never 448x256)
+        safe_16_9 = (768, 448) if avail_mb >= 6500.0 else (640, 384)
 
-def _encode_sdxl_prompts_isolated(
-    sdxl_dir: Path,
-    prompts: list[str],
-    negative_prompt: str,
-    device: str,
-    torch_dtype: Any,
-) -> tuple[list[tuple[Any, Any]], tuple[Any, Any]]:
-    """Phase 1 for AnimateDiff-SDXL: encodes all prompts with dual CLIP text encoders then frees RAM."""
-    import torch  # type: ignore
-    from transformers import CLIPTextModel, CLIPTextModelWithProjection, CLIPTokenizer  # type: ignore
+        with tempfile.TemporaryDirectory(prefix="rhen_ltx23_") as tmp_dir:
+            tmp = Path(tmp_dir)
+            manifest_path = tmp / "manifest.json"
+            result_path = tmp / "result.json"
+            raw_seg_dir = tmp / "raw_segs"
+            norm_tasks: list[dict[str, Any]] = []
+            for t in tasks:
+                req_w = int(t.get("dit_width", 768))
+                req_h = int(t.get("dit_height", 448))
+                if req_w > req_h:
+                    dw, dh = min(req_w, safe_16_9[0]), min(req_h, safe_16_9[1])
+                    dw, dh = max(640, (dw // 32) * 32), max(384, (dh // 32) * 32)
+                elif req_h > req_w:
+                    dw, dh = max(384, (min(req_w, safe_16_9[1]) // 32) * 32), max(640, (min(req_h, safe_16_9[0]) // 32) * 32)
+                else:
+                    dw = dh = max(448, min(512, (req_w // 32) * 32))
+                norm_tasks.append({**t, "dit_width": dw, "dit_height": dh, "raw_seg_dir": str(raw_seg_dir)})
 
-    tok1 = CLIPTokenizer.from_pretrained(str(sdxl_dir / "tokenizer"), local_files_only=True)
-    tok2 = CLIPTokenizer.from_pretrained(str(sdxl_dir / "tokenizer_2"), local_files_only=True)
-    enc1 = CLIPTextModel.from_pretrained(
-        str(sdxl_dir / "text_encoder"), torch_dtype=torch_dtype, variant="fp16", local_files_only=True
-    ).to(device)
-    enc2 = CLIPTextModelWithProjection.from_pretrained(
-        str(sdxl_dir / "text_encoder_2"), torch_dtype=torch_dtype, variant="fp16", local_files_only=True
-    ).to(device)
-    enc1.eval()
-    enc2.eval()
-
-    try:
-        pos_list = [_encode_sdxl_single(tok1, tok2, enc1, enc2, p, device) for p in prompts]
-        neg_pair = _encode_sdxl_single(tok1, tok2, enc1, enc2, negative_prompt, device)
-        return pos_list, neg_pair
-    finally:
-        del enc1, enc2, tok1, tok2
-        gc.collect()
-        if device == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
-            torch.mps.empty_cache()
-
-
-def _temporal_upsample_dis_flow(frames: list[np.ndarray], target_count: int) -> list[np.ndarray]:
-    """Smoothly interpolates between distinct neural video frames via DIS optical flow (zero static duplication)."""
-    if len(frames) <= 1 or target_count <= len(frames):
-        return frames
-    try:
-        import cv2  # type: ignore
-
-        dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
-    except (ImportError, AttributeError):
-        return frames
-
-    h, w = frames[0].shape[:2]
-    grid_y, grid_x = np.mgrid[0:h, 0:w].astype(np.float32)
-    out: list[np.ndarray] = []
-    n_pairs = len(frames) - 1
-    for i in range(target_count):
-        pos = (i / float(max(1, target_count - 1))) * n_pairs
-        idx0 = min(n_pairs - 1, int(pos))
-        alpha = pos - idx0
-        if alpha < 0.04:
-            out.append(frames[idx0])
-            continue
-        if alpha > 0.96:
-            out.append(frames[idx0 + 1])
-            continue
-        f0 = frames[idx0]
-        f1 = frames[idx0 + 1]
-        g0 = cv2.cvtColor(f0, cv2.COLOR_RGB2GRAY)
-        g1 = cv2.cvtColor(f1, cv2.COLOR_RGB2GRAY)
-        flow_f = dis.calc(g0, g1, None)
-        flow_b = dis.calc(g1, g0, None)
-        w0 = cv2.remap(
-            f0,
-            grid_x - alpha * flow_f[:, :, 0],
-            grid_y - alpha * flow_f[:, :, 1],
-            interpolation=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_REPLICATE,
-        )
-        w1 = cv2.remap(
-            f1,
-            grid_x - (1.0 - alpha) * flow_b[:, :, 0],
-            grid_y - (1.0 - alpha) * flow_b[:, :, 1],
-            interpolation=cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_REPLICATE,
-        )
-        blended = np.clip(w0.astype(np.float32) * (1.0 - alpha) + w1.astype(np.float32) * alpha, 0, 255).astype(np.uint8)
-        out.append(blended)
-    return out
-
-
-def _execute_animatediff_sdxl_batch_in_process(manifest: dict[str, Any]) -> list[dict[str, Any]]:
-    """Priority-3 Real 3D Temporal-Attention Neural Video Engine (AnimateDiff-SDXL FP16 on MPS)."""
-    watermark = manifest.get("watermark_ratio")
-    if watermark is not None:
-        os.environ["PYTORCH_MPS_HIGH_WATERMARK_RATIO"] = f"{float(watermark):.2f}"
-        os.environ["PYTORCH_MPS_LOW_WATERMARK_RATIO"] = "0.0"
-
-    import diffusers  # type: ignore
-    import torch  # type: ignore
-
-    if sys.platform == "darwin" and not torch.backends.mps.is_available():
-        raise RuntimeError("Apple Silicon MPS backend is required for AnimateDiff-SDXL.")
-
-    device = "mps" if torch.backends.mps.is_available() else "cpu"
-    dtype = torch.float16 if device == "mps" else torch.float32
-    adapter_dir = Path(manifest["weights_path"])
-    sdxl_dir = Path(manifest["sdxl_weights_path"])
-    tasks: list[dict[str, Any]] = list(manifest.get("tasks") or [])
-    if not tasks:
-        return []
-
-    prompts = [str(t["prompt"]) for t in tasks]
-    neg_prompt = str(manifest.get("negative_prompt") or DEFAULT_VIDEO_NEGATIVE_PROMPT)
-    t_p1 = time.perf_counter()
-    pos_embeds, neg_pair = _encode_sdxl_prompts_isolated(sdxl_dir, prompts, neg_prompt, device, dtype)
-    enc_s = round(time.perf_counter() - t_p1, 3)
-
-    t_load = time.perf_counter()
-    adapter = diffusers.MotionAdapter.from_pretrained(
-        str(adapter_dir), torch_dtype=dtype, variant="fp16", local_files_only=True
-    )
-    pipe = diffusers.AnimateDiffSDXLPipeline.from_pretrained(
-        str(sdxl_dir),
-        motion_adapter=adapter,
-        text_encoder=None,
-        text_encoder_2=None,
-        tokenizer=None,
-        tokenizer_2=None,
-        torch_dtype=dtype,
-        variant="fp16",
-        local_files_only=True,
-    )
-    pipe.scheduler = diffusers.EulerDiscreteScheduler.from_config(
-        pipe.scheduler.config, timestep_spacing="trailing", beta_schedule="linear"
-    )
-    if hasattr(pipe, "enable_attention_slicing"):
-        with contextlib.suppress(RuntimeError, AttributeError):
-            pipe.enable_attention_slicing(1)
-    pipe.unet.to(device=device, dtype=dtype)
-    load_s = round(time.perf_counter() - t_load, 3)
-
-    # Phase 2a: Denoise all video latents in single UNet residency (guidance_scale=1.0 for SDXL-Turbo fit)
-    del neg_pair
-    raw_latents: list[tuple[dict[str, Any], list[Any], float]] = []
-    try:
-        for idx, task in enumerate(tasks):
-            t0 = time.perf_counter()
-            dit_w = int(task.get("dit_width", 448))
-            dit_h = int(task.get("dit_height", 256))
-            dur_s = max(1.5, float(task.get("duration_sec", 4.0)))
-            steps = max(4, min(10, int(task.get("num_inference_steps", 5))))
-            seed = int(task.get("seed", 42)) & 0x7FFFFFFF
-            pe_cpu, ppe_cpu = pos_embeds[idx]
-            pe = pe_cpu.to(device=device, dtype=dtype)
-            ppe = ppe_cpu.to(device=device, dtype=dtype)
-            n_chunks = 2 if dur_s > 3.2 else 1
-            chunk_lats: list[Any] = []
-            for c_idx in range(n_chunks):
-                gen = torch.Generator(device="cpu").manual_seed((seed + c_idx * 37) & 0x7FFFFFFF)
-                with torch.inference_mode():
-                    out = pipe(
-                        prompt_embeds=pe,
-                        pooled_prompt_embeds=ppe,
-                        num_frames=16,
-                        width=dit_w,
-                        height=dit_h,
-                        num_inference_steps=steps,
-                        guidance_scale=1.0,
-                        generator=gen,
-                        output_type="latent",
-                    )
-                chunk_lats.append(out.frames.detach().to("cpu"))
-            raw_latents.append((task, chunk_lats, time.perf_counter() - t0))
-    finally:
-        pipe.unet = None
-        del adapter, pos_embeds
-        gc.collect()
-        if device == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
-            torch.mps.empty_cache()
-
-    # Phase 2b: FP32 Sliced VAE Decode -> Anti-Shaker Gate -> DIS Optical-Flow 24fps -> VideoToolbox
-    pipe.vae.to(device=device, dtype=torch.float32)
-    if hasattr(pipe.vae, "enable_slicing"):
-        with contextlib.suppress(RuntimeError, AttributeError):
-            pipe.vae.enable_slicing()
-    if hasattr(pipe.vae, "enable_tiling"):
-        with contextlib.suppress(RuntimeError, AttributeError):
-            pipe.vae.enable_tiling()
-
-    scaling = float(getattr(pipe.vae.config, "scaling_factor", 0.13025))
-    results: list[dict[str, Any]] = []
-    try:
-        for idx, (task, chunk_lats, denoise_s) in enumerate(raw_latents):
-            t_dec0 = time.perf_counter()
-            out_w = int(task.get("target_width", 1280))
-            out_h = int(task.get("target_height", 720))
-            fps = max(16, min(30, int(task.get("fps", 24))))
-            dur_s = max(1.5, float(task.get("duration_sec", 4.0)))
-            out_mp4 = Path(task["out_mp4"])
-
-            chunk_frame_lists: list[list[np.ndarray]] = []
-            proc = getattr(pipe, "video_processor", None) or getattr(pipe, "image_processor", None)
-            with torch.inference_mode():
-                for latents_cpu in chunk_lats:
-                    n_f = int(latents_cpu.shape[2])
-                    c_frames: list[np.ndarray] = []
-                    for fi in range(n_f):
-                        lat_f = (latents_cpu[:, :, fi, :, :].to(device=device, dtype=torch.float32)) / scaling
-                        dec = pipe.vae.decode(lat_f, return_dict=False)[0]
-                        if proc is not None:
-                            pil_f = proc.postprocess(dec, output_type="pil")[0]
-                            c_frames.append(np.asarray(pil_f.convert("RGB"), dtype=np.uint8))
-                        else:
-                            arr = ((dec[0].permute(1, 2, 0).detach().cpu().numpy() * 0.5 + 0.5) * 255.0).clip(0, 255).astype(np.uint8)
-                            c_frames.append(arr)
-                    chunk_frame_lists.append(c_frames)
-
-            # Smoothly cross-blend chunk boundary over 3 frames if 2 chunks were generated
-            if len(chunk_frame_lists) == 1:
-                raw_frames = chunk_frame_lists[0]
-            else:
-                a_fr, b_fr = chunk_frame_lists[0], chunk_frame_lists[1]
-                blend_k = min(3, len(a_fr), len(b_fr))
-                raw_frames = list(a_fr[:-blend_k])
-                for bi in range(blend_k):
-                    alpha = (bi + 1) / float(blend_k + 1)
-                    mix = np.clip(a_fr[-blend_k + bi].astype(np.float32) * (1.0 - alpha) + b_fr[bi].astype(np.float32) * alpha, 0, 255).astype(np.uint8)
-                    raw_frames.append(mix)
-                raw_frames.extend(b_fr[blend_k:])
-
-            if not raw_frames or float(raw_frames[0].var()) < 15.0:
-                raise RuntimeError(f"AnimateDiff-SDXL produced degenerate frame variance for shot {idx}")
-
-            critic = temporal_physics_critic.audit_and_repair_shot(
-                raw_frames,
-                out_mp4=None,
-                fps=fps,
-                require_non_rigid_motion=True,
-            )
-
-            # Save middle neural frame for CLIP Pixel Anachronism Auditor if requested
-            kf_out = task.get("keyframe_path")
-            if kf_out:
-                kf_p = Path(kf_out)
-                kf_p.parent.mkdir(parents=True, exist_ok=True)
-                Image.fromarray(raw_frames[len(raw_frames) // 2], mode="RGB").save(kf_p, format="PNG")
-
-            target_frames = max(len(raw_frames), round(dur_s * fps))
-            smooth_frames = _temporal_upsample_dis_flow(raw_frames, target_frames)
-            upscaled = [
-                np.asarray(Image.fromarray(fr, mode="RGB").resize((out_w, out_h), Image.Resampling.LANCZOS), dtype=np.uint8)
-                for fr in smooth_frames
-            ]
-            encoder = temporal_physics_critic.encode_frames_mp4(upscaled, out_mp4, fps=fps)
-            thumb = _thumb_b64(upscaled[len(upscaled) // 2])
-            shot_elapsed = round(denoise_s + (time.perf_counter() - t_dec0), 3)
-
-            row = {
-                "index": idx,
-                "shot_index": int(task.get("shot_index", idx)),
-                "out_mp4": str(out_mp4),
-                "active_engine": "animatediff_sdxl_temporal_dit",
-                "raw_neural_frames": len(raw_frames),
-                "frames": len(upscaled),
-                "fps": fps,
-                "width": out_w,
-                "height": out_h,
-                "encoder": encoder,
-                "critic": critic["final"],
-                "elapsed_s": shot_elapsed,
-                "text_encode_s": enc_s if idx == 0 else 0.0,
-                "model_load_s": load_s if idx == 0 else 0.0,
-                "thumbnail_b64": thumb,
-            }
-            results.append(row)
-            print(
-                "PROGRESS_JSON:"
-                + json.dumps(
+            manifest_path.write_text(
+                json.dumps(
                     {
-                        "done": idx + 1,
-                        "total": len(tasks),
-                        "shot_index": row["shot_index"],
-                        "residual_non_rigid_flow": critic["final"]["residual_non_rigid_flow"],
-                        "thumbnail_b64": thumb,
+                        "weights_path": str(wdir),
+                        "gemma_path": str(gemma_dir),
+                        "ffmpeg_bin": ffmpeg_bin,
+                        "tasks": norm_tasks,
+                        "result_path": str(result_path),
                     }
                 ),
-                flush=True,
+                encoding="utf-8",
             )
-    finally:
-        pipe.vae = None
-        del pipe
-        gc.collect()
-        if device == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
-            torch.mps.empty_cache()
+            env = dict(os.environ)
+            env["HF_HUB_OFFLINE"] = "1"
+            env["TRANSFORMERS_OFFLINE"] = "1"
+            env["MLX_USE_DEFAULT_DEVICE"] = "gpu"
 
-    return results
+            proc = subprocess.Popen(
+                [str(engine_py), str(worker_script), "--batch-json", str(manifest_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                env=env,
+            )
+            lines: list[str] = []
+            deadline = time.monotonic() + float(timeout_s)
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                lines.append(line)
+                if line.startswith("PROGRESS_JSON:") and progress_cb:
+                    with contextlib.suppress(ValueError):
+                        progress_cb(json.loads(line[len("PROGRESS_JSON:"):]))
+                if time.monotonic() > deadline:
+                    proc.kill()
+                    raise TimeoutError("LTX-2.3 Q4 MLX worker timed out.")
+            rc = proc.wait(timeout=15)
+            if rc != 0 or not result_path.is_file():
+                tail = "\n".join(lines[-16:])
+                raise RuntimeError(f"LTX-2.3 Q4 MLX worker failed (rc={rc}): {tail[-500:]}")
+            raw_rows = list(json.loads(result_path.read_text(encoding="utf-8")).get("results") or [])
+
+            final_rows_by_shot: dict[int, dict[str, Any]] = {}
+            retry_tasks: list[dict[str, Any]] = []
+            for row, task in zip(raw_rows, norm_tasks):
+                seg_frames: list[np.ndarray] = []
+                for s_idx, seg_p in enumerate(row.get("raw_segment_mp4s") or []):
+                    decoded = temporal_physics_critic._decode_mp4_frames_ffmpeg(Path(seg_p))
+                    if s_idx == 0:
+                        seg_frames.extend(decoded)
+                    elif len(seg_frames) >= 3 and len(decoded) >= 4:
+                        for k, alpha in enumerate((0.25, 0.50, 0.75)):
+                            prev_f = seg_frames[-3 + k].astype(np.float32)
+                            next_f = decoded[k].astype(np.float32)
+                            blended = np.clip((1.0 - alpha) * prev_f + alpha * next_f, 0.0, 255.0).round().astype(np.uint8)
+                            seg_frames[-3 + k] = blended
+                        seg_frames.extend(decoded[3:])
+                    else:
+                        seg_frames.extend(decoded[1:] if len(decoded) > 1 else decoded)
+
+                if not seg_frames:
+                    raise RuntimeError(f"LTX-2.3 Q4 decoded zero frames for shot {row.get('shot_index')}")
+
+                fps = int(task.get("fps", 24))
+                dur_s = max(1.5, float(task.get("duration_sec", 4.0)))
+                out_w = int(task.get("target_width", 1280))
+                out_h = int(task.get("target_height", 720))
+                out_mp4 = Path(task["out_mp4"])
+                realism_mode = str(task.get("realism_mode") or "raw_documentary_realism")
+                seed = int(task.get("seed", 42)) & 0x7FFFFFFF
+                s_idx_shot = int(row["shot_index"])
+
+                try:
+                    critic = temporal_physics_critic.audit_and_repair_shot(
+                        seg_frames,
+                        out_mp4=None,
+                        fps=fps,
+                        require_non_rigid_motion=True,
+                        require_anti_melt=True,
+                    )
+                except (temporal_physics_critic.FakeStaticShakerError, temporal_physics_critic.MeltedVideoError):
+                    if task.get("_kinetic_retried"):
+                        raise
+                    retry_tasks.append({
+                        **task,
+                        "image_strength": 0.80,
+                        "seed": (seed + 4099) & 0x7FFFFFFF,
+                        "prompt": (
+                            "Steady tripod cinema camera with strong natural foreground motion: desert wind "
+                            f"swaying foliage and cloth, golden sand dust plumes drifting in warm sunlight: {task['prompt']}"
+                        ),
+                        "_kinetic_retried": True,
+                    })
+                    continue
+
+                graded_upscaled: list[np.ndarray] = []
+                for f_idx, fr in enumerate(critic.get("frames") or seg_frames):
+                    up_pil = Image.fromarray(fr, mode="RGB").resize((out_w, out_h), Image.Resampling.LANCZOS)
+                    graded_pil, _ = aces_grading.apply_acescg_grade(
+                        up_pil, realism_mode=realism_mode, seed=seed + f_idx
+                    )
+                    graded_upscaled.append(np.asarray(graded_pil, dtype=np.uint8))
+
+                eff_fps = max(16, min(28, round(len(graded_upscaled) / max(1.2, dur_s))))
+                encoder = temporal_physics_critic.encode_frames_mp4(graded_upscaled, out_mp4, fps=eff_fps)
+                thumb = _thumb_b64(graded_upscaled[len(graded_upscaled) // 2])
+                final_rows_by_shot[s_idx_shot] = {
+                    "index": row["index"],
+                    "shot_index": row["shot_index"],
+                    "out_mp4": str(out_mp4),
+                    "active_engine": "ltx_2_3_mlx_q4",
+                    "checkpoint_file": row.get("checkpoint_file", "transformer-distilled-1.1.safetensors"),
+                    "native_width": row["native_width"],
+                    "native_height": row["native_height"],
+                    "frames": len(graded_upscaled),
+                    "fps": eff_fps,
+                    "width": out_w,
+                    "height": out_h,
+                    "encoder": encoder,
+                    "critic": critic["final"],
+                    "elapsed_s": row["elapsed_s"],
+                    "model_load_s": row.get("model_load_s", 0.0),
+                    "thumbnail_b64": thumb,
+                }
+
+    if retry_tasks:
+        retry_rows = _run_ltx23_mlx_batch(
+            retry_tasks,
+            models_root=models_root,
+            progress_cb=progress_cb,
+            timeout_s=timeout_s,
+        )
+        for rr in retry_rows:
+            final_rows_by_shot[int(rr["shot_index"])] = rr
+
+    return [final_rows_by_shot[int(t.get("shot_index", i))] for i, t in enumerate(tasks)]
 
 
 def render_dit_shot_batch(
@@ -819,34 +714,28 @@ def render_dit_shot_batch(
     engine: str = "auto",
     models_root: Path | None = None,
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
-    timeout_s: float = 900.0,
+    timeout_s: float = 2400.0,
 ) -> list[dict[str, Any]]:
     """Runs isolated real generative Video DiT batch under exclusive 18GB Metal Lease."""
     if not tasks:
         return []
     status = video_dit_readiness(models_root=models_root)
-    sdxl_dir: Path | None = None
+    if engine in {"auto", "ltx-2.3-mlx-q4"} and status["ltx_2_3_mlx_ready"]:
+        return _run_ltx23_mlx_batch(tasks, models_root=models_root, progress_cb=progress_cb, timeout_s=timeout_s)
+
     if engine == "wan2.1-t2v-1.3b" and status["wan21_ready"] and status["diffusers_ok"]:
         chosen_mid = "wan2.1-t2v-1.3b"
         kind = "wan_batch"
-    elif engine == "animatediff-sdxl-motion" and status["animatediff_sdxl_ready"] and status["diffusers_ok"]:
-        chosen_mid = "animatediff-sdxl-motion"
-        kind = "animatediff_sdxl_batch"
-        sdxl_dir = atomic_model_store.model_final_dir("sdxl-turbo-local", models_root=models_root)
     elif status["ltx_video_ready"] and status["diffusers_ok"]:
         chosen_mid = "ltx-video-2b"
         kind = "ltx_batch"
     elif status["wan21_ready"] and status["diffusers_ok"]:
         chosen_mid = "wan2.1-t2v-1.3b"
         kind = "wan_batch"
-    elif status["animatediff_sdxl_ready"] and status["diffusers_ok"]:
-        chosen_mid = "animatediff-sdxl-motion"
-        kind = "animatediff_sdxl_batch"
-        sdxl_dir = atomic_model_store.model_final_dir("sdxl-turbo-local", models_root=models_root)
     else:
         raise VideoDiTUnavailableError(
-            "Real Generative Video DiT weights (LTX-Video-0.9.5, Wan2.1-1.3B, or AnimateDiff-SDXL) and torch/diffusers are required. "
-            "Static-image camera shakers are permanently disabled."
+            "Real Generative Video DiT weights (LTX-2.3 Q4 MLX, LTX-Video-0.9.5, or Wan2.1-1.3B) are required. "
+            "Static-image camera shakers and legacy motion fallbacks are permanently disabled."
         )
 
     wdir = atomic_model_store.model_final_dir(chosen_mid, models_root=models_root)
@@ -864,7 +753,6 @@ def render_dit_shot_batch(
                     {
                         "kind": kind,
                         "weights_path": str(wdir),
-                        "sdxl_weights_path": str(sdxl_dir) if sdxl_dir else None,
                         "watermark_ratio": wm,
                         "negative_prompt": DEFAULT_VIDEO_NEGATIVE_PROMPT,
                         "tasks": tasks,
@@ -937,7 +825,7 @@ def render_shot_motion(
     status = video_dit_readiness(models_root=models_root)
     if status["active_engine"] == "unavailable":
         raise VideoDiTUnavailableError(
-            "Local Video DiT weights (LTX-Video-0.9.5 or Wan2.1-1.3B) are required; static-image shakers are banned."
+            "Local Video DiT weights (LTX-2.3 Q4 MLX, LTX-Video-0.9.5, or Wan2.1-1.3B) are required; static-image shakers are banned."
         )
 
     rows = render_dit_shot_batch(
@@ -977,8 +865,6 @@ def _main(argv: list[str]) -> int:
     result_path = Path(manifest["result_path"])
     if manifest.get("kind") == "wan_batch":
         rows = _execute_wan_batch_in_process(manifest)
-    elif manifest.get("kind") == "animatediff_sdxl_batch":
-        rows = _execute_animatediff_sdxl_batch_in_process(manifest)
     else:
         rows = _execute_ltx_batch_in_process(manifest)
     result_path.write_text(json.dumps({"results": rows}), encoding="utf-8")

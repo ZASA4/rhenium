@@ -257,6 +257,39 @@ def free_ram_now(*, evict_ollama_only: bool = False, vault_dir: Path | None = No
     return {"eviction": eviction, "telemetry": telem}
 
 
+def enforce_phase_barrier(
+    phase_name: str,
+    *,
+    require_ollama_empty: bool = True,
+    timeout_s: float = 12.0,
+    ollama_base: str | None = None,
+    vault_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Hard 18GB Phase-Barrier: evicts all Ollama models, asserts /api/ps == [], and flushes Metal caches."""
+    is_headless = os.environ.get("RHENIUM_HEADLESS") == "1"
+    if require_ollama_empty and (not is_headless or ollama_base is not None):
+        eviction = evict_ollama_blocking(timeout_s=timeout_s, ollama_base=ollama_base)
+        if not eviction.get("ps_empty", True):
+            raise RuntimeError(
+                f"Phase barrier '{phase_name}' failed: Ollama models still resident in Metal RAM: "
+                f"{eviction.get('ps_models_remaining')}"
+            )
+    else:
+        eviction = {"ok": True, "ollama_online": False, "evicted": [], "ps_models_remaining": [], "ps_empty": True}
+
+    reclaim_mps_memory()
+    telem = read_silicon_memory_telemetry(vault_dir=vault_dir)
+    return {
+        "phase": phase_name,
+        "ps_empty": bool(eviction.get("ps_empty", True)),
+        "evicted": list(eviction.get("evicted") or []),
+        "free_mb": telem["available_mb"],
+        "memory_pressure": telem["memory_pressure"],
+        "thermal_state": telem["thermal_state"],
+        "timestamp": round(time.time(), 3),
+    }
+
+
 @contextmanager
 def acquire_metal_lease(
     role: str,

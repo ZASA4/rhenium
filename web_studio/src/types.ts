@@ -6,8 +6,14 @@ export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 export type VideoPreset = 1 | 2;
 export type VideoAspect = "16:9" | "9:16" | "1:1";
 export type VideoCamera = "static" | "zoom_in" | "pan_left" | "orbit";
-export type VideoModelId = "rhenium-cinema-stack" | "ltx-video-2b" | "wan2.1-t2v-1.3b";
-export type ImageModelId = "sdxl-turbo-local" | "flux-1-schnell-local" | "instruct-pix2pix-local";
+export type VideoModelId = "rhenium-cinema-stack" | "ltx-2.3-mlx-q4" | "ltx-video-2b" | "wan2.1-t2v-1.3b";
+export type ImageModelId =
+  | "z-image-turbo-mflux-4bit"
+  | "flux2-klein-4b-mflux-4bit"
+  | "sdxl-turbo-local"
+  | "cartography-50m-v2"
+  | "flux-1-schnell-local"
+  | "instruct-pix2pix-local";
 export type NarratorVoiceId =
   | "ar-SA-HamedNeural"
   | "ar-IQ-BasselNeural"

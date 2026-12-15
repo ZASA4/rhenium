@@ -562,7 +562,7 @@ def _pick_narrative_ollama_model(ollama_base: str) -> str | None:
             if r.status_code != 200:
                 return None
             names = [str(m.get("name") or "") for m in r.json().get("models", []) if m.get("name")]
-            for pref in ("rhenium-chat:v1", "qwen2.5:14b", "qwen3:14b", "qwen2.5:7b", "qwen3:8b", "gemma3"):
+            for pref in ("rhenium-chat:v1", "qwen3:14b", "qwen2.5:14b", "qwen3.5:9b", "qwen2.5:7b", "qwen3:8b", "gemma3"):
                 match = next((n for n in names if pref in n.lower() and "coder" not in n.lower()), None)
                 if match:
                     return match
@@ -572,19 +572,25 @@ def _pick_narrative_ollama_model(ollama_base: str) -> str | None:
         return None
 
 
+def _strip_think_tags(text: str) -> str:
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", text or "", flags=re.IGNORECASE)
+    cleaned = re.sub(r"</?think>", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip()
+
+
 def _sanitize_compiled_graph(raw_graph: dict[str, Any], user_prompt: str) -> dict[str, Any]:
-    """Cleans stray formatting/CJK debris while preserving real factual content (never injects prompt echo)."""
+    """Cleans stray formatting/CJK/think debris while preserving real factual content (never injects prompt echo)."""
     scenes_out: list[dict[str, Any]] = []
     for idx, sc in enumerate(raw_graph.get("scenes") or []):
         if not isinstance(sc, dict):
             continue
-        nar = strip_unrequested_cjk(str(sc.get("narration_ar") or ""), user_prompt)
+        nar = strip_unrequested_cjk(_strip_think_tags(str(sc.get("narration_ar") or "")), user_prompt)
         nar = _MARKDOWN_RE.sub("", nar)
         if _ARABIC_RE.search(nar):
             nar = _LATIN_WORD_RE.sub("", nar)
         nar = re.sub(r"\s+", " ", nar).strip()
 
-        vis = sanitize_third_party_brands(str(sc.get("visual_prompt_en") or "").strip())
+        vis = sanitize_third_party_brands(_strip_think_tags(str(sc.get("visual_prompt_en") or "").strip()))
         raw_ents = [str(e).strip() for e in (sc.get("key_entities") or []) if str(e).strip()]
         ents: list[str] = []
         for e in raw_ents:
@@ -637,7 +643,7 @@ def _call_ollama_story_schema(
     schema: dict[str, Any] | None = None,
     temperature: float = 0.45,
 ) -> dict[str, Any] | None:
-    with httpx.Client(timeout=45.0, trust_env=False) as client:
+    with httpx.Client(timeout=180.0, trust_env=False) as client:
         resp = client.post(
             f"{base}/api/chat",
             json={
@@ -647,15 +653,16 @@ def _call_ollama_story_schema(
                 "keep_alive": OLLAMA_KEEP_ALIVE,
                 "format": schema or STORY_GRAPH_JSON_SCHEMA,
                 "messages": messages,
-                "options": {"temperature": temperature, "num_predict": 900, "num_ctx": 2048},
+                "options": {"temperature": temperature, "num_predict": 1800, "num_ctx": 4096},
             },
         )
         if resp.status_code != 200:
             return None
-        content = str((resp.json().get("message") or {}).get("content") or "").strip()
+        content = _strip_think_tags(str((resp.json().get("message") or {}).get("content") or ""))
         if not content:
             return None
-        parsed = json.loads(content)
+        m = re.search(r"\{[\s\S]*\}", content)
+        parsed = json.loads(m.group(0) if m else content)
         return parsed if isinstance(parsed, dict) else None
 
 
@@ -731,7 +738,9 @@ def compile_story_graph(
     require_ollama: bool = False,
     min_scenes: int = 5,
 ) -> dict[str, Any]:
-    """Compiles a grammar-constrained StoryGraph via Ollama JSON Schema with strict repair passes."""
+    """2-Stage Fact-Locked StoryGraph compiler: Stage A VerifiedFactSheet -> Stage B JSON Schema + Consistency Gate."""
+    from rhenium_stack import research_induction_unit
+
     meta = split_meta_instructions(user_prompt)
     topic_clean = meta["topic_clean"]
     n_scenes = max(min_scenes, min(10, round(float(duration_s) / 6.0)))
@@ -750,24 +759,44 @@ def compile_story_graph(
             reasons=["ollama_unavailable"],
         )
 
+    # Stage A: Compile VerifiedFactSheet (grounded dates, geography, figures, forbidden hallucinations)
+    fact_sheet = research_induction_unit.compile_verified_fact_sheet(
+        topic_clean,
+        positive_focus_only=bool(meta["positive_focus_only"]),
+        ollama_base=base,
+        ollama_model=chosen_model,
+    )
+
     scope_note = (
         " Focus strictly on verifiable historical achievements, administration, urbanism, scholarship, and eastern frontier expansion."
         if meta["positive_focus_only"]
         else ""
     )
+    facts_block = json.dumps(
+        {
+            "era_dates": fact_sheet.get("era_dates"),
+            "target_year": fact_sheet.get("target_year"),
+            "verified_geography": fact_sheet.get("verified_geography"),
+            "verified_figures": fact_sheet.get("verified_figures"),
+            "verified_achievements": fact_sheet.get("verified_achievements"),
+            "forbidden_hallucinations": fact_sheet.get("forbidden_hallucinations"),
+        },
+        ensure_ascii=False,
+    )
     sys_prompt = (
         "You are an acclaimed Arabic historical documentary screenwriter and Video DiT director. "
         "Return JSON strictly conforming to the schema. CRITICAL RULES:\n"
         f"1. Create exactly {n_scenes} chronological scenes following the documentary arc: hook -> context -> rising_action -> climax -> resolution.{scope_note}\n"
-        "2. narration_ar MUST be 14 to 20 words of eloquent classical documentary Arabic telling concrete historical facts, places, and achievements. "
-        "NEVER echo the user prompt or meta-instructions (NEVER write 'أريد أن', 'بلهجة عربية', 'مخارج', 'اصنع فيديو', 'لا ما يلام'). ZERO markdown, ZERO English/Latin letters, ZERO CJK characters.\n"
-        "3. key_entities MUST list 2 to 3 pure Arabic physical nouns/places explicitly mentioned in narration_ar.\n"
-        "4. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a KINETIC, LIVING physical scene from the exact historical era "
+        "2. Ground EVERY narration_ar strictly in the provided VerifiedFactSheet. NEVER mention anything from forbidden_hallucinations!\n"
+        "3. narration_ar MUST be 14 to 22 words of eloquent classical documentary Arabic telling concrete historical facts, places, and achievements. "
+        "NEVER echo the user prompt or meta-instructions (NEVER write 'أريد أن', 'بلهجة عربية', 'مخارج', 'اصنع فيديو', 'لا ما يلام', '<think>'). ZERO markdown, ZERO English/Latin letters, ZERO CJK characters.\n"
+        "4. key_entities MUST list 2 to 3 pure Arabic physical nouns/places explicitly mentioned in narration_ar.\n"
+        "5. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a KINETIC, LIVING physical scene from the exact historical era "
         "(e.g., 'Armored Umayyad cavalry riding across sun-baked desert road toward fortified mudbrick Wasit gates, crimson banners billowing in wind, dust rising'). "
         "NEVER depict modern rooms, TVs, sofas, cars, or static empty rooms.\n"
-        "5. visual_anchors_en MUST list 1 to 3 exact English entity words that appear verbatim inside visual_prompt_en.\n"
-        "6. Set engine='cartography' with map_focus (region, highlight_cities, highlight_empire, routes) for 1 geographic/expansion overview scene when relevant, and engine='neural_fast' for living Video DiT scenes.\n"
-        f"7. Maintain visual continuity using palette: {spec['continuity_palette']}."
+        "6. visual_anchors_en MUST list 1 to 3 exact English entity words that appear verbatim inside visual_prompt_en.\n"
+        "7. Set engine='cartography' with map_focus (region, highlight_cities, highlight_empire, routes) for 1 geographic/expansion overview scene when relevant, and engine='neural_fast' for living Video DiT scenes.\n"
+        f"8. Maintain visual continuity using palette: {spec['continuity_palette']}."
     )
 
     schema_copy = json.loads(json.dumps(STORY_GRAPH_JSON_SCHEMA))
@@ -780,7 +809,14 @@ def compile_story_graph(
 
     messages: list[dict[str, str]] = [
         {"role": "system", "content": sys_prompt},
-        {"role": "user", "content": f"Historical Documentary Subject: {topic_clean}\nTarget scenes: {n_scenes}\nTotal duration: {duration_s:.0f}s"},
+        {
+            "role": "user",
+            "content": (
+                f"Historical Documentary Subject: {topic_clean}\n"
+                f"Target scenes: {n_scenes}\nTotal duration: {duration_s:.0f}s\n"
+                f"VerifiedFactSheet (GROUND TRUTH — DO NOT VIOLATE): {facts_block}"
+            ),
+        },
     ]
 
     raw_graph: dict[str, Any] | None = None
@@ -797,12 +833,15 @@ def compile_story_graph(
 
     graph = _sanitize_compiled_graph(raw_graph, topic_clean)
     report = verify_story_graph(graph, user_prompt, min_scenes=min_scenes, max_echo_ratio=0.30)
+    hist_rep = research_induction_unit.verify_historical_consistency(graph, fact_sheet)
+    combined_reasons = [*report["reasons"], *hist_rep["reasons"]]
+    combined_ok = report["ok"] and hist_rep["ok"]
 
     for attempt_temp in (0.20, 0.15):
-        if report["ok"]:
+        if combined_ok:
             break
         failing_details: list[str] = []
-        for reason in report["reasons"]:
+        for reason in combined_reasons:
             if reason.endswith("_entity_ungrounded"):
                 with contextlib.suppress(ValueError, IndexError):
                     s_idx = int(reason.split("_")[1])
@@ -810,9 +849,10 @@ def compile_story_graph(
                     failing_details.append(f"scene_{s_idx} ungrounded key_entities={sc_ents}")
         detail_hint = f" Failing entities: {'; '.join(failing_details)}." if failing_details else ""
         repair_msg = (
-            "Your previous StoryGraph failed strict quality verification for these exact reasons: "
-            f"{', '.join(report['reasons'])}.{detail_hint} "
-            "Repair ALL failed scenes immediately: write original factual Arabic narration (14-20 words, ZERO prompt echoing, ZERO meta-instructions, ZERO English/CJK/markdown), "
+            "Your previous StoryGraph failed strict quality & historical-fact verification for these exact reasons: "
+            f"{', '.join(combined_reasons)}.{detail_hint} "
+            "Repair ALL failed scenes immediately: use ONLY VerifiedFactSheet facts, NEVER use any forbidden_hallucinations term, "
+            "write original factual Arabic narration (14-22 words, ZERO prompt echoing, ZERO meta-instructions, ZERO <think>, ZERO English/CJK/markdown), "
             "use concrete physical key_entities, and ensure EVERY visual_prompt_en is pure English (ZERO Arabic letters!) describing living physical motion and naming the English translation of its key_entities."
         )
         repair_messages = [
@@ -829,12 +869,15 @@ def compile_story_graph(
             raw_graph = repaired_raw
             graph = _sanitize_compiled_graph(repaired_raw, topic_clean)
             report = verify_story_graph(graph, user_prompt, min_scenes=min_scenes, max_echo_ratio=0.30)
+            hist_rep = research_induction_unit.verify_historical_consistency(graph, fact_sheet)
+            combined_reasons = [*report["reasons"], *hist_rep["reasons"]]
+            combined_ok = report["ok"] and hist_rep["ok"]
 
-    if not report["ok"]:
+    if not combined_ok:
         raise StoryGraphVerificationError(
-            f"StoryGraph verification failed after repair passes: {', '.join(report['reasons'])}",
-            reasons=report["reasons"],
-            report=report,
+            f"StoryGraph verification failed after repair passes: {', '.join(combined_reasons)}",
+            reasons=combined_reasons,
+            report={**report, "historical_consistency": hist_rep},
         )
 
     _GEO_ANCHORS = {
@@ -852,9 +895,10 @@ def compile_story_graph(
         ctx_idx = next((i for i, sc in enumerate(scenes_out) if sc.get("beat") == "context"), 1 if len(scenes_out) >= 2 else -1)
         if 0 <= ctx_idx < len(scenes_out):
             is_umayyad_east = ("اموي" in norm_prompt or "الحجاج" in norm_prompt or "واسط" in norm_prompt or "السند" in norm_prompt)
-            known_cities = ["دمشق", "الكوفة", "واسط", "البصرة", "بغداد", "سامراء", "خراسان", "مرو", "بخارى", "سمرقند", "السند", "الديبل", "القاهرة", "مكة", "القدس"]
+            known_cities = ["دمشق", "الكوفة", "واسط", "البصرة", "الفسطاط", "بغداد", "سامراء", "خراسان", "مرو", "بخارى", "سمرقند", "السند", "الديبل", "القاهرة", "مكة", "القدس"]
             found_cities = [c for c in known_cities if _normalize_ar(c) in norm_prompt]
             if is_umayyad_east:
+                found_cities = [c for c in found_cities if c not in {"بغداد", "سامراء", "القاهرة"}]
                 for req_c in ("دمشق", "الكوفة", "واسط", "البصرة", "خراسان", "سمرقند", "السند"):
                     if req_c not in found_cities:
                         found_cities.append(req_c)
@@ -872,12 +916,28 @@ def compile_story_graph(
             scenes_out[ctx_idx]["engine"] = "cartography"
             scenes_out[ctx_idx]["map_focus"] = {
                 "region": reg_name,
+                "target_year": fact_sheet.get("target_year"),
                 "highlight_cities": found_cities[:7],
                 "highlight_empire": emp_key,
                 "routes": routes,
             }
+    elif fact_sheet.get("target_year") is not None:
+        for sc in scenes_out:
+            if sc.get("engine") == "cartography":
+                mf = dict(sc.get("map_focus") or {})
+                mf.setdefault("target_year", fact_sheet["target_year"])
+                if fact_sheet.get("era_tag") == "umayyad":
+                    mf["highlight_cities"] = [
+                        c for c in (mf.get("highlight_cities") or [])
+                        if str(c).strip() not in {"بغداد", "سامراء", "القاهرة", "الرياض"}
+                    ]
+                    if not mf.get("highlight_empire"):
+                        mf["highlight_empire"] = "umayyad_east"
+                sc["map_focus"] = mf
 
     graph["meta_instructions"] = meta
-    graph["verification"] = report
+    graph["verified_fact_sheet"] = fact_sheet
+    graph["target_year"] = fact_sheet.get("target_year")
+    graph["verification"] = {**report, "historical_consistency": hist_rep}
     graph["compiler_source"] = f"ollama:{chosen_model}"
     return graph

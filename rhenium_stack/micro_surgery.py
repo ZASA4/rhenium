@@ -13,9 +13,10 @@ def detect_local_rois(
     image: Image.Image,
     *,
     instance_bboxes: dict[str, list[int]] | None = None,
+    vlm_defect_regions: list[str] | None = None,
     max_rois: int = 3,
 ) -> tuple[list[dict[str, Any]], str]:
-    """Detects high-salience ROIs via 3D Proxy bboxes, OpenCV Haar faces, or Sobel saliency."""
+    """Detects high-salience ROIs via 3D Proxy bboxes, VLM defect hints, OpenCV Haar faces, or Sobel saliency."""
     w, h = image.size
     rois: list[dict[str, Any]] = []
     source = "sobel_saliency"
@@ -28,6 +29,21 @@ def detect_local_rois(
                     rois.append({"label": obj_id, "bbox": [max(0, x0), max(0, y0), min(w, x1), min(h, y1)], "source": "3d_proxy"})
         if rois:
             source = "3d_proxy_instance_mask"
+
+    if not rois and vlm_defect_regions:
+        region_map = {
+            "face": [int(w * 0.30), int(h * 0.12), int(w * 0.70), int(h * 0.58)],
+            "hands": [int(w * 0.25), int(h * 0.42), int(w * 0.75), int(h * 0.85)],
+            "horse": [int(w * 0.18), int(h * 0.28), int(w * 0.82), int(h * 0.88)],
+            "foreground": [int(w * 0.15), int(h * 0.35), int(w * 0.85), int(h * 0.92)],
+            "center": [int(w * 0.22), int(h * 0.20), int(w * 0.78), int(h * 0.80)],
+        }
+        for reg in vlm_defect_regions[:max_rois]:
+            rl = str(reg).lower()
+            matched_bb = next((bb for key, bb in region_map.items() if key in rl), region_map["center"])
+            rois.append({"label": f"vlm_{rl[:20]}", "bbox": matched_bb, "source": "vlm_critic"})
+        if rois:
+            source = "vlm_defect_regions"
 
     if not rois:
         with contextlib.suppress(ImportError, RuntimeError, AttributeError):
@@ -118,17 +134,62 @@ def _refine_crop_local(crop: Image.Image) -> Image.Image:
     return Image.fromarray(refined, mode="RGB").resize((cw, ch), Image.Resampling.LANCZOS)
 
 
+def create_flux2_crop_refiner(
+    weights_path: Any,
+    *,
+    instruction: str = "",
+    seed: int = 42,
+    strength: float = 0.38,
+) -> Callable[[Image.Image, str], Image.Image]:
+    """Builds a FLUX.2-klein-4B MLX local ROI refiner callback for surgical crop restoration."""
+    import tempfile
+    from pathlib import Path
+
+    from rhenium_stack import mlx_image_engine
+
+    wdir = Path(weights_path)
+
+    def _refine(crop: Image.Image, label: str) -> Image.Image:
+        cw, ch = crop.size
+        rw = max(256, min(768, ((cw + 15) // 16) * 16))
+        rh = max(256, min(768, ((ch + 15) // 16) * 16))
+        with tempfile.TemporaryDirectory(prefix="rhen_surg_") as td:
+            src_png = Path(td) / "crop_in.png"
+            dst_png = Path(td) / "crop_out.png"
+            crop.convert("RGB").resize((rw, rh), Image.Resampling.LANCZOS).save(src_png, format="PNG")
+            prompt = instruction.strip() or f"restore crisp photorealistic anatomical and architectural detail in {label}, natural lighting, sharp focus"
+            mlx_image_engine.render_flux2_klein_batch(
+                [
+                    {
+                        "prompt": prompt,
+                        "width": rw,
+                        "height": rh,
+                        "seed": seed,
+                        "reference_image": str(src_png),
+                        "image_strength": strength,
+                        "out_path": str(dst_png),
+                    }
+                ],
+                wdir,
+            )
+            with Image.open(dst_png) as out_im:
+                return out_im.convert("RGB").resize((cw, ch), Image.Resampling.LANCZOS)
+
+    return _refine
+
+
 def run_instance_micro_surgery(
     image: Image.Image,
     *,
     instance_bboxes: dict[str, list[int]] | None = None,
+    vlm_defect_regions: list[str] | None = None,
     local_refiner: Callable[[Image.Image, str], Image.Image] | None = None,
     pad_scale: float = 1.35,
 ) -> tuple[Image.Image, dict[str, Any]]:
     """Crops detected ROIs (1.35x padded), refines locally, and merges via Poisson/Laplacian blend."""
     rgb = image.convert("RGB")
     w, h = rgb.size
-    rois, detector = detect_local_rois(rgb, instance_bboxes=instance_bboxes)
+    rois, detector = detect_local_rois(rgb, instance_bboxes=instance_bboxes, vlm_defect_regions=vlm_defect_regions)
     work = np.asarray(rgb, dtype=np.uint8).copy()
     applied: list[dict[str, Any]] = []
     blend_mode = "laplacian_pyramid"

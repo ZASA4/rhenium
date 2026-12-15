@@ -48,15 +48,17 @@ const DURATION_PRESETS: { sec: number; label: string }[] = [
 ];
 
 const VIDEO_MODELS: { id: VideoModelId; label: string; ram: string }[] = [
-  { id: "rhenium-cinema-stack", label: "RHENIUM Cinema Stack", ram: "6.5 GB" },
+  { id: "rhenium-cinema-stack", label: "RHENIUM Cinema Stack", ram: "10.5 GB" },
+  { id: "ltx-2.3-mlx-q4", label: "LTX-2.3 Q4 (MLX)", ram: "10.5 GB" },
   { id: "ltx-video-2b", label: "LTX-Video 2B", ram: "8 GB" },
   { id: "wan2.1-t2v-1.3b", label: "Wan2.1-T2V-1.3B", ram: "8 GB" },
 ];
 
 const IMAGE_MODELS: { id: ImageModelId; label: string; ram: string }[] = [
-  { id: "sdxl-turbo-local", label: "SDXL-Turbo (Photoreal)", ram: "6.5 GB" },
-  { id: "flux-1-schnell-local", label: "FLUX.1-schnell", ram: "12 GB" },
-  { id: "instruct-pix2pix-local", label: "InstructPix2Pix (Photo Edit)", ram: "5.5 GB" },
+  { id: "z-image-turbo-mflux-4bit", label: "Z-Image-Turbo (Ultra 6B MLX)", ram: "5.5 GB" },
+  { id: "flux2-klein-4b-mflux-4bit", label: "FLUX.2-klein-4B (Fast + Edit MLX)", ram: "4.3 GB" },
+  { id: "sdxl-turbo-local", label: "SDXL-Turbo (Draft)", ram: "6.5 GB" },
+  { id: "cartography-50m-v2", label: "50m Cartography v2", ram: "0.2 GB" },
 ];
 
 const NARRATOR_VOICES: { id: NarratorVoiceId; labelAr: string; labelEn: string }[] = [

@@ -13,6 +13,210 @@ import httpx
 from rhenium_stack.silicon_governor import OLLAMA_BASE
 from rhenium_stack.world_contracts import VisualGroundingPack, WorldBible
 
+CURATED_HISTORICAL_FACTS: dict[str, dict[str, Any]] = {
+    "umayyad_hajjaj_iraq_east": {
+        "topic_key": "umayyad_hajjaj_iraq_east",
+        "era_tag": "umayyad",
+        "era_dates": "694–714 CE (75–95 AH)",
+        "target_year": 705,
+        "verified_geography": [
+            "العراق",
+            "واسط",
+            "الكوفة",
+            "البصرة",
+            "دمشق",
+            "خراسان",
+            "مرو",
+            "ما وراء النهر",
+            "بخارى",
+            "سمرقند",
+            "بلاد السند",
+            "الديبل",
+        ],
+        "verified_figures": [
+            "الحجاج بن يوسف الثقفي",
+            "عبد الملك بن مروان",
+            "قتيبة بن مسلم الباهلي",
+            "محمد بن القاسم الثقفي",
+        ],
+        "verified_achievements": [
+            "تولي ولاية العراق والمشرق الأموي في عهد الخليفة عبد الملك بن مروان وتوطيد الإدارة والاستقرار في الكوفة والبصرة.",
+            "تأسيس وبناء مدينة واسط عام 702م (83هـ) على ضفاف دجلة بين الكوفة والبصرة لتكون قاعدة إدارية وعسكرية حصينة.",
+            "تعريب الدواوين ونقل سجلات الخراج والإدارة إلى اللغة العربية وسك العملة الإسلامية الموحدة من الدينار الذهبي والدرهم الفضي.",
+            "الإشراف على تنقيط المصحف الشريف وإعجام حروفه وتشكيله لتيسير قراءته وصون اللسان العربي.",
+            "شق القنوات المائية وإصلاح أنظمة الري والزراعة في سواد العراق وبناء السدود والجسور.",
+            "قيادة وإرسال فتوحات المشرق الكبرى: فتح ما وراء النهر وبخارى وسمرقند بقيادة قتيبة بن مسلم الباهلي، وفتح بلاد السند والديبل بقيادة محمد بن القاسم الثقفي.",
+        ],
+        "forbidden_hallucinations": [
+            "شمال إفريقيا",
+            "شمال افريقيا",
+            "المغرب",
+            "الأندلس",
+            "الجامعات",
+            "جامعة",
+            "ضد الفرس",
+            "الإمبراطورية الساسانية",
+            "لواء قنطريون",
+            "قنطريون",
+            "بغداد",
+            "سامراء",
+            "القاهرة",
+            "الرياض",
+            "الدولة العباسية",
+        ],
+        "required_anchor_terms": [
+            "واسط",
+            "الدواوين",
+            "المصحف",
+            "قتيبة",
+            "ما وراء النهر",
+            "سمرقند",
+            "السند",
+            "محمد بن القاسم",
+            "العراق",
+        ],
+    }
+}
+
+
+def match_curated_historical_fact_key(topic_clean: str) -> str | None:
+    norm = (topic_clean or "").strip().lower()
+    if any(k in norm for k in ("الحجاج", "hajjaj")) or (
+        any(k in norm for k in ("الأموي", "الاموي", "umayyad"))
+        and any(k in norm for k in ("العراق", "الشرق", "المشرق", "واسط", "السند", "خراسان"))
+    ):
+        return "umayyad_hajjaj_iraq_east"
+    return None
+
+
+def compile_verified_fact_sheet(
+    topic_clean: str,
+    *,
+    positive_focus_only: bool = False,
+    ollama_base: str | None = None,
+    ollama_model: str | None = None,
+) -> dict[str, Any]:
+    """Stage A: Compiles a structured VerifiedFactSheet (curated anchors + qwen3:14b reasoning)."""
+    curated_key = match_curated_historical_fact_key(topic_clean)
+    base_fact = dict(CURATED_HISTORICAL_FACTS[curated_key]) if curated_key else {
+        "topic_key": "general_historical",
+        "era_tag": "historical_default",
+        "era_dates": "",
+        "target_year": None,
+        "verified_geography": [],
+        "verified_figures": [],
+        "verified_achievements": [],
+        "forbidden_hallucinations": [],
+        "required_anchor_terms": [],
+    }
+    base_fact["positive_focus_only"] = bool(positive_focus_only)
+    base_fact["source"] = "curated_anchor" if curated_key else "llm_induction"
+
+    if os.environ.get("RHENIUM_HEADLESS") == "1" and ollama_base is None:
+        return base_fact
+
+    base_url = (ollama_base or OLLAMA_BASE).rstrip("/")
+    chosen_model = ollama_model
+    with contextlib.suppress(httpx.HTTPError, ValueError, OSError), httpx.Client(timeout=60.0, trust_env=False) as client:
+        if not chosen_model:
+            tags = client.get(f"{base_url}/api/tags", timeout=2.0)
+            if tags.status_code == 200:
+                names = [str(m.get("name") or "") for m in tags.json().get("models", []) if m.get("name")]
+                for pref in ("qwen3:14b", "rhenium-chat:v1", "qwen2.5:14b", "qwen3.5:9b"):
+                    hit = next((n for n in names if pref in n.lower() and "coder" not in n.lower()), None)
+                    if hit:
+                        chosen_model = hit
+                        break
+        if chosen_model:
+            schema = {
+                "type": "object",
+                "required": ["era_dates", "verified_geography", "verified_figures", "verified_achievements", "forbidden_hallucinations"],
+                "properties": {
+                    "era_dates": {"type": "string"},
+                    "target_year": {"type": ["integer", "null"]},
+                    "verified_geography": {"type": "array", "items": {"type": "string"}},
+                    "verified_figures": {"type": "array", "items": {"type": "string"}},
+                    "verified_achievements": {"type": "array", "items": {"type": "string"}},
+                    "forbidden_hallucinations": {"type": "array", "items": {"type": "string"}},
+                },
+            }
+            anchor_ctx = json.dumps(base_fact, ensure_ascii=False) if curated_key else "{}"
+            resp = client.post(
+                f"{base_url}/api/chat",
+                json={
+                    "model": chosen_model,
+                    "stream": False,
+                    "think": False,
+                    "keep_alive": "90s",
+                    "format": schema,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are a rigorous historian compiling a VerifiedFactSheet JSON in Arabic. "
+                                "Include ONLY historically verified dates, regions, figures, and achievements. "
+                                "List anachronistic cities/regions/myths inside forbidden_hallucinations."
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": f"Topic: {topic_clean}\nPositive achievements only: {positive_focus_only}\nCurated anchor: {anchor_ctx}",
+                        },
+                    ],
+                    "options": {"temperature": 0.15, "num_predict": 550, "num_ctx": 4096},
+                },
+            )
+            if resp.status_code == 200:
+                raw_txt = re.sub(r"<think>[\s\S]*?</think>", "", str((resp.json().get("message") or {}).get("content") or ""), flags=re.IGNORECASE).strip()
+                m = re.search(r"\{[\s\S]*\}", raw_txt)
+                if m:
+                    llm_fact = json.loads(m.group(0))
+                    if curated_key:
+                        # Merge LLM additions without ever losing curated historical anchors or forbidden rules
+                        for field in ("verified_geography", "verified_figures", "verified_achievements", "forbidden_hallucinations"):
+                            merged = list(dict.fromkeys([*base_fact[field], *(str(x).strip() for x in (llm_fact.get(field) or []) if str(x).strip())]))
+                            base_fact[field] = merged[:18]
+                        base_fact["source"] = f"curated_anchor+{chosen_model}"
+                    else:
+                        base_fact.update({
+                            "era_dates": str(llm_fact.get("era_dates") or ""),
+                            "target_year": llm_fact.get("target_year"),
+                            "verified_geography": [str(x).strip() for x in (llm_fact.get("verified_geography") or []) if str(x).strip()][:12],
+                            "verified_figures": [str(x).strip() for x in (llm_fact.get("verified_figures") or []) if str(x).strip()][:8],
+                            "verified_achievements": [str(x).strip() for x in (llm_fact.get("verified_achievements") or []) if str(x).strip()][:8],
+                            "forbidden_hallucinations": [str(x).strip() for x in (llm_fact.get("forbidden_hallucinations") or []) if str(x).strip()][:16],
+                            "source": f"ollama:{chosen_model}",
+                        })
+    return base_fact
+
+
+def verify_historical_consistency(graph: dict[str, Any], fact_sheet: dict[str, Any]) -> dict[str, Any]:
+    """Deterministically rejects any historical hallucination or <think> tag bleed across StoryGraph scenes."""
+    scenes = list(graph.get("scenes") or [])
+    all_nar = " ".join(str(sc.get("narration_ar") or "") for sc in scenes)
+    all_vis = " ".join(str(sc.get("visual_prompt_en") or "") for sc in scenes)
+    reasons: list[str] = []
+
+    if re.search(r"</?think>", f"{all_nar} {all_vis}", flags=re.IGNORECASE):
+        reasons.append("think_tag_bleed")
+
+    for bad in fact_sheet.get("forbidden_hallucinations") or []:
+        term = str(bad or "").strip()
+        if term and term in all_nar:
+            reasons.append(f"historical_hallucination:{term}")
+
+    required_terms = [str(t).strip() for t in (fact_sheet.get("required_anchor_terms") or []) if str(t).strip()]
+    hits = [t for t in required_terms if t in all_nar]
+    if len(required_terms) >= 4 and len(hits) < 3:
+        reasons.append(f"insufficient_verified_historical_anchors:{len(hits)}<3")
+
+    return {
+        "ok": len(reasons) == 0,
+        "reasons": reasons,
+        "verified_anchor_hits": hits,
+    }
+
+
 CURATED_SPECS: dict[str, dict[str, Any]] = {
     "abbasid_samarra_malwiya": {
         "era_tag": "abbasid",

@@ -30,6 +30,7 @@ _BRANDS = {
     "qwen": "Qwen",
     "qwen2.5": "Qwen2.5",
     "qwen3": "Qwen3",
+    "qwen3.5": "Qwen3.5",
     "qwen3.8": "Qwen3.8",
     "bonsai": "Bonsai",
     "mellum": "Mellum",
@@ -325,6 +326,21 @@ CURATED_2026_HUB: list[dict[str, Any]] = [
         "description": "140+ language fluency with strong Arabic morphology & 128K window",
     },
     {
+        "hub_id": "qwen3.5-9b",
+        "ollama_tag": "qwen3.5:9b",
+        "name": "Qwen3.5 · 9B Vision + 256K",
+        "provider": "Ollama",
+        "ram_gb": 7.6,
+        "context_window": "256K ctx",
+        "fit_18gb": "optimal",
+        "fit_label": "Optimal on 18GB (7.6 GB)",
+        "arabic_fluency": "native",
+        "arabic_badge": "Vision + Arabic ★",
+        "role": "vision",
+        "license": "Apache-2.0",
+        "description": "Native multimodal Vision + 256K context critic & bilingual intelligence",
+    },
+    {
         "hub_id": "qwen2.5-vl-7b",
         "ollama_tag": "qwen2.5vl:7b",
         "name": "Qwen2.5-VL · 7B Vision",
@@ -377,8 +393,8 @@ def format_model_name(raw: str) -> str:
 def classify_model_traits(model_id: str) -> dict[str, Any]:
     lower = model_id.lower()
     is_coder = any(k in lower for k in ("coder", "codellama", "starcoder", "devstral", "mellum"))
-    is_vision = any(k in lower for k in ("vl", "vision", "llava"))
-    native_think = any(k in lower for k in ("qwen3", "deepseek-r1", "r1:", "gpt-oss", "mellum", "bonsai"))
+    is_vision = any(k in lower for k in ("qwen3.5", "vl", "vision", "llava"))
+    native_think = any(k in lower for k in ("qwen3.5", "qwen3", "deepseek-r1", "r1:", "gpt-oss", "mellum", "bonsai"))
     if any(k in lower for k in ("qwen3", "qwen2.5", "gemma3", "gemma")) and not is_coder:
         arabic_tier = "native"
         arabic_badge = "Native Arabic ★"
