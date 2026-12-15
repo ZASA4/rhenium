@@ -27,6 +27,15 @@ _COMMON_NON_ENTITIES = {
     "sunrise", "night", "camera", "static", "zoom", "pan", "make", "create",
     "generate", "near", "roads", "road", "highway", "desert", "modern", "car",
 }
+_AMBIGUOUS_SINGLE_ALIASES = {"han", "هان", "tang", "تانج"}
+_MODERN_ENTITY_CATEGORIES = {
+    "automotive_ev",
+    "automotive_supercar",
+    "automotive_suv",
+    "hardware",
+    "industrial_tech",
+    "landmark_modern",
+}
 
 
 def _default_kb_path() -> Path:
@@ -102,18 +111,22 @@ class EntityGroundingEngine:
                 merged[eid] = item
         return list(merged.values())
 
-    def _match_local(self, prompt: str) -> list[dict[str, Any]]:
+    def _match_local(self, prompt: str, *, era_classification: str | None = None) -> list[dict[str, Any]]:
         norm_prompt = f" {normalize_entity_text(prompt)} "
         if not norm_prompt.strip():
             return []
         scored: list[tuple[int, dict[str, Any]]] = []
         for ent in self.all_entities():
+            if era_classification == "pre_1900_historical" and (
+                ent.get("era") == "modern_contemporary" or ent.get("category") in _MODERN_ENTITY_CATEGORIES
+            ):
+                continue
             aliases = [str(ent.get("canonical_name") or ""), *(ent.get("aliases") or [])]
             best_len = 0
             matched_alias = ""
             for al in aliases:
                 n_al = normalize_entity_text(al)
-                if not n_al or len(n_al) < 2:
+                if not n_al or len(n_al) < 2 or n_al in _AMBIGUOUS_SINGLE_ALIASES:
                     continue
                 if f" {n_al} " in norm_prompt and len(n_al) > best_len:
                     best_len = len(n_al)
@@ -199,8 +212,14 @@ class EntityGroundingEngine:
         *,
         allow_online: bool = True,
         timeout_s: float = 2.5,
+        era_classification: str | None = None,
     ) -> dict[str, Any]:
-        matched = self._match_local(prompt)
+        eff_era = era_classification
+        if eff_era is None:
+            from backend.services.prompt_contract import PromptContractExtractor
+
+            eff_era = PromptContractExtractor.extract(prompt).era_classification
+        matched = self._match_local(prompt, era_classification=eff_era)
         online_used = False
         if (
             not matched

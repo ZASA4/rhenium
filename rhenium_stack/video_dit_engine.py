@@ -21,7 +21,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 from PIL import Image
@@ -29,6 +29,7 @@ from PIL import Image
 from backend.services.metal_memory_guard import (
     CancellationToken,
     GenerationCancelledError,
+    apply_thermal_thread_caps,
     compute_metal_limits,
 )
 from rhenium_stack import aces_grading, atomic_model_store, temporal_physics_critic
@@ -77,6 +78,128 @@ class VideoDiTUnavailableError(RuntimeError):
     """Raised explicitly when no local generative Video DiT weights/runtime are available."""
 
     code = "video_dit_unavailable"
+
+
+class TimeBudgetGovernor:
+    """Hardware-calibrated SLA governor enforcing 60-120s end-to-end neural video on 18GB Apple Silicon."""
+
+    _GRID_LADDER: ClassVar[dict[str, tuple[tuple[int, int], ...]]] = {
+        "16:9": ((576, 320), (512, 288), (448, 256)),
+        "9:16": ((320, 576), (288, 512), (256, 448)),
+        "1:1": ((384, 384), (320, 320)),
+    }
+    _UPSCALE_DIMS: ClassVar[dict[str, tuple[int, int]]] = {
+        "16:9": (1152, 640),
+        "9:16": (640, 1152),
+        "1:1": (768, 768),
+    }
+
+    def __init__(
+        self,
+        *,
+        target_total_s: float = 110.0,
+        keyframe_budget_s: float = 12.0,
+        dit_budget_s: float = 90.0,
+        allow_chaining: bool = False,
+    ) -> None:
+        self.target_total_s = float(target_total_s)
+        self.keyframe_budget_s = float(keyframe_budget_s)
+        self.dit_budget_s = float(dit_budget_s)
+        self.allow_chaining = bool(allow_chaining)
+
+    @staticmethod
+    def _infer_aspect(width: int, height: int) -> str:
+        if width > height:
+            return "16:9"
+        if height > width:
+            return "9:16"
+        return "1:1"
+
+    def plan_shot_profile(
+        self,
+        *,
+        duration_sec: float,
+        aspect: str = "16:9",
+        fps: int = 24,
+        n_shots: int = 4,
+    ) -> dict[str, Any]:
+        """Selects single-segment fast distilled spacetime grid (NO 81+81 chaining by default)."""
+        aspect_key = aspect if aspect in self._GRID_LADDER else "16:9"
+        ladder = self._GRID_LADDER[aspect_key]
+        if aspect_key == "1:1":
+            dit_w, dit_h = ladder[0]
+        else:
+            dit_w, dit_h = ladder[0] if int(n_shots) <= 3 else ladder[1]
+
+        num_frames = 33 if (float(duration_sec) >= 6.5 and int(n_shots) <= 3) else 25
+        planned_segments = [num_frames, num_frames] if (self.allow_chaining and float(duration_sec) >= 12.0) else [num_frames]
+        target_frames = max(24, round(float(duration_sec) * max(16, min(30, int(fps)))))
+        interp_factor = 3 if (target_frames / float(num_frames)) >= 2.5 else 2
+
+        return {
+            "aspect": aspect_key,
+            "dit_width": dit_w,
+            "dit_height": dit_h,
+            "num_frames": num_frames,
+            "planned_segments": planned_segments,
+            "allow_chaining": self.allow_chaining,
+            "distilled_steps": 6,
+            "guidance_scale": 1.0,
+            "temporal_interp_factor": interp_factor,
+            "spatial_upscale_dims": self._UPSCALE_DIMS[aspect_key],
+            "budget_target_s": self.target_total_s,
+        }
+
+    def adjust_after_shot(
+        self,
+        *,
+        elapsed_s: float,
+        shot_elapsed_s: float,
+        remaining_shots: int,
+        current_steps: int,
+        current_width: int,
+        current_height: int,
+        current_frames: int,
+    ) -> dict[str, Any]:
+        """Closed-loop Shot-1 Auto-Governor: steps down steps/grid if projected time > SLA."""
+        rem = max(0, int(remaining_shots))
+        projected_total_s = float(elapsed_s) + float(shot_elapsed_s) * rem
+        if rem <= 0 or projected_total_s <= self.target_total_s:
+            return {
+                "adjusted": False,
+                "steps": int(current_steps),
+                "width": int(current_width),
+                "height": int(current_height),
+                "num_frames": int(current_frames),
+                "projected_total_s": round(projected_total_s, 2),
+            }
+
+        new_steps = min(int(current_steps), 4)
+        step_scale = float(new_steps) / float(max(1, int(current_steps)))
+        projected_after_steps = float(elapsed_s) + float(shot_elapsed_s) * step_scale * rem
+
+        new_w, new_h = int(current_width), int(current_height)
+        new_frames = int(current_frames)
+        if projected_after_steps > self.target_total_s or int(current_steps) <= 4:
+            aspect_key = self._infer_aspect(new_w, new_h)
+            ladder = self._GRID_LADDER[aspect_key]
+            cur_pair = (new_w, new_h)
+            if cur_pair in ladder:
+                idx = ladder.index(cur_pair)
+                if idx + 1 < len(ladder):
+                    new_w, new_h = ladder[idx + 1]
+            else:
+                new_w, new_h = ladder[-1]
+            new_frames = min(25, new_frames)
+
+        return {
+            "adjusted": True,
+            "steps": new_steps,
+            "width": new_w,
+            "height": new_h,
+            "num_frames": new_frames,
+            "projected_total_s": round(projected_total_s, 2),
+        }
 
 
 def default_ltx23_engine_python() -> Path | None:
@@ -588,8 +711,22 @@ def _run_ltx23_mlx_batch(
         telem = read_silicon_memory_telemetry()
         avail_mb = float(telem.get("available_mb") or 0.0)
         limits = compute_metal_limits()
-        # Dynamic 18GB safety resolution cap (>= 640x384 on 16:9, never 448x256)
-        safe_16_9 = (768, 448) if avail_mb >= 6500.0 else (640, 384)
+        governor = TimeBudgetGovernor()
+        first_t = tasks[0]
+        tw0 = int(first_t.get("target_width", 1280))
+        th0 = int(first_t.get("target_height", 720))
+        aspect0 = "16:9" if tw0 > th0 else ("9:16" if th0 > tw0 else "1:1")
+        avg_dur = sum(float(t.get("duration_sec", 4.0)) for t in tasks) / max(1, len(tasks))
+        profile = governor.plan_shot_profile(
+            duration_sec=avg_dur,
+            aspect=aspect0,
+            fps=int(first_t.get("fps", 24)),
+            n_shots=len(tasks),
+        )
+        # Apply tight low-memory fallback only if free memory is critically low
+        default_w, default_h = int(profile["dit_width"]), int(profile["dit_height"])
+        if avail_mb < 4500.0 and aspect0 == "16:9":
+            default_w, default_h = (448, 256)
 
         with tempfile.TemporaryDirectory(prefix="rhen_ltx23_") as tmp_dir:
             tmp = Path(tmp_dir)
@@ -598,16 +735,25 @@ def _run_ltx23_mlx_batch(
             raw_seg_dir = tmp / "raw_segs"
             norm_tasks: list[dict[str, Any]] = []
             for t in tasks:
-                req_w = int(t.get("dit_width", 768))
-                req_h = int(t.get("dit_height", 448))
+                req_w = int(t.get("dit_width", default_w))
+                req_h = int(t.get("dit_height", default_h))
                 if req_w > req_h:
-                    dw, dh = min(req_w, safe_16_9[0]), min(req_h, safe_16_9[1])
-                    dw, dh = max(640, (dw // 32) * 32), max(384, (dh // 32) * 32)
+                    dw = max(448, min(req_w, default_w))
+                    dh = max(256, min(req_h, default_h))
                 elif req_h > req_w:
-                    dw, dh = max(384, (min(req_w, safe_16_9[1]) // 32) * 32), max(640, (min(req_h, safe_16_9[0]) // 32) * 32)
+                    dw = max(256, min(req_w, default_w))
+                    dh = max(448, min(req_h, default_h))
                 else:
-                    dw = dh = max(448, min(512, (req_w // 32) * 32))
-                norm_tasks.append({**t, "dit_width": dw, "dit_height": dh, "raw_seg_dir": str(raw_seg_dir)})
+                    dw = dh = max(320, min(req_w, default_w))
+                dw = max(256, (dw // 32) * 32)
+                dh = max(256, (dh // 32) * 32)
+                norm_tasks.append({
+                    **t,
+                    "dit_width": dw,
+                    "dit_height": dh,
+                    "num_frames": int(t.get("num_frames") or profile["num_frames"]),
+                    "raw_seg_dir": str(raw_seg_dir),
+                })
 
             manifest_path.write_text(
                 json.dumps(
@@ -615,10 +761,12 @@ def _run_ltx23_mlx_batch(
                         "weights_path": str(wdir),
                         "gemma_path": str(gemma_dir),
                         "ffmpeg_bin": ffmpeg_bin,
-                        "metal_memory_limit_gb": limits["memory_limit_gb"],
-                        "metal_cache_limit_gb": limits["cache_limit_gb"],
-                        "distilled_steps": 8,
-                        "temporal_interp_factor": 2,
+                        "metal_memory_limit_gb": min(11.5, float(limits["memory_limit_gb"])),
+                        "metal_cache_limit_gb": min(1.5, float(limits["cache_limit_gb"])),
+                        "distilled_steps": int(profile["distilled_steps"]),
+                        "temporal_interp_factor": int(profile["temporal_interp_factor"]),
+                        "allow_chaining": False,
+                        "budget_target_s": governor.target_total_s,
                         "tasks": norm_tasks,
                         "result_path": str(result_path),
                     }
@@ -629,6 +777,7 @@ def _run_ltx23_mlx_batch(
             env["HF_HUB_OFFLINE"] = "1"
             env["TRANSFORMERS_OFFLINE"] = "1"
             env["MLX_USE_DEFAULT_DEVICE"] = "gpu"
+            apply_thermal_thread_caps(env, max_threads=4)
 
             proc = subprocess.Popen(
                 [str(engine_py), str(worker_script), "--batch-json", str(manifest_path)],
@@ -717,7 +866,8 @@ def _run_ltx23_mlx_batch(
                     })
                     continue
 
-                smoothed_frames = interpolate_frames_temporal(list(critic.get("frames") or seg_frames), factor=2)
+                interp_f = max(2, min(3, int(row.get("temporal_interp_factor") or profile["temporal_interp_factor"])))
+                smoothed_frames = interpolate_frames_temporal(list(critic.get("frames") or seg_frames), factor=interp_f)
                 graded_upscaled: list[np.ndarray] = []
                 for f_idx, fr in enumerate(smoothed_frames):
                     up_pil = Image.fromarray(fr, mode="RGB").resize((out_w, out_h), Image.Resampling.LANCZOS)

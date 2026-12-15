@@ -666,9 +666,112 @@ def _call_ollama_story_schema(
         return parsed if isinstance(parsed, dict) else None
 
 
-def _offline_ci_story_graph(user_prompt: str, n_scenes: int) -> dict[str, Any]:
+def _offline_ci_story_graph(
+    user_prompt: str,
+    n_scenes: int,
+    *,
+    contract: Any | None = None,
+) -> dict[str, Any]:
     """Deterministic structured documentary graph ONLY for offline headless CI unit tests."""
+    from backend.services.prompt_contract import PromptContractExtractor
+
+    eff_contract = contract or PromptContractExtractor.extract(user_prompt)
     spec = elevate_creative_spec(user_prompt, domain="video")
+
+    if not eff_contract.enforce_pre_1900_audit:
+        low_p = (user_prompt or "").lower()
+        is_nuclear = any(k in low_p for k in ("نووي", "نووية", "nuclear", "reactor", "مفاعل"))
+        if is_nuclear:
+            modern_scenes = [
+                {
+                    "beat": "hook",
+                    "narration_ar": "في قلب المنشآت الحديثة تتجسد الهندسة الدقيقة لتوليد كهرباء نظيفة وموثوقة تحمي الأنظمة البيئية.",
+                    "key_entities": ["المفاعل", "الهندسة", "الكهرباء"],
+                    "visual_prompt_en": "Photorealistic 35mm documentary cinema wide shot of a modern civil nuclear power plant concrete containment dome beside a forested river at golden hour, ARRI Alexa natural lighting, crisp industrial architecture, no plastic CGI, no cartoon glow",
+                    "visual_anchors_en": ["nuclear", "containment dome", "river"],
+                    "engine": "neural_fast",
+                    "camera_motion": "zoom_in",
+                },
+                {
+                    "beat": "context",
+                    "narration_ar": "ترسل أبراج التبريد الشاهقة بخار الماء النقي إلى السماء دون أي انبعاثات كربونية ضارة بالغلاف الجوي.",
+                    "key_entities": ["التبريد", "البخار", "الغلاف"],
+                    "visual_prompt_en": "Photorealistic 35mm documentary aerial shot of hyperbolic concrete cooling towers releasing pure white water vapor above green pine forests under clear daylight, ARRI Alexa cinematography, physically accurate textures, no plastic CGI",
+                    "visual_anchors_en": ["cooling towers", "water vapor", "forests"],
+                    "engine": "neural_fast",
+                    "camera_motion": "pan_right",
+                },
+                {
+                    "beat": "rising_action",
+                    "narration_ar": "داخل غرف التحكم الرقمية يراقب المهندسون تدفق الحرارة وتوازن الشبكات الكهربائية بأعلى معايير الأمان.",
+                    "key_entities": ["التحكم", "المهندسون", "الشبكات"],
+                    "visual_prompt_en": "Photorealistic 35mm cinema interior shot inside a high-precision nuclear reactor digital control room with engineers monitoring telemetry consoles, natural architectural lighting, ARRI Alexa film grain, no cartoon glow",
+                    "visual_anchors_en": ["control room", "engineers", "telemetry"],
+                    "engine": "neural_fast",
+                    "camera_motion": "pan_left",
+                },
+                {
+                    "beat": "resolution",
+                    "narration_ar": "وبهذا التوازن بين العلم والطبيعة تمنح المفاعلات السلمية مدن الغد هواءً نقياً واستقراراً مناخياً مستداماً.",
+                    "key_entities": ["الطبيعة", "المفاعلات", "المدن"],
+                    "visual_prompt_en": "Photorealistic 35mm wide sunset shot of a clean modern riverside city and distant reactor facility surrounded by thriving green valleys, ARRI Alexa natural light, physically accurate materials, no plastic CGI",
+                    "visual_anchors_en": ["riverside", "reactor", "green valleys"],
+                    "engine": "neural_fast",
+                    "camera_motion": "zoom_out",
+                },
+            ]
+            title_ar = "مستقبل الطاقة النووية النظيفة"
+        else:
+            modern_scenes = [
+                {
+                    "beat": "hook",
+                    "narration_ar": "في مشهد معاصر متقن تجتمع الدقة الهندسية والتصميم الانسيابي لصياغة حضور بصري لافت.",
+                    "key_entities": ["التصميم", "الهندسة", "المشهد"],
+                    "visual_prompt_en": "Photorealistic 35mm documentary cinema establishing shot of contemporary automotive engineering on an open coastal highway at golden hour, ARRI Alexa natural lighting, physically accurate metal and glass, no plastic CGI",
+                    "visual_anchors_en": ["contemporary", "engineering", "highway"],
+                    "engine": "neural_fast",
+                    "camera_motion": "zoom_in",
+                },
+                {
+                    "beat": "context",
+                    "narration_ar": "تعكس الخطوط الانسيابية والواجهات المصقولة تطوراً تقنياً متسارعاً يجمع بين الكفاءة والاستدامة.",
+                    "key_entities": ["الخطوط", "الكفاءة", "التطور"],
+                    "visual_prompt_en": "Photorealistic 35mm tracking shot highlighting sleek aerodynamic metallic bodywork and crisp natural daylight reflections along modern asphalt, ARRI Alexa cinematography, no cartoon glow",
+                    "visual_anchors_en": ["aerodynamic", "metallic", "daylight"],
+                    "engine": "neural_fast",
+                    "camera_motion": "pan_right",
+                },
+                {
+                    "beat": "rising_action",
+                    "narration_ar": "تتألق التفاصيل الداخلية والأنظمة الذكية في تناغم تام مع متطلبات الأداء العملي اليومي.",
+                    "key_entities": ["التفاصيل", "الأنظمة", "الأداء"],
+                    "visual_prompt_en": "Photorealistic 35mm medium shot of precision industrial assembly and modern glass architectural facility in crisp natural daylight, ARRI Alexa optics, no plastic CGI",
+                    "visual_anchors_en": ["precision", "architectural", "daylight"],
+                    "engine": "neural_fast",
+                    "camera_motion": "pan_left",
+                },
+                {
+                    "beat": "resolution",
+                    "narration_ar": "لتكتمل الصورة بإطلالة متزنة ترسخ معايير الجودة والابتكار في عالم متجدد.",
+                    "key_entities": ["الجودة", "الابتكار", "العالم"],
+                    "visual_prompt_en": "Photorealistic 35mm wide pull-back shot across a sunlit modern skyline and clean open horizon at sunset, ARRI Alexa natural grading, no surreal floating objects",
+                    "visual_anchors_en": ["skyline", "horizon", "sunset"],
+                    "engine": "neural_fast",
+                    "camera_motion": "zoom_out",
+                },
+            ]
+            title_ar = "توثيق معاصر دقيق"
+        chosen = modern_scenes[: max(3, min(n_scenes, len(modern_scenes)))]
+        for i, sc in enumerate(chosen):
+            sc["index"] = i
+        return {
+            "title_ar": title_ar,
+            "continuity_palette": spec["continuity_palette"],
+            "scenes": chosen,
+            "verification": verify_story_graph({"scenes": chosen}, user_prompt, min_scenes=min(3, len(chosen))),
+            "compiler_source": "offline_ci_fixture",
+        }
+
     base_scenes = [
         {
             "beat": "hook",
@@ -717,14 +820,14 @@ def _offline_ci_story_graph(user_prompt: str, n_scenes: int) -> dict[str, Any]:
             "camera_motion": "zoom_out",
         },
     ]
-    chosen = base_scenes[: max(4, min(n_scenes, len(base_scenes)))]
+    chosen = base_scenes[: max(3, min(n_scenes, len(base_scenes)))]
     for i, sc in enumerate(chosen):
         sc["index"] = i
     return {
         "title_ar": "قصة هندسة العمران الخالدة",
         "continuity_palette": spec["continuity_palette"],
         "scenes": chosen,
-        "verification": verify_story_graph({"scenes": chosen}, user_prompt, min_scenes=4),
+        "verification": verify_story_graph({"scenes": chosen}, user_prompt, min_scenes=min(3, len(chosen))),
         "compiler_source": "offline_ci_fixture",
     }
 
@@ -736,36 +839,59 @@ def compile_story_graph(
     ollama_model: str | None = None,
     ollama_base: str | None = None,
     require_ollama: bool = False,
-    min_scenes: int = 5,
+    min_scenes: int | None = None,
 ) -> dict[str, Any]:
     """2-Stage Fact-Locked StoryGraph compiler: Stage A VerifiedFactSheet -> Stage B JSON Schema + Consistency Gate."""
-    from rhenium_stack import research_induction_unit
+    from backend.services.prompt_contract import PromptContractExtractor
+    from rhenium_stack import cartographic_engine, research_induction_unit
 
     meta = split_meta_instructions(user_prompt)
     topic_clean = meta["topic_clean"]
-    n_scenes = max(min_scenes, min(10, round(float(duration_s) / 6.0)))
+    contract = PromptContractExtractor.extract(user_prompt, duration_s=duration_s)
+    allow_map = cartographic_engine.should_allow_cartography(topic_clean, contract.era_classification)
+    if float(duration_s) <= 18.0:
+        n_scenes = 3
+    elif float(duration_s) <= 36.0:
+        n_scenes = 4
+    else:
+        n_scenes = min(6, max(4, round(float(duration_s) / 8.0)))
+    eff_min_scenes = min_scenes if min_scenes is not None else min(4, n_scenes)
     base = (ollama_base or OLLAMA_BASE).rstrip("/")
     spec = elevate_creative_spec(topic_clean, domain="video")
 
     if os.environ.get("RHENIUM_HEADLESS") == "1" and not require_ollama and ollama_base is None:
-        return _offline_ci_story_graph(topic_clean, n_scenes)
+        return _offline_ci_story_graph(topic_clean, n_scenes, contract=contract)
 
     chosen_model = ollama_model or _pick_narrative_ollama_model(base)
     if not chosen_model:
         if os.environ.get("RHENIUM_HEADLESS") == "1" and not require_ollama:
-            return _offline_ci_story_graph(topic_clean, n_scenes)
+            return _offline_ci_story_graph(topic_clean, n_scenes, contract=contract)
         raise StoryGraphVerificationError(
             "Local Ollama model is required to compile structured documentary StoryGraph.",
             reasons=["ollama_unavailable"],
         )
 
-    # Stage A: Compile VerifiedFactSheet (grounded dates, geography, figures, forbidden hallucinations)
-    fact_sheet = research_induction_unit.compile_verified_fact_sheet(
-        topic_clean,
-        positive_focus_only=bool(meta["positive_focus_only"]),
-        ollama_base=base,
-        ollama_model=chosen_model,
-    )
+    # Stage A: Compile VerifiedFactSheet ONLY for pre-1900 historical topics (skip historical induction on modern/future)
+    if contract.enforce_pre_1900_audit:
+        fact_sheet = research_induction_unit.compile_verified_fact_sheet(
+            topic_clean,
+            positive_focus_only=bool(meta["positive_focus_only"]),
+            ollama_base=base,
+            ollama_model=chosen_model,
+        )
+    else:
+        fact_sheet = {
+            "topic_key": contract.era_classification,
+            "era_tag": contract.era_tag,
+            "era_dates": "",
+            "target_year": None,
+            "verified_geography": [],
+            "verified_figures": list(contract.target_entities),
+            "verified_achievements": [],
+            "forbidden_hallucinations": ["Umayyad map", "Abbasid cavalry", "medieval robes"],
+            "required_anchor_terms": [],
+            "source": "prompt_contract_modern",
+        }
 
     scope_note = (
         " Focus strictly on verifiable historical achievements, administration, urbanism, scholarship, and eastern frontier expansion."
@@ -783,25 +909,53 @@ def compile_story_graph(
         },
         ensure_ascii=False,
     )
-    sys_prompt = (
-        "You are an acclaimed Arabic historical documentary screenwriter and Video DiT director. "
-        "Return JSON strictly conforming to the schema. CRITICAL RULES:\n"
-        f"1. Create exactly {n_scenes} chronological scenes following the documentary arc: hook -> context -> rising_action -> climax -> resolution.{scope_note}\n"
-        "2. Ground EVERY narration_ar strictly in the provided VerifiedFactSheet. NEVER mention anything from forbidden_hallucinations!\n"
-        "3. narration_ar MUST be 14 to 22 words of eloquent classical documentary Arabic telling concrete historical facts, places, and achievements. "
-        "NEVER echo the user prompt or meta-instructions (NEVER write 'أريد أن', 'بلهجة عربية', 'مخارج', 'اصنع فيديو', 'لا ما يلام', '<think>'). ZERO markdown, ZERO English/Latin letters, ZERO CJK characters.\n"
-        "4. key_entities MUST list 2 to 3 pure Arabic physical nouns/places explicitly mentioned in narration_ar.\n"
-        "5. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a KINETIC, LIVING physical scene from the exact historical era "
-        "(e.g., 'Armored Umayyad cavalry riding across sun-baked desert road toward fortified mudbrick Wasit gates, crimson banners billowing in wind, dust rising'). "
-        "NEVER depict modern rooms, TVs, sofas, cars, or static empty rooms.\n"
-        "6. visual_anchors_en MUST list 1 to 3 exact English entity words that appear verbatim inside visual_prompt_en.\n"
-        "7. Set engine='cartography' with map_focus (region, highlight_cities, highlight_empire, routes) for 1 geographic/expansion overview scene when relevant, and engine='neural_fast' for living Video DiT scenes.\n"
-        f"8. Maintain visual continuity using palette: {spec['continuity_palette']}."
-    )
+    sec_per_scene = round(float(duration_s) / max(1, n_scenes), 1)
+    nar_words_hint = "10 to 15 words" if sec_per_scene <= 8.5 else "14 to 20 words"
+
+    if contract.enforce_pre_1900_audit:
+        map_rule = (
+            "7. Set engine='cartography' with map_focus (region, highlight_cities, highlight_empire, routes) for 1 geographic/expansion overview scene ONLY using verified places from this topic, and engine='neural_fast' for living Video DiT scenes.\n"
+            if allow_map
+            else "7. Set engine='neural_fast' for ALL scenes (NEVER emit cartography or maps).\n"
+        )
+        sys_prompt = (
+            "You are an acclaimed Arabic historical documentary screenwriter and Video DiT director. "
+            "Return JSON strictly conforming to the schema. CRITICAL RULES:\n"
+            f"1. Create exactly {n_scenes} chronological scenes following the documentary arc: hook -> context -> rising_action -> climax -> resolution.{scope_note}\n"
+            "2. Ground EVERY narration_ar strictly in the provided VerifiedFactSheet. NEVER mention anything from forbidden_hallucinations!\n"
+            f"3. narration_ar MUST be {nar_words_hint} of eloquent classical documentary Arabic telling concrete historical facts, places, and achievements. "
+            "NEVER echo the user prompt or meta-instructions (NEVER write 'أريد أن', 'بلهجة عربية', 'مخارج', 'اصنع فيديو', 'لا ما يلام', '<think>'). ZERO markdown, ZERO English/Latin letters, ZERO CJK characters.\n"
+            "4. key_entities MUST list 2 to 3 pure Arabic physical nouns/places explicitly mentioned in narration_ar.\n"
+            "5. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a PHOTOREALISTIC 35mm documentary cinema live-action scene from the exact historical era, ARRI Alexa natural lighting, physically accurate architecture and materials, no plastic CGI, no cartoon glow. NEVER depict modern rooms, TVs, sofas, cars, or static empty rooms.\n"
+            "6. visual_anchors_en MUST list 1 to 3 exact English entity words that appear verbatim inside visual_prompt_en.\n"
+            + map_rule
+            + f"8. Maintain visual continuity using palette: {spec['continuity_palette']}."
+        )
+    else:
+        map_rule = (
+            "7. Set engine='cartography' ONLY for a requested map scene; otherwise engine='neural_fast'.\n"
+            if allow_map
+            else "7. Set engine='neural_fast' for ALL scenes (NEVER use 'cartography' or insert any historical maps!).\n"
+        )
+        sys_prompt = (
+            "You are an acclaimed Arabic science, technology, and contemporary documentary filmmaker and Video DiT director. "
+            "Return JSON strictly conforming to the schema. CRITICAL RULES:\n"
+            f"1. Create exactly {n_scenes} chronological scenes matching the exact topic ({topic_clean}).\n"
+            f"2. narration_ar MUST be {nar_words_hint} of eloquent, natural Modern Standard Arabic (clean spelling, zero typos, zero doubled articles). "
+            "NEVER echo the user prompt or meta-instructions, ZERO markdown, ZERO English/Latin letters, ZERO CJK characters.\n"
+            "3. key_entities MUST list 2 to 3 pure Arabic physical nouns directly from the scene's topic.\n"
+            "4. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a PHOTOREALISTIC 35mm documentary cinema live-action shot with ARRI Alexa natural lighting, physically accurate engineering/architecture/nature, no plastic CGI, no cartoon glow, no surreal floating objects. "
+            "If the topic is nuclear energy, depict real civil nuclear containment domes, cooling towers with clean water vapor, precision control rooms, or green rivers—NEVER solar panels or household appliances. NEVER depict medieval horsemen or historical ruins.\n"
+            "5. visual_anchors_en MUST list 1 to 3 exact English entity words that appear verbatim inside visual_prompt_en.\n"
+            + map_rule
+            + f"6. Visual style baseline: {contract.visual_style}."
+        )
 
     schema_copy = json.loads(json.dumps(STORY_GRAPH_JSON_SCHEMA))
     schema_copy["properties"]["scenes"]["minItems"] = n_scenes
     schema_copy["properties"]["scenes"]["maxItems"] = n_scenes
+    if not allow_map:
+        schema_copy["properties"]["scenes"]["items"]["properties"]["engine"]["enum"] = ["neural_fast"]
     req = list(schema_copy["properties"]["scenes"]["items"]["required"])
     if "visual_anchors_en" not in req:
         req.append("visual_anchors_en")
@@ -812,9 +966,10 @@ def compile_story_graph(
         {
             "role": "user",
             "content": (
-                f"Historical Documentary Subject: {topic_clean}\n"
+                f"Documentary Subject: {topic_clean}\n"
+                f"Era classification: {contract.era_classification}\n"
                 f"Target scenes: {n_scenes}\nTotal duration: {duration_s:.0f}s\n"
-                f"VerifiedFactSheet (GROUND TRUTH — DO NOT VIOLATE): {facts_block}"
+                f"VerifiedFactSheet: {facts_block}"
             ),
         },
     ]
@@ -832,8 +987,12 @@ def compile_story_graph(
         )
 
     graph = _sanitize_compiled_graph(raw_graph, topic_clean)
-    report = verify_story_graph(graph, user_prompt, min_scenes=min_scenes, max_echo_ratio=0.30)
-    hist_rep = research_induction_unit.verify_historical_consistency(graph, fact_sheet)
+    report = verify_story_graph(graph, user_prompt, min_scenes=eff_min_scenes, max_echo_ratio=0.30)
+    hist_rep = (
+        research_induction_unit.verify_historical_consistency(graph, fact_sheet)
+        if contract.enforce_pre_1900_audit
+        else {"ok": True, "reasons": [], "verified_anchor_hits": []}
+    )
     combined_reasons = [*report["reasons"], *hist_rep["reasons"]]
     combined_ok = report["ok"] and hist_rep["ok"]
 
@@ -849,11 +1008,11 @@ def compile_story_graph(
                     failing_details.append(f"scene_{s_idx} ungrounded key_entities={sc_ents}")
         detail_hint = f" Failing entities: {'; '.join(failing_details)}." if failing_details else ""
         repair_msg = (
-            "Your previous StoryGraph failed strict quality & historical-fact verification for these exact reasons: "
+            "Your previous StoryGraph failed strict quality verification for these exact reasons: "
             f"{', '.join(combined_reasons)}.{detail_hint} "
-            "Repair ALL failed scenes immediately: use ONLY VerifiedFactSheet facts, NEVER use any forbidden_hallucinations term, "
-            "write original factual Arabic narration (14-22 words, ZERO prompt echoing, ZERO meta-instructions, ZERO <think>, ZERO English/CJK/markdown), "
-            "use concrete physical key_entities, and ensure EVERY visual_prompt_en is pure English (ZERO Arabic letters!) describing living physical motion and naming the English translation of its key_entities."
+            "Repair ALL failed scenes immediately: stay strictly on the user's exact topic and era, "
+            "write original factual Arabic narration (ZERO prompt echoing, ZERO meta-instructions, ZERO <think>, ZERO English/CJK/markdown), "
+            "use concrete physical key_entities, and ensure EVERY visual_prompt_en is pure English (ZERO Arabic letters!) describing photorealistic 35mm live-action motion matching visual_anchors_en."
         )
         repair_messages = [
             *messages,
@@ -868,8 +1027,12 @@ def compile_story_graph(
         if repaired_raw is not None:
             raw_graph = repaired_raw
             graph = _sanitize_compiled_graph(repaired_raw, topic_clean)
-            report = verify_story_graph(graph, user_prompt, min_scenes=min_scenes, max_echo_ratio=0.30)
-            hist_rep = research_induction_unit.verify_historical_consistency(graph, fact_sheet)
+            report = verify_story_graph(graph, user_prompt, min_scenes=eff_min_scenes, max_echo_ratio=0.30)
+            hist_rep = (
+                research_induction_unit.verify_historical_consistency(graph, fact_sheet)
+                if contract.enforce_pre_1900_audit
+                else {"ok": True, "reasons": [], "verified_anchor_hits": []}
+            )
             combined_reasons = [*report["reasons"], *hist_rep["reasons"]]
             combined_ok = report["ok"] and hist_rep["ok"]
 
@@ -880,60 +1043,57 @@ def compile_story_graph(
             report={**report, "historical_consistency": hist_rep},
         )
 
-    _GEO_ANCHORS = {
-        "samarra", "baghdad", "iraq", "tigris", "euphrates", "abbasid", "umayyad", "umayyad_east",
-        "damascus", "cairo", "andalusia", "mecca", "jerusalem", "caliphate", "wasit", "khorasan",
-        "samarkand", "bukhara", "sindh", "east", "eastern", "hajjaj",
-    }
     scenes_out = graph.get("scenes") or []
-    spec_anchor_set = {_fold_latin(a) for a in (spec.get("anchors") or []) if a}
-    norm_prompt = _normalize_ar(topic_clean)
-    is_geo_topic = bool(spec_anchor_set & _GEO_ANCHORS) or any(
-        k in norm_prompt for k in ("العراق", "الشرق", "المشرق", "الامويه", "الاموي", "العباسيه", "فتوحات", "خراسان", "السند", "سمرقند", "بخاري", "واسط", "خريطه")
-    )
-    if not any(sc.get("engine") == "cartography" for sc in scenes_out) and is_geo_topic:
-        ctx_idx = next((i for i, sc in enumerate(scenes_out) if sc.get("beat") == "context"), 1 if len(scenes_out) >= 2 else -1)
-        if 0 <= ctx_idx < len(scenes_out):
-            is_umayyad_east = ("اموي" in norm_prompt or "الحجاج" in norm_prompt or "واسط" in norm_prompt or "السند" in norm_prompt)
-            known_cities = ["دمشق", "الكوفة", "واسط", "البصرة", "الفسطاط", "بغداد", "سامراء", "خراسان", "مرو", "بخارى", "سمرقند", "السند", "الديبل", "القاهرة", "مكة", "القدس"]
-            found_cities = [c for c in known_cities if _normalize_ar(c) in norm_prompt]
-            if is_umayyad_east:
-                found_cities = [c for c in found_cities if c not in {"بغداد", "سامراء", "القاهرة"}]
-                for req_c in ("دمشق", "الكوفة", "واسط", "البصرة", "خراسان", "سمرقند", "السند"):
-                    if req_c not in found_cities:
-                        found_cities.append(req_c)
-                emp_key = "umayyad_east"
-                reg_name = "Iraq and Eastern Umayyad Caliphate"
-                routes = ["دمشق - الكوفة - واسط - البصرة - أصفهان - نيسابور - مرو - بخارى - سمرقند", "واسط - البصرة - شيراز - السند - الديبل"]
-            else:
-                if not found_cities:
-                    found_cities = ["سامراء", "بغداد", "الكوفة", "دمشق"]
-                elif "بغداد" not in found_cities:
-                    found_cities.append("بغداد")
-                emp_key = "abbasid" if ("abbasid" in spec_anchor_set or "samarra" in spec_anchor_set) else ""
-                reg_name = "Iraq and Abbasid Caliphate" if emp_key == "abbasid" else "Middle East"
-                routes = ["بغداد - سامراء - الموصل"] if "samarra" in spec_anchor_set else []
-            scenes_out[ctx_idx]["engine"] = "cartography"
-            scenes_out[ctx_idx]["map_focus"] = {
-                "region": reg_name,
-                "target_year": fact_sheet.get("target_year"),
-                "highlight_cities": found_cities[:7],
-                "highlight_empire": emp_key,
-                "routes": routes,
-            }
-    elif fact_sheet.get("target_year") is not None:
+    # Strict map-gating: NEVER allow cartography on modern/future/science/non-map prompts
+    if not allow_map:
         for sc in scenes_out:
-            if sc.get("engine") == "cartography":
-                mf = dict(sc.get("map_focus") or {})
-                mf.setdefault("target_year", fact_sheet["target_year"])
-                if fact_sheet.get("era_tag") == "umayyad":
-                    mf["highlight_cities"] = [
-                        c for c in (mf.get("highlight_cities") or [])
-                        if str(c).strip() not in {"بغداد", "سامراء", "القاهرة", "الرياض"}
-                    ]
-                    if not mf.get("highlight_empire"):
-                        mf["highlight_empire"] = "umayyad_east"
-                sc["map_focus"] = mf
+            sc["engine"] = "neural_fast"
+            sc.pop("map_focus", None)
+    else:
+        _GEO_ANCHORS = {
+            "samarra", "baghdad", "iraq", "tigris", "euphrates", "abbasid", "umayyad", "umayyad_east",
+            "damascus", "cairo", "andalusia", "mecca", "jerusalem", "caliphate", "wasit", "khorasan",
+            "samarkand", "bukhara", "sindh", "hajjaj",
+        }
+        spec_anchor_set = {_fold_latin(a) for a in (spec.get("anchors") or []) if a}
+        norm_prompt = _normalize_ar(topic_clean)
+        is_geo_topic = contract.enforce_pre_1900_audit and (
+            bool(spec_anchor_set & _GEO_ANCHORS)
+            or any(
+                k in norm_prompt
+                for k in ("العراق", "المشرق", "الامويه", "الاموي", "العباسيه", "فتوحات", "خراسان", "السند", "سمرقند", "بخاري", "واسط", "خريطه")
+            )
+        )
+        if not any(sc.get("engine") == "cartography" for sc in scenes_out) and is_geo_topic:
+            ctx_idx = next((i for i, sc in enumerate(scenes_out) if sc.get("beat") == "context"), 1 if len(scenes_out) >= 2 else -1)
+            if 0 <= ctx_idx < len(scenes_out):
+                known_cities = ["دمشق", "الكوفة", "واسط", "البصرة", "الفسطاط", "بغداد", "سامراء", "خراسان", "مرو", "بخارى", "سمرقند", "السند", "الديبل", "القاهرة", "مكة", "القدس"]
+                found_cities = [c for c in known_cities if _normalize_ar(c) in norm_prompt]
+                if found_cities:
+                    emp_key = "umayyad_east" if ("اموي" in norm_prompt or "الحجاج" in norm_prompt or "واسط" in norm_prompt or "السند" in norm_prompt) else (
+                        "abbasid" if ("abbasid" in spec_anchor_set or "samarra" in spec_anchor_set) else ""
+                    )
+                    scenes_out[ctx_idx]["engine"] = "cartography"
+                    scenes_out[ctx_idx]["map_focus"] = {
+                        "region": "Historical Region",
+                        "target_year": fact_sheet.get("target_year"),
+                        "highlight_cities": found_cities[:7],
+                        "highlight_empire": emp_key,
+                        "routes": [],
+                    }
+        elif fact_sheet.get("target_year") is not None:
+            for sc in scenes_out:
+                if sc.get("engine") == "cartography":
+                    mf = dict(sc.get("map_focus") or {})
+                    mf.setdefault("target_year", fact_sheet["target_year"])
+                    if fact_sheet.get("era_tag") == "umayyad":
+                        mf["highlight_cities"] = [
+                            c for c in (mf.get("highlight_cities") or [])
+                            if str(c).strip() not in {"بغداد", "سامراء", "القاهرة", "الرياض"}
+                        ]
+                        if not mf.get("highlight_empire"):
+                            mf["highlight_empire"] = "umayyad_east"
+                    sc["map_focus"] = mf
 
     graph["meta_instructions"] = meta
     graph["verified_fact_sheet"] = fact_sheet

@@ -331,6 +331,32 @@ def _clear_mlx_cache() -> None:
             mx.metal.clear_cache()
 
 
+def _thermal_cooldown_pacing() -> None:
+    """Queries macOS Darwin thermal state in isolated mflux worker & sleeps 150ms/400ms when hot."""
+    if os.environ.get("RHENIUM_HEADLESS") == "1" or sys.platform != "darwin":
+        return
+    with contextlib.suppress(OSError, AttributeError, ValueError):
+        import ctypes
+        import ctypes.util
+
+        lib = ctypes.CDLL(ctypes.util.find_library("System") or "/usr/lib/libSystem.B.dylib")
+        token = ctypes.c_int(0)
+        if lib.notify_register_check(b"com.apple.system.thermalpressurelevel", ctypes.byref(token)) != 0:
+            return
+        try:
+            state = ctypes.c_uint64(0)
+            if lib.notify_get_state(token, ctypes.byref(state)) == 0:
+                raw = int(state.value)
+                if raw >= 20 or raw in {2, 3}:
+                    _clear_mlx_cache()
+                    time.sleep(0.40)
+                elif raw >= 10 or raw == 1:
+                    time.sleep(0.15)
+        finally:
+            with contextlib.suppress(Exception):
+                lib.notify_cancel(token)
+
+
 def _execute_flux2_klein_batch_in_process(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     """Executes offline MLX FLUX.2-klein-4B (txt2img and Flux2KleinEdit reference-guided edit) in-process."""
     os.environ["HF_HUB_OFFLINE"] = "1"
@@ -407,6 +433,7 @@ def _execute_flux2_klein_batch_in_process(manifest: dict[str, Any]) -> list[dict
             out_path.unlink(missing_ok=True)
             img.save(path=str(out_path), overwrite=True)
             _clear_mlx_cache()
+            _thermal_cooldown_pacing()
             results.append(
                 {
                     "index": idx,
@@ -451,7 +478,7 @@ def _execute_z_image_turbo_batch_in_process(manifest: dict[str, Any]) -> list[di
             w = int(task.get("width", 1024))
             h = int(task.get("height", 576))
             seed = int(task.get("seed", 42)) & 0x7FFFFFFF
-            steps = max(6, min(12, int(task.get("steps", 8))))
+            steps = max(4, min(12, int(task.get("steps", 6))))
             out_path = Path(task["out_path"])
             out_path.parent.mkdir(parents=True, exist_ok=True)
             gen_kw: dict[str, Any] = {
@@ -469,6 +496,8 @@ def _execute_z_image_turbo_batch_in_process(manifest: dict[str, Any]) -> list[di
             out_path.unlink(missing_ok=True)
             img.save(path=str(out_path), overwrite=True)
             _clear_mlx_cache()
+            _thermal_cooldown_pacing()
+            _thermal_cooldown_pacing()
             results.append(
                 {
                     "index": idx,
@@ -561,6 +590,9 @@ def render_sdxl_turbo_batch(
             encoding="utf-8",
         )
         env = dict(os.environ)
+        env["OMP_NUM_THREADS"] = "4"
+        env["VECLIB_MAXIMUM_THREADS"] = "4"
+        env["OPENBLAS_NUM_THREADS"] = "4"
         if watermark_ratio is not None:
             env["PYTORCH_MPS_HIGH_WATERMARK_RATIO"] = f"{float(watermark_ratio):.2f}"
             env["PYTORCH_MPS_LOW_WATERMARK_RATIO"] = "0.0"
@@ -609,6 +641,9 @@ def _run_mflux_batch_subprocess(
         env = dict(os.environ)
         env["HF_HUB_OFFLINE"] = "1"
         env["TRANSFORMERS_OFFLINE"] = "1"
+        env["OMP_NUM_THREADS"] = "4"
+        env["VECLIB_MAXIMUM_THREADS"] = "4"
+        env["OPENBLAS_NUM_THREADS"] = "4"
         repo_root = str(Path(__file__).resolve().parents[1])
         env["PYTHONPATH"] = f"{repo_root}:{env['PYTHONPATH']}" if env.get("PYTHONPATH") else repo_root
         proc = subprocess.run(

@@ -47,6 +47,24 @@ def default_overrides_path() -> Path:
     return base / "knowledge" / "pronunciation_overrides.json"
 
 
+def sanitize_arabic_script(text: str) -> str:
+    """Prompt-side Arabic script quality check ensuring clean MSA spelling before TTS."""
+    out = (text or "").strip()
+    if not out:
+        return ""
+    # Fix doubled definite-article tatweel glitches (e.g. الـلـبيئة -> البيئة, الـالـ -> ال)
+    out = re.sub(r"الـ+لـ+", "ال", out)
+    out = re.sub(r"الـ+الـ+", "ال", out)
+    # Strip decorative tatweels while preserving Hijri suffix `هـ`
+    out = re.sub(r"(?<!\dه)ـ+", "", out)
+    # Collapse corrupted stacked diacritics (>2 consecutive harakat)
+    out = re.sub(r"([\u064B-\u065F\u0670]){3,}", r"\1", out)
+    # Repair known garbled phrase artifacts before speech synthesis
+    out = re.sub(r"(?<!\w)[حخ]ط\s+وحسم(?!\w)", "خطوة حاسمة", out)
+    out = re.sub(r"\s+", " ", out).strip()
+    return out
+
+
 class ArabicTTSNormalizer:
     """Disambiguates Arabic era markers (`م`/`هـ` vs `متر`), diacritizes proper nouns, and applies user overrides."""
 
@@ -90,7 +108,7 @@ class ArabicTTSNormalizer:
         return self.save_overrides(current)
 
     def normalize(self, text: str) -> str:
-        out = (text or "").strip()
+        out = sanitize_arabic_script(text)
         if not out:
             return ""
 
@@ -107,13 +125,12 @@ class ArabicTTSNormalizer:
 
         out = _GREGORIAN_YEAR_RE.sub(_replace_meem, out)
 
-        # 3. User glossary overrides take precedence, then verified historical dictionary
+        # 3. Surgical whole-word proper-noun replacements ONLY (never blanket auto-diacritize general words)
         combined: dict[str, str] = {**DEFAULT_DIACRITIZATION_DICT, **self.load_overrides()}
         for word, rep in sorted(combined.items(), key=lambda kv: len(kv[0]), reverse=True):
-            # Match standalone Arabic word boundaries (including common conjunction prefixes و/ف/ب/ل/ك)
             escaped = re.escape(word)
             out = re.sub(
-                rf"(?<![\u0621-\u064A]){escaped}(?![\u0621-\u064A])",
+                rf"(?<![\u0621-\u064A\w]){escaped}(?![\u0621-\u064A\w])",
                 rep,
                 out,
             )

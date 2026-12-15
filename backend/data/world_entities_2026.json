@@ -12,6 +12,7 @@
         "byd han l",
         "han l 2026",
         "byd han 2026",
+        "byd han",
         "han l",
         "بي واي دي هان ال 2026",
         "بي واي دي هان",
@@ -218,6 +219,26 @@
       "lighting_signature": "natural warm desert daylight and flickering amber oil-lamp interior glow",
       "materials": "hand-woven coarse wool, unbleached linen, hammered brass, parchment scrolls, dressed limestone",
       "proportions": "human-scale period drama framing"
+    },
+    {
+      "id": "great_wall_han_dynasty",
+      "canonical_name": "Great Wall of China (Han Dynasty Frontier)",
+      "category": "landmark_historical",
+      "era": "pre_1900_historical",
+      "aliases": [
+        "حائط الصين",
+        "سور الصين",
+        "عصر هان",
+        "سلالة هان",
+        "حائط الصين في عصر هان",
+        "han dynasty",
+        "great wall of china",
+        "great wall han dynasty"
+      ],
+      "visual_geometry": "ancient Han dynasty rammed-earth and rough-hewn fieldstone frontier ramparts, square mudbrick beacon watchtowers, crenellated battlements winding across arid Gobi desert mountain ridges",
+      "lighting_signature": "natural golden-hour desert sunlight casting long dramatic shadows across weathered earthen fortifications",
+      "materials": "compacted loess rammed-earth layers, rough mountain stone, weathered timber beacon beams, ancient bronze armor",
+      "proportions": "low broad desert frontier wall with periodic square signal towers along mountain crests"
     }
   ]
 }

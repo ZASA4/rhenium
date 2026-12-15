@@ -42,13 +42,32 @@ _MODERN_SIGNAL_RE = re.compile(
 
 _FUTURE_SCIFI_RE = re.compile(
     r"\b(?:sci-?fi|science\s+fiction|cyberpunk|spaceship|starship|spacecraft|orbital|"
-    r"mars\s+colony|futuristic|hologram|quantum\s+city|dystopian|mecha|exoplanet|"
-    r"204\d|205\d|20[6-9]\d|21\d\d)\b|"
-    r"(?:خيال\s*علمي|مستقبلي|مستقبلية|سفينة\s*فضاء|مركبة\s*فضائية|سايبربانك|مستعمرة\s*المريخ|هولوغرام)",
+    r"mars\s+colony|future|futuristic|hologram|quantum\s+city|dystopian|mecha|exoplanet|"
+    r"202[89]|20[3-9]\d|21\d\d)\b|"
+    r"(?:خيال\s*علمي|في\s+المستقبل|المستقبل|مستقبلي|مستقبلية|سفينة\s*فضاء|مركبة\s*فضائية|سايبربانك|مستعمرة\s*المريخ|هولوغرام)",
     re.IGNORECASE,
 )
 
+_ANIMATION_3D_RE = re.compile(
+    r"\b(?:3d\s*render|cgi|cartoon|anime|pixar|unreal\s*engine|animation|animated)\b|"
+    r"(?:ثلاثي\s*الأبعاد|كرتون|أنمي|انمي|رسوم\s*متحركة)",
+    re.IGNORECASE,
+)
+
+_PHOTOREAL_CINEMA_STYLE = (
+    "photorealistic 35mm documentary cinema, ARRI Alexa natural lighting, "
+    "physically accurate architecture and materials, no plastic CGI, no cartoon glow, no surreal floating objects"
+)
+
 _PRE_1900_ERA_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "han_dynasty",
+        re.compile(
+            r"\b(?:han\s+dynasty|qin\s+dynasty|ming\s+dynasty|great\s+wall\s+of\s+china)\b|"
+            r"(?:عصر\s*هان|سلالة\s*هان|حائط\s*الصين|سور\s*الصين)",
+            re.IGNORECASE,
+        ),
+    ),
     (
         "umayyad",
         re.compile(
@@ -103,7 +122,8 @@ _PRE_1900_ERA_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\b(?:medieval|ancient|caliphate|caravan|horseman|horsemen|chariot|parchment|scroll|"
             r"sword|cavalry|7th\s+century|8th\s+century|9th\s+century|10th\s+century|"
             r"12th\s+century|15th\s+century|18th\s+century|dynasty|empire|ancient\s+iraq)\b|"
-            r"(?:تاريخي|تاريخية|قديماً|القديم|الخليفة|الخلافة|الفرسان|القوافل|المخطوطات|القرن\s*(?:الأول|الثاني|الثالث|السابع|التاسع))",
+            r"(?:تاريخي|تاريخية|قديماً|القديم|الخليفة|الخلافة|سلالة|إمبراطورية|امبراطورية|"
+            r"عصر\s+(?:ال)?[\u0621-\u064A]+|الفرسان|القوافل|المخطوطات|القرن\s*(?:الأول|الثاني|الثالث|السابع|التاسع))",
             re.IGNORECASE,
         ),
     ),
@@ -135,6 +155,10 @@ _DEFAULT_MODERN_NEGATIVES = (
     "medieval robes",
     "mudbrick ruins",
     "horse-drawn chariot",
+    "plastic CGI",
+    "cartoon glow",
+    "surreal floating objects",
+    "3D toy render",
 )
 
 _DEFAULT_SCIFI_NEGATIVES = (
@@ -143,6 +167,10 @@ _DEFAULT_SCIFI_NEGATIVES = (
     "distorted anatomy",
     "watermark",
     "embedded text",
+    "plastic CGI",
+    "cartoon glow",
+    "surreal floating objects",
+    "3D toy render",
 )
 
 _DEFAULT_TIMELESS_NEGATIVES = (
@@ -151,6 +179,10 @@ _DEFAULT_TIMELESS_NEGATIVES = (
     "watermark",
     "embedded text",
     "distorted geometry",
+    "plastic CGI",
+    "cartoon glow",
+    "surreal floating objects",
+    "3D toy render",
 )
 
 
@@ -266,8 +298,9 @@ class PromptContractExtractor:
                 matched_hist_tag = tag
                 break
 
-        modern_years = [y for y in years if 1900 <= y <= 2035]
-        future_years = [y for y in years if y > 2035]
+        modern_years = [y for y in years if 1900 <= y <= 2027]
+        future_years = [y for y in years if y >= 2028]
+        wants_3d = bool(_ANIMATION_3D_RE.search(cleaned))
 
         # Strict Era & Intent Sovereignty:
         # Modern vehicles/tech/companies/cities (e.g. BYD Han L 2026 near Dubai desert roads)
@@ -275,28 +308,40 @@ class PromptContractExtractor:
         if modern_hits or (modern_years and not matched_hist_tag and not has_pre_1900_year):
             era_class: EraClassification = "modern_contemporary"
             era_tag = "modern_contemporary"
-            visual_style = "crisp 2026 commercial automotive & contemporary documentary cinematography, photorealistic 35mm anamorphic lens"
+            visual_style = (
+                "stylized 3D contemporary commercial cinematography"
+                if wants_3d
+                else f"crisp 2026 commercial automotive & contemporary documentary cinematography, {_PHOTOREAL_CINEMA_STYLE}"
+            )
             lighting_palette = "clean natural golden-hour daylight with crisp specular reflections and balanced ACEScg contrast"
             negatives = _DEFAULT_MODERN_NEGATIVES
             enforce_pre_1900 = False
         elif future_hits or future_years:
             era_class = "future_scifi"
             era_tag = "future_scifi"
-            visual_style = "high-concept futuristic sci-fi cinema, precision industrial design, volumetric atmosphere"
-            lighting_palette = "cool cyan-amber architectural rim lighting with clean atmospheric depth"
+            visual_style = (
+                "high-concept 3D sci-fi animation"
+                if wants_3d
+                else f"high-concept near-future scientific documentary, {_PHOTOREAL_CINEMA_STYLE}"
+            )
+            lighting_palette = "clean natural daylight and precision industrial engineering lighting with realistic atmospheric depth"
             negatives = _DEFAULT_SCIFI_NEGATIVES
             enforce_pre_1900 = False
         elif matched_hist_tag or has_pre_1900_year:
             era_class = "pre_1900_historical"
             era_tag = matched_hist_tag or "historical_default"
-            visual_style = f"authentic {era_tag} historical period drama cinematography, physical stone and mudbrick textures"
+            visual_style = (
+                f"stylized {era_tag} 3D historical render"
+                if wants_3d
+                else f"authentic {era_tag} historical period drama cinematography, physical stone and mudbrick textures, {_PHOTOREAL_CINEMA_STYLE}"
+            )
             lighting_palette = "warm amber sunlight, natural desert dust haze, practical oil-lamp shadows"
             negatives = _DEFAULT_PRE_1900_NEGATIVES
             enforce_pre_1900 = True
         else:
             era_class = "timeless"
             era_tag = "timeless"
-            visual_style = "photorealistic documentary cinema, sharp 35mm prime lens optics, natural motion"
+            visual_style = "stylized 3D visual render" if wants_3d else _PHOTOREAL_CINEMA_STYLE
             lighting_palette = "balanced natural golden-hour daylight and soft ambient contrast"
             negatives = _DEFAULT_TIMELESS_NEGATIVES
             enforce_pre_1900 = False

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -10,8 +11,10 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
+from backend.services import metal_memory_guard
 from backend.services.arabic_tts_normalizer import (
     ArabicTTSNormalizer,
+    sanitize_arabic_script,
     write_srt_sidecar,
 )
 from backend.services.entity_grounding import EntityGroundingEngine
@@ -19,8 +22,10 @@ from backend.services.metal_memory_guard import (
     CancellationToken,
     GenerationCancelledError,
     MetalStageGuard,
+    apply_thermal_thread_caps,
     compute_metal_limits,
     get_active_stage,
+    read_thermal_pressure,
 )
 from backend.services.prompt_contract import (
     CrossShotContinuityGraph,
@@ -28,11 +33,14 @@ from backend.services.prompt_contract import (
 )
 from backend.services.stage_cache import StageCache
 from rhenium_stack import (
+    _ltx23_worker,
+    cartographic_engine,
     cinema_video_stack,
     neural_image_ensemble,
     neural_tts,
     pixel_anachronism_auditor,
     temporal_physics_critic,
+    video_dit_engine,
 )
 
 os.environ.setdefault("RHENIUM_HEADLESS", "1")
@@ -320,3 +328,124 @@ def test_api_error_codes_cancel_and_ephemeral_isolation(client: Any) -> None:
     assert 'errorCode === "MISSING_WEIGHTS"' in panel_src
     assert "hasJobOverlay ? null : item" in panel_src
     assert "cancelVideoJob" in panel_src
+
+
+def test_time_budget_governor_and_single_segment_sla() -> None:
+    gov = video_dit_engine.TimeBudgetGovernor()
+    prof = gov.plan_shot_profile(duration_sec=7.5, aspect="16:9", fps=24, n_shots=4)
+    assert prof["allow_chaining"] is False
+    assert len(prof["planned_segments"]) == 1
+    assert prof["num_frames"] <= 33
+    assert prof["distilled_steps"] <= 6
+    assert prof["dit_width"] <= 576 and prof["dit_height"] <= 320
+    assert prof["temporal_interp_factor"] in {2, 3}
+
+    segs = _ltx23_worker._plan_distilled_segments(7.5, 24, temporal_interp_factor=3, allow_chaining=False)
+    assert len(segs) == 1
+    assert 25 <= segs[0] <= 33
+
+    # Shot-1 closed-loop auto-governor steps down steps & latent grid when projected > 110s
+    adj = gov.adjust_after_shot(
+        elapsed_s=38.0,
+        shot_elapsed_s=38.0,
+        remaining_shots=3,
+        current_steps=6,
+        current_width=576,
+        current_height=320,
+        current_frames=33,
+    )
+    assert adj["adjusted"] is True
+    assert adj["steps"] == 4
+    assert adj["width"] <= 512 and adj["height"] <= 288
+    assert adj["num_frames"] <= 25
+
+    sb = cinema_video_stack.direct_cinema_storyboard("الطاقة النووية والبيئة في المستقبل", 30.0)
+    assert 3 <= len(sb["scene_beats"]) <= 4
+
+
+def test_arabic_tts_preserves_nuclear_sentence_and_fixes_glitches(tmp_path: Path) -> None:
+    norm = ArabicTTSNormalizer(overrides_path=tmp_path / "overrides.json")
+    clean_input = "في عالم مستقبلي تستخدم تقنيات الطاقة النووية النظيفة"
+    assert norm.normalize(clean_input) == clean_input
+    assert neural_tts.preprocess_arabic_for_tts(clean_input, normalizer=norm) == clean_input
+
+    glitched = "الـلـبيئة خط وحسم نحو الـلـطاقة"
+    sanitized = sanitize_arabic_script(glitched)
+    assert "الـلـ" not in sanitized
+    assert "البيئة" in sanitized
+    assert "خطوة حاسمة" in sanitized
+    assert "الطاقة" in sanitized
+
+    ipa = neural_tts._text_to_ipa_for_piper("البيئة مستقبلي")
+    assert "ʔal" in ipa
+    assert "alal" not in ipa
+
+
+def test_zero_umayyad_map_leaks_on_future_nuclear_topic() -> None:
+    nuc_prompt = "الطاقة النووية والبيئة في المستقبل"
+    c_nuc = PromptContractExtractor.extract(nuc_prompt, duration_s=30.0)
+    assert c_nuc.era_classification == "future_scifi"
+    assert c_nuc.enforce_pre_1900_audit is False
+    assert cartographic_engine.should_allow_cartography(nuc_prompt, c_nuc.era_classification) is False
+
+    sb = cinema_video_stack.direct_cinema_storyboard(nuc_prompt, 30.0)
+    assert all(b.get("engine") != "cartography" for b in sb["scene_beats"])
+    assert all(b.get("map_focus") is None for b in sb["scene_beats"])
+    blob = sb["narration_script"] + " " + " ".join(str(b.get("visual_prompt") or "") for b in sb["scene_beats"])
+    for leaked_city in ("واسط", "قرطبة", "دمشق", "سمرقند", "خراسان", "السند"):
+        assert leaked_city not in blob
+
+    spec = cartographic_engine._resolve_cartography_spec(nuc_prompt, None, None)
+    assert spec["empire_key"] is None
+    assert spec["cities"] == []
+
+
+def test_han_dynasty_vs_byd_han_l_2026_collision_fixed(tmp_path: Path) -> None:
+    han_prompt = "حائط الصين في عصر هان"
+    c_han = PromptContractExtractor.extract(han_prompt, duration_s=15.0)
+    assert c_han.era_classification == "pre_1900_historical"
+    assert c_han.era_tag == "han_dynasty"
+    assert c_han.enforce_pre_1900_audit is True
+
+    engine = EntityGroundingEngine(cache_path=tmp_path / "learned.json")
+    g_han = engine.resolve(han_prompt, allow_online=False, era_classification=c_han.era_classification)
+    assert "byd_han_l_2026" not in g_han["entity_ids"]
+    assert "great_wall_han_dynasty" in g_han["entity_ids"]
+
+    arch_han = neural_image_ensemble.architect_image_prompt(han_prompt)
+    assert "byd_han_l_2026" not in arch_han["grounded_entities"]
+    assert "2026 architecture" not in arch_han["english_prompt"]
+
+    byd_prompt = "BYD Han L 2026"
+    c_byd = PromptContractExtractor.extract(byd_prompt, duration_s=15.0)
+    assert c_byd.era_classification == "modern_contemporary"
+    assert 2026 in c_byd.explicit_years
+    g_byd = engine.resolve(byd_prompt, allow_online=False, era_classification=c_byd.era_classification)
+    assert "byd_han_l_2026" in g_byd["entity_ids"]
+    han_ent = next(e for e in g_byd["entities"] if e["id"] == "byd_han_l_2026")
+    assert "fastback sedan" in han_ent["visual_geometry"]
+
+
+def test_macos_darwin_thermal_sensor_and_thread_caps(monkeypatch: pytest.MonkeyPatch) -> None:
+    live = read_thermal_pressure()
+    assert live["level"] in {"nominal", "fair", "serious", "critical"}
+    if sys.platform == "darwin":
+        assert live["thermal_source"] in {"darwin_notify", "nsprocessinfo"}
+
+    monkeypatch.setattr(
+        metal_memory_guard,
+        "_read_darwin_thermal_state",
+        lambda: ("serious", 2, "darwin_notify", 30),
+    )
+    hot = read_thermal_pressure()
+    assert hot["level"] == "serious"
+    assert hot["vae_tile_size"] == 256
+    assert hot["max_workers"] == 1
+
+    env: dict[str, str] = {}
+    apply_thermal_thread_caps(env, max_threads=4)
+    assert env == {
+        "OMP_NUM_THREADS": "4",
+        "VECLIB_MAXIMUM_THREADS": "4",
+        "OPENBLAS_NUM_THREADS": "4",
+    }

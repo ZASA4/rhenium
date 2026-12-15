@@ -234,6 +234,25 @@ def is_cartography_prompt(prompt: str) -> bool:
     return bool(_MAP_TRIGGER_RE.search(text))
 
 
+def should_allow_cartography(prompt: str, era_classification: str) -> bool:
+    """Strict map-gating: allows maps ONLY for explicit map requests or pre-1900 historical topics with named places."""
+    text = (prompt or "").strip()
+    if not text:
+        return False
+    if is_cartography_prompt(text):
+        return True
+    if era_classification != "pre_1900_historical":
+        return False
+    low = text.lower()
+    empire_keywords = (
+        "الأموي", "الاموي", "umayyad", "العباس", "abbasid", "العثمان", "ottoman",
+        "الأندلس", "الاندلس", "andalus", "الراشد", "rashidun", "العراق", "iraq",
+        "الشام", "levant", "الحجاج", "خراسان", "السند", "سمرقند", "واسط", "سامراء",
+        "بغداد", "دمشق", "قرطبة", "غرناطة", "الكوفة", "البصرة", "القيروان",
+    )
+    return any(k in low for k in empire_keywords)
+
+
 def _ring_bbox(coords: list[list[float]]) -> tuple[float, float, float, float]:
     xs = [p[0] for p in coords]
     ys = [p[1] for p in coords]
@@ -626,8 +645,18 @@ def _resolve_cartography_spec(
             requested_cities.append(c)
             seen_city_ar.add(c["ar"])
 
+    # Zero hardcoded Umayyad/Islamic-world fallback when prompt names no empire and no cities
     if not empire_key and not requested_cities:
-        empire_key = "islamic_world"
+        return {
+            "empire_key": None,
+            "empire": None,
+            "bounds": (-12.0, 12.0, 62.0, 48.0),
+            "cities": [],
+            "requested_set": set(),
+            "title_ar": title_ar or "خريطة جغرافية",
+            "target_year": resolved_year,
+            "excluded_anachronistic_cities": excluded_cities,
+        }
 
     # Compute geographic viewport bounds cleanly
     if empire_key and empire_key in HISTORICAL_EMPIRES:
@@ -651,28 +680,29 @@ def _resolve_cartography_spec(
         pad_lat = max(4.5, (max(lats) - min(lats)) * 0.35)
         bounds = (min(lons) - pad_lon, min(lats) - pad_lat, max(lons) + pad_lon, max(lats) + pad_lat)
 
-    # Select contextual regional cities + requested cities (strictly temporally valid!)
+    # Select ONLY explicitly requested cities when no empire is matched; backfill regional cities ONLY for historical empires
     city_candidates: list[tuple[bool, dict[str, Any]]] = [(True, c) for c in requested_cities]
-    for c in HISTORICAL_CITIES:
-        if c["ar"] in seen_city_ar:
-            continue
-        if not _city_valid_for_year(c, resolved_year):
-            if c["ar"] not in excluded_cities:
-                excluded_cities.append(c["ar"])
-            continue
-        if (
-            bounds[0] + 1.5 <= c["lon"] <= bounds[2] - 1.5
-            and bounds[1] + 1.2 <= c["lat"] <= bounds[3] - 1.2
-            and (c["tier"] <= 2 or (empire_key and empire_key in c["tags"]))
-        ):
-            city_candidates.append((False, c))
+    if empire_key:
+        for c in HISTORICAL_CITIES:
+            if c["ar"] in seen_city_ar:
+                continue
+            if not _city_valid_for_year(c, resolved_year):
+                if c["ar"] not in excluded_cities:
+                    excluded_cities.append(c["ar"])
+                continue
+            if (
+                bounds[0] + 1.5 <= c["lon"] <= bounds[2] - 1.5
+                and bounds[1] + 1.2 <= c["lat"] <= bounds[3] - 1.2
+                and (c["tier"] <= 2 or empire_key in c["tags"])
+            ):
+                city_candidates.append((False, c))
     city_candidates.sort(key=lambda item: (0 if item[0] else 1, item[1]["tier"]))
     selected_cities = city_candidates[:18]
 
     resolved_title = (
         title_ar
         or (HISTORICAL_EMPIRES[empire_key]["title_ar"] if empire_key in HISTORICAL_EMPIRES else None)
-        or (f"خريطة {requested_cities[0]['ar']}" if requested_cities else "أطلس تاريخي")
+        or (f"خريطة {requested_cities[0]['ar']}" if requested_cities else "خريطة جغرافية")
     )
     return {
         "empire_key": empire_key,

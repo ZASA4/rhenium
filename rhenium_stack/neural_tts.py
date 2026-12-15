@@ -143,22 +143,32 @@ def _text_to_ipa_for_piper(text: str) -> str:
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 return re.sub(r"\s+", " ", proc.stdout.strip())
-    # Pure Python deterministic Arabic-to-IPA fallback with epenthetic short vowels
+    # Pure Python deterministic Arabic-to-IPA fallback without mangling definite articles or short vowels
     vowels = {"َ", "ُ", "ِ", "ً", "ٌ", "ٍ", "ا", "أ", "إ", "آ", "و", "ي", "ى", "ة"}
     out: list[str] = []
-    prev_cons = False
-    for ch in text:
-        if ch in _AR_CHAR_TO_IPA:
-            if prev_cons and ch not in vowels and ch != "ْ":
-                out.append("a")
-            out.append(_AR_CHAR_TO_IPA[ch])
-            prev_cons = ch not in vowels and ch != "ْ"
-        elif ch.isspace():
+    words = text.split()
+    for w_idx, word in enumerate(words):
+        if w_idx > 0:
             out.append(" ")
-            prev_cons = False
-        elif ch in ",.،؛؟!":
-            out.append(",")
-            prev_cons = False
+        i = 0
+        cons_run = 0
+        if word.startswith("ال") and len(word) > 2:
+            out.append("ʔal")
+            i = 2
+            cons_run = 0
+        while i < len(word):
+            ch = word[i]
+            if ch in _AR_CHAR_TO_IPA:
+                is_vowel = ch in vowels or ch == "ْ"
+                if not is_vowel and cons_run >= 2:
+                    out.append("a")
+                    cons_run = 0
+                out.append(_AR_CHAR_TO_IPA[ch])
+                cons_run = 0 if is_vowel else cons_run + 1
+            elif ch in ",.،؛؟!":
+                out.append(",")
+                cons_run = 0
+            i += 1
     return "".join(out) or "a"
 
 
@@ -276,7 +286,7 @@ def measure_audio_mean_volume_db(media_path: Path) -> float | None:
 
 
 def master_audio_broadcast(in_path: Path, out_wav: Path) -> dict[str, Any]:
-    """Applies 70Hz highpass, EBU R128 loudnorm (-14 LUFS), and 15ms micro-fades."""
+    """Applies 70Hz highpass, EBU R128 loudnorm (-16 LUFS), and 15ms micro-fades."""
     ffmpeg = get_ffmpeg_bin()
     if not ffmpeg:
         if in_path != out_wav:
@@ -286,7 +296,7 @@ def master_audio_broadcast(in_path: Path, out_wav: Path) -> dict[str, Any]:
     raw_dur = max(0.25, probe_audio_duration_sec(in_path))
     fade_out_start = max(0.05, raw_dur - 0.015)
     af = (
-        f"highpass=f=70,loudnorm=I=-14:TP=-1.5:LRA=11,"
+        f"highpass=f=70,loudnorm=I=-16:TP=-1.5:LRA=11,"
         f"afade=t=in:st=0:d=0.015,afade=t=out:st={fade_out_start:.3f}:d=0.015,volumedetect"
     )
     out_wav.parent.mkdir(parents=True, exist_ok=True)
@@ -316,11 +326,19 @@ def master_audio_broadcast(in_path: Path, out_wav: Path) -> dict[str, Any]:
 async def _synthesize_edge_tts_async(text: str, voice: str, out_mp3: Path) -> Path:
     import edge_tts  # type: ignore
 
-    comm = edge_tts.Communicate(text, voice=voice, rate="+0%")
-    await comm.save(str(out_mp3))
-    if not out_mp3.is_file() or out_mp3.stat().st_size < 400:
-        raise RuntimeError("edge-tts returned empty audio.")
-    return out_mp3
+    last_err: Exception | None = None
+    for attempt in range(2):
+        try:
+            comm = edge_tts.Communicate(text, voice=voice, rate="+0%")
+            await comm.save(str(out_mp3))
+            if out_mp3.is_file() and out_mp3.stat().st_size >= 400:
+                return out_mp3
+            last_err = RuntimeError("edge-tts returned empty audio.")
+        except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
+            last_err = exc
+        if attempt == 0:
+            await asyncio.sleep(0.4)
+    raise last_err or RuntimeError("edge-tts returned empty audio.")
 
 
 async def preflight_select_voice(voice_id: str = DEFAULT_VOICE_ID) -> tuple[str, str]:
@@ -335,24 +353,26 @@ async def preflight_select_voice(voice_id: str = DEFAULT_VOICE_ID) -> tuple[str,
     if os.environ.get("RHENIUM_HEADLESS") == "1":
         return ("headless_silence", "headless_silence")
 
-    with contextlib.suppress(ImportError, OSError, RuntimeError, TimeoutError, ValueError):
-        import edge_tts  # type: ignore
+    for attempt in range(2):
+        with contextlib.suppress(ImportError, OSError, RuntimeError, TimeoutError, ValueError):
+            import edge_tts  # type: ignore
 
-        comm = edge_tts.Communicate("بسم الله", voice=chosen)
-        audio_bytes = 0
+            comm = edge_tts.Communicate("بسم الله", voice=chosen)
 
-        async def _probe() -> int:
-            nonlocal audio_bytes
-            async for chunk in comm.stream():
-                if chunk.get("type") == "audio":
-                    audio_bytes += len(chunk.get("data") or b"")
-                    if audio_bytes > 500:
-                        return audio_bytes
-            return audio_bytes
+            async def _probe(c: Any = comm) -> int:
+                audio_bytes = 0
+                async for chunk in c.stream():
+                    if chunk.get("type") == "audio":
+                        audio_bytes += len(chunk.get("data") or b"")
+                        if audio_bytes > 500:
+                            return audio_bytes
+                return audio_bytes
 
-        got = await asyncio.wait_for(_probe(), timeout=6.0)
-        if got > 500:
-            return ("edge_tts", chosen)
+            got = await asyncio.wait_for(_probe(), timeout=10.0)
+            if got > 500:
+                return ("edge_tts", chosen)
+        if attempt == 0:
+            await asyncio.sleep(0.35)
 
     if piper_offline_ready():
         return ("piper_offline", "piper-ar-kareem")

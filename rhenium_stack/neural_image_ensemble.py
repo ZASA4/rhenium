@@ -94,6 +94,11 @@ def _extract_requested_overlay(prompt: str, mode: str) -> str | None:
 
 def _fallback_english_prompt(prompt: str, mode: str, *, contract: Any | None = None) -> str:
     clean = re.sub(r"https?://\S+", " ", prompt or "").strip()
+    era_cls = getattr(contract, "era_classification", None)
+    photoreal = (
+        "photorealistic 35mm documentary cinema, ARRI Alexa natural lighting, "
+        "physically accurate architecture and materials, no plastic CGI, no cartoon glow"
+    )
     if mode == "portrait_edit":
         if _has_arabic(clean):
             return (
@@ -109,16 +114,25 @@ def _fallback_english_prompt(prompt: str, mode: str, *, contract: Any | None = N
             )
         return f"{clean}, dramatic high-contrast YouTube thumbnail photography, clean composition, sharp focus, no text"
     if _has_arabic(clean):
-        if contract is not None and not getattr(contract, "enforce_pre_1900_audit", True):
+        if era_cls == "modern_contemporary":
             return (
-                "ultra-detailed photorealistic 35mm DSLR contemporary photograph, crisp authentic 2026 architecture and modern vehicles, "
-                "natural golden-hour lighting, shallow depth of field, sharp focus, 8k, no text or watermarks"
+                f"ultra-detailed {photoreal}, crisp authentic 2026 architecture and modern vehicles, "
+                "natural golden-hour lighting, shallow depth of field, sharp focus, no text or watermarks"
+            )
+        if era_cls == "future_scifi":
+            return (
+                f"ultra-detailed {photoreal}, precision clean scientific engineering and environmental architecture, "
+                "natural daylight, sharp focus, no text or watermarks"
+            )
+        if era_cls == "pre_1900_historical":
+            return (
+                f"ultra-detailed {photoreal}, authentic historical period architecture, weathered stone and earth textures, "
+                "natural golden-hour lighting, sharp focus, no text or watermarks"
             )
         return (
-            "ultra-detailed photorealistic 35mm DSLR documentary photograph, authentic historical architecture and atmosphere, "
-            "natural golden-hour lighting, shallow depth of field, sharp focus, 8k, no text or watermarks"
+            f"ultra-detailed {photoreal}, natural golden-hour lighting, shallow depth of field, sharp focus, no text or watermarks"
         )
-    return f"{clean}, ultra-detailed photorealistic photography, natural lighting, sharp focus, 8k"
+    return f"{clean}, {photoreal}, natural lighting, sharp focus, 8k"
 
 
 def _pick_local_ollama_model() -> str | None:
@@ -214,6 +228,7 @@ def architect_image_prompt(
         user_prompt,
         allow_online=(os.environ.get("RHENIUM_HEADLESS") != "1"),
         timeout_s=2.5,
+        era_classification=contract.era_classification,
     )
 
     mode = _detect_image_mode(user_prompt, has_reference=has_reference)
@@ -582,6 +597,10 @@ def generate_neural_image(
     scene_ir: Any | None = None,
 ) -> dict[str, Any]:
     """Executes the 4-stage Neuro-Symbolic Neural Image Ensemble or Cartography v2 without fake cards."""
+    from backend.services.metal_memory_guard import (
+        apply_thermal_thread_caps,
+        thermal_cooldown_if_needed,
+    )
     from rhenium_stack import (
         aces_grading,
         cartographic_engine,
@@ -644,6 +663,7 @@ def generate_neural_image(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     engine_used = model_id
+    apply_thermal_thread_caps(os.environ, max_threads=4)
     ctx = acquire_metal_lease("diffusion", required_gb=6.5) if (manage_memory and backend_runner is None) else contextlib.nullcontext()
     with ctx as lease:
         if backend_runner is not None:
@@ -762,6 +782,7 @@ def generate_neural_image(
             graded_im.save(out_path, format="PNG")
 
     unload_neural_memory()
+    thermal_cooldown_if_needed()
     if out_path.is_file() and os.environ.get("RHENIUM_HEADLESS") != "1":
         with contextlib.suppress(Exception):
             from rhenium_stack import media_learner

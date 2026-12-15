@@ -188,23 +188,33 @@ def _en_kinetic_prompt(
     if contract is not None and not contract.enforce_pre_1900_audit:
         if not clean or len(clean.split()) < 4:
             clean = _strip_arabic_chars(contract.cleaned_topic) or "Crisp contemporary commercial documentary scene"
+        low_topic = f"{contract.cleaned_topic} {clean}".lower()
+        if any(k in low_topic for k in ("نووي", "نووية", "nuclear", "reactor", "مفاعل")) and "reactor" not in clean.lower() and "nuclear" not in clean.lower():
+            clean = f"{clean}, modern civil nuclear reactor containment building and cooling towers with clean water vapor beside green valley"
         base = EntityGroundingEngine.compose_grounded_prompt(clean, grounding or {})
         if continuity is not None:
             base = continuity.compose_shot_prompt(base, shot_index)
+        if "photorealistic" not in base.lower() and "3d" not in contract.visual_style.lower():
+            base = f"{base}, photorealistic 35mm documentary cinema, ARRI Alexa natural lighting, physically accurate architecture and materials, no plastic CGI, no cartoon glow, no surreal floating objects"
         return _strip_arabic_chars(f"{base}, {cam_cue}")[:480]
 
     if not clean or len(clean.split()) < 4:
-        clean = "Historical Umayyad horsemen riding along a sun-baked desert road toward ancient mudbrick city gates"
+        clean = (
+            "Ancient Han dynasty rammed-earth frontier wall and stone beacon watchtowers along arid mountain ridge"
+            if era_tag == "han_dynasty"
+            else "Historical horsemen riding along a sun-baked desert road toward ancient stone and mudbrick city gates"
+        )
     era_label = {
+        "han_dynasty": "ancient Han dynasty historical era",
         "umayyad": "7th century Umayyad historical era",
         "abbasid": "9th century Abbasid historical era",
         "ottoman": "16th century Ottoman historical era",
         "andalusian": "medieval Andalusian historical era",
         "mamluk": "medieval Mamluk historical era",
         "mesopotamian": "ancient Mesopotamian historical era",
-    }.get(era_tag, "authentic ancient historical Middle Eastern era")
-    kinetic_cues = "living continuous motion, linen cloaks and palm fronds swaying in desert breeze, fine desert dust drifting in golden sunlight"
-    combined = f"{clean}, {era_label}, {kinetic_cues}, {cam_cue}, epic historical period drama cinematography, sun-warmed golden desert sand dunes and rocky earth, ancient hand-built mudbrick and carved limestone architecture"
+    }.get(era_tag, "authentic pre-1900 historical era")
+    kinetic_cues = "living continuous motion, traditional woven cloaks swaying in breeze, natural atmospheric dust in golden sunlight"
+    combined = f"{clean}, {era_label}, {kinetic_cues}, {cam_cue}, photorealistic 35mm historical documentary cinema, ARRI Alexa natural lighting, physically accurate masonry and materials, no plastic CGI"
     if grounding:
         combined = EntityGroundingEngine.compose_grounded_prompt(combined, grounding)
 
@@ -284,13 +294,21 @@ def direct_cinema_storyboard(
             cursor = normalized[-1]["end_sec"]
         return {"duration_sec": dur, "narration_script": " ".join(b["narration_ar"] for b in normalized if b["narration_ar"]), "scene_beats": normalized, "story_graph": None}
 
-    graph = narrative_compiler.compile_story_graph(prompt, duration_s=dur, min_scenes=5)
+    contract = PromptContractExtractor.extract(prompt, duration_s=dur)
+    allow_map = cartographic_engine.should_allow_cartography(prompt, contract.era_classification)
+    target_min = 3 if dur <= 18.0 else 4
+    graph = narrative_compiler.compile_story_graph(prompt, duration_s=dur, min_scenes=target_min)
     scenes = graph["scenes"]
     step = round(dur / max(1, len(scenes)), 2)
     beats: list[dict[str, Any]] = []
     cur = 0.0
     for idx, sc in enumerate(scenes):
         end_s = dur if idx == len(scenes) - 1 else round(cur + step, 2)
+        eng = str(sc.get("engine") or "neural_fast")
+        m_focus = sc.get("map_focus")
+        if eng == "cartography" and not allow_map:
+            eng = "neural_fast"
+            m_focus = None
         beats.append({
             "index": idx,
             "beat": sc["beat"],
@@ -301,8 +319,8 @@ def direct_cinema_storyboard(
             "narration": sc["narration_ar"],
             "narration_ar": sc["narration_ar"],
             "key_entities": sc.get("key_entities") or [],
-            "engine": sc.get("engine") or "neural_fast",
-            "map_focus": sc.get("map_focus"),
+            "engine": eng,
+            "map_focus": m_focus,
         })
         cur = end_s
     return {
@@ -459,19 +477,26 @@ def render_cinema_video(
         contract = PromptContractExtractor.extract(prompt, duration_s=duration_sec)
         era_tag = contract.era_tag
 
-        ground_key = cache.make_key("entity_grounding", {"prompt": prompt, "era": era_tag})
+        ground_key = cache.make_key("entity_grounding", {"prompt": prompt, "era": contract.era_classification})
         grounding = cache.get_json("entity_grounding", ground_key)
         if not isinstance(grounding, dict):
             grounding = EntityGroundingEngine().resolve(
                 prompt,
                 allow_online=(not is_headless),
                 timeout_s=2.5,
+                era_classification=contract.era_classification,
             )
             cache.put_json("entity_grounding", ground_key, grounding)
 
         world_bible = _build_era_world_bible(topic_clean, era_tag, contract=contract)
         plan = direct_cinema_storyboard(prompt, duration_sec, user_beats=user_beats, base_camera=camera)
         beats = plan["scene_beats"]
+        allow_map = cartographic_engine.should_allow_cartography(prompt, contract.era_classification)
+        if not allow_map:
+            for b in beats:
+                if b.get("engine") == "cartography":
+                    b["engine"] = "neural_fast"
+                    b.pop("map_focus", None)
         continuity = CrossShotContinuityGraph.build(
             contract,
             shot_count=max(1, len(beats)),
@@ -640,7 +665,7 @@ def render_cinema_video(
                     elif z_status["ready"]:
                         keyframe_engine_used = "z_image_turbo_mlx_4bit"
                         mlx_image_engine.render_z_image_turbo_batch(
-                            [{**t, "steps": 8} for t in tasks],
+                            [{**t, "steps": 6} for t in tasks],
                             Path(z_status["weights_dir"]),
                         )
                     else:
@@ -697,6 +722,7 @@ def render_cinema_video(
                 ):
                     scrubbed = re.sub(pat, rep, scrubbed, flags=re.IGNORECASE)
                 era_cues = {
+                    "han_dynasty": "ancient Han dynasty period cinema film still, rammed-earth frontier wall and stone beacon watchtowers, weathered bronze and woven linen armor, ARRI Alexa natural daylight",
                     "umayyad": "7th-century Umayyad period cinema film still, authentic ancient woven wool robes, mudbrick and carved limestone masonry, untouched desert horizon, warm golden sunlight",
                     "abbasid": "9th-century Abbasid period cinema film still, traditional flowing robes and linen turbans, baked brick courtyard arches, brass oil lamps, untouched desert horizon",
                     "ottoman": "16th-century classical Ottoman period film still, traditional caftans and silk turbans, carved stone courtyards, warm lantern light",
@@ -853,8 +879,16 @@ def render_cinema_video(
                         "progress": 52,
                     })
 
-        # 4B: Real Generative Video DiT shots (isolated 18GB Metal worker under MetalStageGuard)
-        dit_dims = {"16:9": (768, 448), "9:16": (448, 768), "1:1": (512, 512)}.get(aspect, (768, 448))
+        # 4B: Real Generative Video DiT shots (isolated 18GB Metal worker under TimeBudgetGovernor + MetalStageGuard)
+        budget_gov = video_dit_engine.TimeBudgetGovernor()
+        avg_shot_dur = sum(seg_durs[idx] for idx in neural_indices) / max(1, len(neural_indices)) if neural_indices else 5.0
+        dit_profile = budget_gov.plan_shot_profile(
+            duration_sec=avg_shot_dur,
+            aspect=aspect,
+            fps=safe_fps,
+            n_shots=max(1, len(neural_indices)),
+        )
+        dit_dims = (int(dit_profile["dit_width"]), int(dit_profile["dit_height"]))
         framing_mode = "automotive" if contract.era_classification == "modern_contemporary" else "static"
         if neural_indices:
             with MetalStageGuard("stage4_video_dit", cancel_token=cancel_token):
@@ -887,6 +921,7 @@ def render_cinema_video(
                             "fps": safe_fps,
                             "dit_width": dit_dims[0],
                             "dit_height": dit_dims[1],
+                            "num_frames": int(dit_profile["num_frames"]),
                             "target_width": w,
                             "target_height": h,
                             "framing_mode": framing_mode,

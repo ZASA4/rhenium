@@ -22,19 +22,62 @@ from typing import Any
 
 
 def _snap_8k_plus_1(n_frames: int) -> int:
-    n = max(17, min(97, int(n_frames)))
+    n = max(17, min(49, int(n_frames)))
     return ((n - 1) // 8) * 8 + 1
 
 
-def _plan_distilled_segments(duration_sec: float, fps: int, *, temporal_interp_factor: int = 2) -> list[int]:
-    """Plans 1 or 2 fast distilled 8k+1 segments tuned for <=60s Apple Silicon synthesis + 2x temporal interpolation."""
+def _plan_distilled_segments(
+    duration_sec: float,
+    fps: int,
+    *,
+    temporal_interp_factor: int = 2,
+    allow_chaining: bool = False,
+    max_frames: int = 33,
+) -> list[int]:
+    """Plans a single fast distilled 8k+1 segment (25-33 frames) tuned for 60-120s Apple Silicon SLA."""
+    if not allow_chaining:
+        n_frames = 33 if (float(duration_sec) >= 6.5 and int(max_frames) >= 33) else 25
+        return [_snap_8k_plus_1(min(int(max_frames), n_frames))]
     factor = max(1, min(3, int(temporal_interp_factor)))
     effective_dit_fps = max(8, round(max(16, min(30, int(fps))) / factor))
     total_target = max(17, round(float(duration_sec) * effective_dit_fps))
-    if total_target <= 65:
-        return [_snap_8k_plus_1(min(65, max(25, total_target)))]
-    per_seg = _snap_8k_plus_1(min(57, max(25, round(total_target / 2.0))))
+    if total_target <= 49:
+        return [_snap_8k_plus_1(min(49, max(25, total_target)))]
+    per_seg = _snap_8k_plus_1(min(49, max(25, round(total_target / 2.0))))
     return [per_seg, per_seg]
+
+
+def _thermal_cooldown_step() -> str:
+    """Queries live macOS Darwin thermal pressure & pauses 150ms/400ms + clears Metal cache if hot."""
+    if os.environ.get("RHENIUM_HEADLESS") == "1" or sys.platform != "darwin":
+        return "nominal"
+    with contextlib.suppress(OSError, AttributeError, ValueError):
+        import ctypes
+        import ctypes.util
+
+        lib = ctypes.CDLL(ctypes.util.find_library("System") or "/usr/lib/libSystem.B.dylib")
+        token = ctypes.c_int(0)
+        if lib.notify_register_check(b"com.apple.system.thermalpressurelevel", ctypes.byref(token)) != 0:
+            return "nominal"
+        try:
+            state = ctypes.c_uint64(0)
+            if lib.notify_get_state(token, ctypes.byref(state)) == 0:
+                raw = int(state.value)
+                if raw >= 30 or raw == 3:
+                    _clear_mlx()
+                    time.sleep(0.40)
+                    return "critical"
+                if raw >= 20 or raw == 2:
+                    _clear_mlx()
+                    time.sleep(0.40)
+                    return "serious"
+                if raw >= 10 or raw == 1:
+                    time.sleep(0.15)
+                    return "fair"
+        finally:
+            with contextlib.suppress(Exception):
+                lib.notify_cancel(token)
+    return "nominal"
 
 
 def _apply_metal_limits(ram_limit_gb: float = 11.5, cache_limit_gb: float = 1.5) -> None:
@@ -79,6 +122,9 @@ def main(argv: list[str] | None = None) -> int:
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     os.environ.setdefault("MLX_USE_DEFAULT_DEVICE", "gpu")
+    os.environ["OMP_NUM_THREADS"] = "4"
+    os.environ["VECLIB_MAXIMUM_THREADS"] = "4"
+    os.environ["OPENBLAS_NUM_THREADS"] = "4"
 
     parser = argparse.ArgumentParser(description="RHENIUM Isolated LTX-2.3 Q4 MLX Worker")
     parser.add_argument("--batch-json", required=True)
@@ -107,8 +153,8 @@ def main(argv: list[str] | None = None) -> int:
     from ltx_pipelines_mlx.utils.args import image_conditioning_input  # type: ignore
 
     _apply_metal_limits(
-        float(manifest.get("metal_memory_limit_gb") or 11.5),
-        float(manifest.get("metal_cache_limit_gb") or 1.5),
+        min(11.5, float(manifest.get("metal_memory_limit_gb") or 11.5)),
+        min(1.5, float(manifest.get("metal_cache_limit_gb") or 1.5)),
     )
 
     t_load = time.perf_counter()
@@ -130,15 +176,23 @@ def main(argv: list[str] | None = None) -> int:
     gen_sig = inspect.signature(pipe.generate_and_save)
     gen_params = set(gen_sig.parameters.keys())
     accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in gen_sig.parameters.values())
-    interp_factor = int(manifest.get("temporal_interp_factor") or 2)
-    distilled_steps = max(4, min(10, int(manifest.get("distilled_steps") or 8)))
+    interp_factor = max(2, min(3, int(manifest.get("temporal_interp_factor") or 2)))
+    allow_chaining = bool(manifest.get("allow_chaining", False))
+    budget_target_s = float(manifest.get("budget_target_s") or 110.0)
+    active_steps = max(4, min(6, int(manifest.get("distilled_steps") or 6)))
+    stepdown_grid: tuple[int, int] | None = None
+    max_frames_cap = 33
 
+    batch_t0 = time.perf_counter()
     results: list[dict[str, Any]] = []
     try:
         for idx, task in enumerate(tasks):
             t0 = time.perf_counter()
-            dit_w = max(384, ((int(task.get("dit_width", 768)) + 31) // 32) * 32)
-            dit_h = max(384, ((int(task.get("dit_height", 448)) + 31) // 32) * 32)
+            if stepdown_grid is not None:
+                dit_w, dit_h = stepdown_grid
+            else:
+                dit_w = max(256, ((int(task.get("dit_width", 512)) + 31) // 32) * 32)
+                dit_h = max(256, ((int(task.get("dit_height", 288)) + 31) // 32) * 32)
             fps = max(16, min(30, int(task.get("fps", 24))))
             dur_s = max(1.8, float(task.get("duration_sec", 4.0)))
             seed = int(task.get("seed", 42)) & 0x7FFFFFFF
@@ -147,11 +201,19 @@ def main(argv: list[str] | None = None) -> int:
             if not keyframe_path.is_file():
                 raise FileNotFoundError(f"Hero keyframe missing for shot {idx}: {keyframe_path}")
 
-            seg_frames_list = _plan_distilled_segments(dur_s, fps, temporal_interp_factor=interp_factor)
+            req_frames = min(max_frames_cap, int(task.get("num_frames") or 33))
+            seg_frames_list = _plan_distilled_segments(
+                dur_s,
+                fps,
+                temporal_interp_factor=interp_factor,
+                allow_chaining=allow_chaining,
+                max_frames=req_frames,
+            )
             raw_seg_dir = Path(task["raw_seg_dir"])
             raw_seg_dir.mkdir(parents=True, exist_ok=True)
             seg_mp4s: list[str] = []
             anchor_path = keyframe_path
+            steps_used = active_steps
 
             with tempfile.TemporaryDirectory(prefix="rhen_ltx23_chain_") as chain_tmp:
                 for seg_i, n_frames in enumerate(seg_frames_list):
@@ -167,17 +229,18 @@ def main(argv: list[str] | None = None) -> int:
                         "height": dit_h,
                         "width": dit_w,
                         "num_frames": n_frames,
-                        "frame_rate": float(max(12, round(fps / max(1, interp_factor)))),
+                        "frame_rate": float(max(8, round(fps / max(1, interp_factor)))),
                         "seed": (seed + seg_i * 997) & 0x7FFFFFFF,
                         "images": cond,
                         "generated_keyframes": 0,
                     }
                     if accepts_kwargs or "num_inference_steps" in gen_params:
-                        call_kw["num_inference_steps"] = distilled_steps
+                        call_kw["num_inference_steps"] = steps_used
                     if accepts_kwargs or "guidance_scale" in gen_params:
                         call_kw["guidance_scale"] = 1.0
                     pipe.generate_and_save(**call_kw)
                     _clear_mlx()
+                    _thermal_cooldown_step()
                     if not seg_out.is_file() or seg_out.stat().st_size < 1024:
                         raise RuntimeError(f"LTX-2.3 Q4 produced empty segment output: {seg_out}")
                     seg_mp4s.append(str(seg_out))
@@ -189,6 +252,22 @@ def main(argv: list[str] | None = None) -> int:
                         )
 
             elapsed_s = round(time.perf_counter() - t0, 3)
+            total_elapsed_s = time.perf_counter() - batch_t0
+            rem_shots = len(tasks) - (idx + 1)
+            governor_adjusted = False
+            if rem_shots > 0 and (total_elapsed_s + elapsed_s * rem_shots) > budget_target_s:
+                governor_adjusted = True
+                active_steps = min(active_steps, 4)
+                step_scale = float(active_steps) / float(max(1, steps_used))
+                if (total_elapsed_s + elapsed_s * step_scale * rem_shots) > budget_target_s or steps_used <= 4:
+                    if dit_w > dit_h:
+                        stepdown_grid = (512, 288) if dit_w > 512 else (448, 256)
+                    elif dit_h > dit_w:
+                        stepdown_grid = (288, 512) if dit_h > 512 else (256, 448)
+                    else:
+                        stepdown_grid = (320, 320)
+                    max_frames_cap = 25
+
             row = {
                 "index": idx,
                 "shot_index": int(task.get("shot_index", idx)),
@@ -196,6 +275,9 @@ def main(argv: list[str] | None = None) -> int:
                 "native_width": dit_w,
                 "native_height": dit_h,
                 "fps": fps,
+                "temporal_interp_factor": interp_factor,
+                "steps_used": steps_used,
+                "governor_adjusted": governor_adjusted,
                 "planned_frames": seg_frames_list,
                 "checkpoint_file": "transformer-distilled-1.1.safetensors",
                 "active_engine": "ltx_2_3_mlx_q4",

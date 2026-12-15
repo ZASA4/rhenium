@@ -9,7 +9,10 @@ Provides:
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import ctypes.util
 import gc
+import os
 import subprocess
 import sys
 import threading
@@ -165,12 +168,120 @@ def hard_evict_metal() -> dict[str, Any]:
     return {"cleared_mlx": cleared_mlx, "cleared_mps": cleared_mps, "ts": time.time()}
 
 
+_THERMAL_ORDER: dict[str, int] = {
+    "nominal": 0,
+    "fair": 1,
+    "serious": 2,
+    "critical": 3,
+}
+
+
+def _map_darwin_notify_thermal(raw: int) -> tuple[str, int]:
+    """Maps macOS `com.apple.system.thermalpressurelevel` values (0/10/20/30 or 0..3) to thermal levels."""
+    val = int(raw)
+    if val >= 30 or val == 3:
+        return ("critical", 3)
+    if val >= 20 or val == 2:
+        return ("serious", 2)
+    if val >= 10 or val == 1:
+        return ("fair", 1)
+    return ("nominal", 0)
+
+
+def _read_darwin_notify_thermal() -> tuple[str, int, int] | None:
+    """Queries live macOS Darwin `notify_get_state("com.apple.system.thermalpressurelevel")`."""
+    if sys.platform != "darwin":
+        return None
+    with contextlib.suppress(OSError, AttributeError, ValueError):
+        lib_path = ctypes.util.find_library("System") or "/usr/lib/libSystem.B.dylib"
+        lib = ctypes.CDLL(lib_path)
+        token = ctypes.c_int(0)
+        rc_reg = lib.notify_register_check(
+            b"com.apple.system.thermalpressurelevel",
+            ctypes.byref(token),
+        )
+        if rc_reg != 0:
+            return None
+        try:
+            state = ctypes.c_uint64(0)
+            rc_get = lib.notify_get_state(token, ctypes.byref(state))
+            if rc_get != 0:
+                return None
+            raw = int(state.value)
+            level, rank = _map_darwin_notify_thermal(raw)
+            return (level, rank, raw)
+        finally:
+            with contextlib.suppress(Exception):
+                lib.notify_cancel(token)
+    return None
+
+
+def _read_nsprocessinfo_thermal() -> tuple[str, int, int] | None:
+    """Queries live macOS `NSProcessInfo.processInfo.thermalState` via ctypes Objective-C runtime."""
+    if sys.platform != "darwin":
+        return None
+    with contextlib.suppress(OSError, AttributeError, ValueError):
+        objc_path = ctypes.util.find_library("objc") or "/usr/lib/libobjc.A.dylib"
+        objc = ctypes.CDLL(objc_path)
+        ctypes.CDLL("/System/Library/Frameworks/Foundation.framework/Foundation")
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        objc.objc_msgSend.restype = ctypes.c_void_p
+        objc.objc_msgSend.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+
+        cls = objc.objc_getClass(b"NSProcessInfo")
+        if not cls:
+            return None
+        pi = objc.objc_msgSend(cls, objc.sel_registerName(b"processInfo"))
+        if not pi:
+            return None
+        objc.objc_msgSend.restype = ctypes.c_long
+        raw = int(objc.objc_msgSend(pi, objc.sel_registerName(b"thermalState")))
+        level_map = {0: "nominal", 1: "fair", 2: "serious", 3: "critical"}
+        clamped = max(0, min(3, raw))
+        return (level_map[clamped], clamped, raw)
+    return None
+
+
+def _read_darwin_thermal_state() -> tuple[str, int, str, int | None]:
+    """Reads live Apple Silicon thermal pressure via Darwin notify API + NSProcessInfo."""
+    if sys.platform != "darwin":
+        return ("nominal", 0, "non_darwin", None)
+    notify_res = _read_darwin_notify_thermal()
+    ns_res = _read_nsprocessinfo_thermal()
+    if notify_res is not None and ns_res is not None:
+        if ns_res[1] > notify_res[1]:
+            return (ns_res[0], ns_res[1], "nsprocessinfo", ns_res[2])
+        return (notify_res[0], notify_res[1], "darwin_notify", notify_res[2])
+    if notify_res is not None:
+        return (notify_res[0], notify_res[1], "darwin_notify", notify_res[2])
+    if ns_res is not None:
+        return (ns_res[0], ns_res[1], "nsprocessinfo", ns_res[2])
+    return ("nominal", 0, "darwin_fallback", None)
+
+
+def _max_thermal_level(a: str, b: str) -> str:
+    return a if _THERMAL_ORDER.get(a, 0) >= _THERMAL_ORDER.get(b, 0) else b
+
+
+def apply_thermal_thread_caps(env: dict[str, str] | None = None, max_threads: int = 4) -> dict[str, str]:
+    """Caps CPU BLAS/OpenMP threads during Metal inference so CPU+GPU heat do not stack."""
+    target = os.environ if env is None else env
+    cap = str(max(1, min(8, int(max_threads))))
+    target["OMP_NUM_THREADS"] = cap
+    target["VECLIB_MAXIMUM_THREADS"] = cap
+    target["OPENBLAS_NUM_THREADS"] = cap
+    return target
+
+
 def read_thermal_pressure() -> dict[str, Any]:
-    """Reads non-blocking thermal & memory pressure and recommends VAE tile size & concurrency."""
+    """Reads live macOS Darwin thermal state + memory pressure and recommends VAE tile size & cooldown."""
     ram_total_gb = detect_unified_memory_gb()
     ram_used_gb = round(ram_total_gb * 0.45, 2)
     pressure_level = 0
-    thermal = "nominal"
+    mem_thermal = "nominal"
 
     with contextlib.suppress(ImportError, OSError):
         import psutil  # type: ignore
@@ -181,10 +292,10 @@ def read_thermal_pressure() -> dict[str, Any]:
         pct = float(vm.percent)
         if pct >= 88.0:
             pressure_level = 2
-            thermal = "serious"
+            mem_thermal = "serious"
         elif pct >= 76.0:
             pressure_level = 1
-            thermal = "fair"
+            mem_thermal = "fair"
 
     if sys.platform == "darwin":
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
@@ -199,9 +310,13 @@ def read_thermal_pressure() -> dict[str, Any]:
                 lvl = int(proc.stdout.strip())
                 pressure_level = max(pressure_level, lvl)
                 if lvl >= 4:
-                    thermal = "critical"
+                    mem_thermal = _max_thermal_level(mem_thermal, "critical")
                 elif lvl >= 2:
-                    thermal = "serious"
+                    mem_thermal = _max_thermal_level(mem_thermal, "serious")
+
+    darwin_thermal, darwin_rank, thermal_source, darwin_raw = _read_darwin_thermal_state()
+    thermal = _max_thermal_level(darwin_thermal, mem_thermal)
+    pressure_level = max(pressure_level, darwin_rank)
 
     if thermal in {"critical", "serious"}:
         vae_tile = 256
@@ -216,11 +331,32 @@ def read_thermal_pressure() -> dict[str, Any]:
     return {
         "level": thermal,
         "pressure_level": pressure_level,
+        "thermal_source": thermal_source,
+        "darwin_thermal_raw": darwin_raw,
         "memory_used_gb": ram_used_gb,
         "memory_total_gb": ram_total_gb,
         "vae_tile_size": vae_tile,
         "max_workers": max_workers,
     }
+
+
+def thermal_cooldown_if_needed(*, headless_skip: bool = True) -> dict[str, Any]:
+    """Applies Metal sync cooldown pacing when macOS thermal state is fair/serious/critical."""
+    info = read_thermal_pressure()
+    level = str(info.get("level") or "nominal")
+    if headless_skip and os.environ.get("RHENIUM_HEADLESS") == "1":
+        return {"level": level, "slept_s": 0.0, "cleared_cache": False}
+    slept_s = 0.0
+    cleared = False
+    if level == "fair":
+        time.sleep(0.15)
+        slept_s = 0.15
+    elif level in {"serious", "critical"}:
+        hard_evict_metal()
+        cleared = True
+        time.sleep(0.40)
+        slept_s = 0.40
+    return {"level": level, "slept_s": slept_s, "cleared_cache": cleared}
 
 
 _STAGE_LOCK = threading.Lock()
