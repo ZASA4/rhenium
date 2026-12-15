@@ -27,8 +27,9 @@ def default_mflux_python() -> Path | None:
         cand = Path.home() / "Library" / "Application Support" / "Rhenium" / "engines" / "mflux-mlx" / ".venv" / "bin" / "python"
         if cand.is_file():
             return cand
-    if importlib.util.find_spec("mflux.models.flux2") is not None:
-        return Path(sys.executable)
+    with contextlib.suppress(ModuleNotFoundError, ValueError):
+        if importlib.util.find_spec("mflux") is not None and importlib.util.find_spec("mflux.models.flux2") is not None:
+            return Path(sys.executable)
     return None
 
 

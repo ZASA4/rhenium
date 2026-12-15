@@ -210,3 +210,19 @@ def test_anti_melt_sharpness_gate_and_phase_barrier() -> None:
 
     barrier = silicon_governor.enforce_phase_barrier("unit_test_barrier", require_ollama_empty=True)
     assert barrier["ps_empty"] is True
+
+
+def test_default_mflux_python_handles_missing_mflux_on_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+    import sys
+
+    monkeypatch.delenv("RHENIUM_MFLUX_PYTHON", raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    def _fake_find_spec(name: str) -> None:
+        if name.startswith("mflux."):
+            raise ModuleNotFoundError("No module named 'mflux'")
+
+    monkeypatch.setattr(importlib.util, "find_spec", _fake_find_spec)
+    assert mlx_image_engine.default_mflux_python() is None
+    assert mlx_image_engine.mflux_available() is False
