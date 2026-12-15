@@ -27,6 +27,30 @@ export type ActiveStudioSlot =
   | { kind: "video"; item: MediaItem; playbackToken: number }
   | { kind: "image"; item: MediaItem; playbackToken: number };
 
+export interface DirectorContractSummary {
+  era_classification: string;
+  era_tag?: string;
+  grounded_entities: string[];
+}
+
+export interface VideoJobStatus {
+  jobId: string;
+  progress: number;
+  stage: string;
+  stageKey?: string;
+  elapsedSec?: number;
+  etaSec?: number | null;
+  memoryUsedGb?: number;
+  memoryTotalGb?: number;
+  thermalLevel?: string;
+  directorContract?: DirectorContractSummary;
+  segmentCount?: number;
+  planLabel?: string;
+  shotThumbnails?: string[];
+  errorCode?: string;
+  error?: string;
+}
+
 export interface SceneBeat {
   id: string;
   start_sec: number;

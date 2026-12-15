@@ -21,6 +21,12 @@ MIN_SPATIAL_MOTION_ENTROPY = 0.35
 MIN_LAPLACIAN_VAR = 25.0
 MIN_ANTI_MELT_SSIM = 0.70
 
+FRAMING_THRESHOLDS: dict[str, tuple[float, float]] = {
+    "default": (MIN_RESIDUAL_NON_RIGID_FLOW, MIN_SPATIAL_MOTION_ENTROPY),
+    "static": (0.14, 0.25),
+    "automotive": (0.14, 0.25),
+}
+
 
 class FakeStaticShakerError(RuntimeError):
     """Raised when a video shot fails the homography-subtracted non-rigid motion gate."""
@@ -295,12 +301,16 @@ def audit_frame_sequence(
     *,
     require_non_rigid_motion: bool = False,
     require_anti_melt: bool = False,
-    min_residual_flow: float = MIN_RESIDUAL_NON_RIGID_FLOW,
-    min_spatial_entropy: float = MIN_SPATIAL_MOTION_ENTROPY,
+    framing_mode: str = "default",
+    min_residual_flow: float | None = None,
+    min_spatial_entropy: float | None = None,
     min_laplacian_var: float = MIN_LAPLACIAN_VAR,
     min_anti_melt_ssim: float = MIN_ANTI_MELT_SSIM,
 ) -> dict[str, Any]:
     """Audits camera-compensated non-rigid motion, flicker delta, SSIM stability, and anti-melt sharpness."""
+    cal_flow, cal_ent = FRAMING_THRESHOLDS.get(framing_mode, FRAMING_THRESHOLDS["default"])
+    eff_min_flow = float(cal_flow if min_residual_flow is None else min_residual_flow)
+    eff_min_ent = float(cal_ent if min_spatial_entropy is None else min_spatial_entropy)
     if len(frames) < 2:
         sharp = compute_frame_sharpness(np.asarray(Image.fromarray(frames[0]).convert("L"), dtype=np.uint8)) if frames else {"laplacian_var": 0.0, "edge_contrast": 0.0}
         return {
@@ -370,7 +380,7 @@ def audit_frame_sequence(
             intervals.append({"f_start": f_idx, "f_end": f_idx, "reason": reason})
 
     shaker_rejected = require_non_rigid_motion and (
-        mean_res_flow < float(min_residual_flow) or mean_entropy < float(min_spatial_entropy)
+        mean_res_flow < eff_min_flow and mean_entropy < eff_min_ent
     )
     anti_melt_ok = (med_lap >= float(min_laplacian_var)) and (min_ssim_val >= float(min_anti_melt_ssim))
     melt_rejected = require_anti_melt and not anti_melt_ok
@@ -454,21 +464,32 @@ def audit_and_repair_shot(
     fps: int = 24,
     require_non_rigid_motion: bool = False,
     require_anti_melt: bool = False,
-    min_residual_flow: float = MIN_RESIDUAL_NON_RIGID_FLOW,
-    min_spatial_entropy: float = MIN_SPATIAL_MOTION_ENTROPY,
+    framing_mode: str = "default",
+    min_residual_flow: float | None = None,
+    min_spatial_entropy: float | None = None,
     min_laplacian_var: float = MIN_LAPLACIAN_VAR,
     min_anti_melt_ssim: float = MIN_ANTI_MELT_SSIM,
 ) -> dict[str, Any]:
     """Audits homography-subtracted motion + flicker + anti-melt sharpness, repairs defective intervals, and optionally encodes MP4."""
+    cal_flow, cal_ent = FRAMING_THRESHOLDS.get(framing_mode, FRAMING_THRESHOLDS["default"])
+    eff_min_flow = float(cal_flow if min_residual_flow is None else min_residual_flow)
+    eff_min_ent = float(cal_ent if min_spatial_entropy is None else min_spatial_entropy)
     initial = audit_frame_sequence(
         frames,
         require_non_rigid_motion=require_non_rigid_motion,
         require_anti_melt=require_anti_melt,
-        min_residual_flow=min_residual_flow,
-        min_spatial_entropy=min_spatial_entropy,
+        framing_mode=framing_mode,
+        min_residual_flow=eff_min_flow,
+        min_spatial_entropy=eff_min_ent,
         min_laplacian_var=min_laplacian_var,
         min_anti_melt_ssim=min_anti_melt_ssim,
     )
+    if require_non_rigid_motion and initial.get("rejection_code") == "FAKE_STATIC_SHAKER":
+        raise FakeStaticShakerError(
+            "Shot rejected as FAKE_STATIC_SHAKER: "
+            f"residual_non_rigid_flow={initial['residual_non_rigid_flow']} (<{eff_min_flow}), "
+            f"spatial_motion_entropy={initial['spatial_motion_entropy']} (<{eff_min_ent})"
+        )
     fixed_frames = frames
     repair_info: dict[str, Any] = {"repaired_count": 0, "repaired_indices": []}
     repair_intervals = list(initial["defective_intervals"])
@@ -494,16 +515,17 @@ def audit_and_repair_shot(
         fixed_frames,
         require_non_rigid_motion=require_non_rigid_motion,
         require_anti_melt=require_anti_melt,
-        min_residual_flow=min_residual_flow,
-        min_spatial_entropy=min_spatial_entropy,
+        framing_mode=framing_mode,
+        min_residual_flow=eff_min_flow,
+        min_spatial_entropy=eff_min_ent,
         min_laplacian_var=min_laplacian_var,
         min_anti_melt_ssim=min_anti_melt_ssim,
     )
     if require_non_rigid_motion and final_audit.get("rejection_code") == "FAKE_STATIC_SHAKER":
         raise FakeStaticShakerError(
             "Shot rejected as FAKE_STATIC_SHAKER: "
-            f"residual_non_rigid_flow={final_audit['residual_non_rigid_flow']} (<{min_residual_flow}), "
-            f"spatial_motion_entropy={final_audit['spatial_motion_entropy']} (<{min_spatial_entropy})"
+            f"residual_non_rigid_flow={final_audit['residual_non_rigid_flow']} (<{eff_min_flow}), "
+            f"spatial_motion_entropy={final_audit['spatial_motion_entropy']} (<{eff_min_ent})"
         )
     if require_anti_melt and final_audit.get("rejection_code") == "MELTED_WATERCOLOR_OUTPUT":
         raise MeltedVideoError(

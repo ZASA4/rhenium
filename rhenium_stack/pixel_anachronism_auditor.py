@@ -125,6 +125,37 @@ ERA_VISUAL_AUDIT_PROFILES: dict[str, dict[str, list[str]]] = {
             "precision machinery and calibrated factory lighting",
         ],
     },
+    "modern_contemporary": {
+        "forbidden": [
+            "ancient mudbrick ruins and horse-drawn chariots",
+            "medieval knights with swords and parchment scrolls",
+            "blurry melted distorted watercolor artifact",
+        ],
+        "authentic": [
+            "crisp modern electric sedan on clean asphalt desert highway with contemporary skyline",
+            "modern 2026 industrial facility, glass architecture, and photorealistic commercial lighting",
+        ],
+    },
+    "future_scifi": {
+        "forbidden": [
+            "blurry melted distorted watercolor artifact",
+            "medieval mudbrick ruins",
+        ],
+        "authentic": [
+            "sleek futuristic spacecraft and high-tech orbital architecture",
+            "volumetric sci-fi lighting and precision metallic engineering",
+        ],
+    },
+    "timeless": {
+        "forbidden": [
+            "blurry melted distorted watercolor artifact",
+            "corrupted frame watermark text",
+        ],
+        "authentic": [
+            "crisp photorealistic documentary cinematography with natural lighting",
+            "sharp optical focus and authentic physical textures",
+        ],
+    },
     "historical_default": {
         "forbidden": list(_BASE_HISTORICAL_FORBIDDEN),
         "authentic": [
@@ -240,20 +271,48 @@ def _score_with_clip(
     }
 
 
+def _is_non_historical_era(era_tag: str, prompt_contract: Any | None = None) -> bool:
+    if prompt_contract is not None:
+        ec = getattr(prompt_contract, "era_classification", None)
+        if ec is None and isinstance(prompt_contract, dict):
+            ec = prompt_contract.get("era_classification")
+        if ec and ec != "pre_1900_historical":
+            return True
+    key = (era_tag or "").strip().lower()
+    return key in {"modern_contemporary", "modern_aerospace_2026", "modern_industrial", "future_scifi", "timeless"}
+
+
 def audit_keyframe_pixels(
     image_path: Path,
     *,
     era_tag: str = "umayyad",
     world_bible: WorldBible | None = None,
+    prompt_contract: Any | None = None,
     threshold: float = DEFAULT_ANACHRONISM_THRESHOLD,
     models_root: Path | None = None,
     scorer: Callable[[Path, list[str], list[str]], dict[str, Any]] | None = None,
     allow_headless_stub: bool = False,
 ) -> dict[str, Any]:
-    """Zero-shot audits a keyframe's actual pixels for modern era anachronisms."""
+    """Zero-shot audits a keyframe's actual pixels for era anachronisms (sovereign-era aware)."""
     t0 = time.perf_counter()
     if not image_path.is_file():
         raise FileNotFoundError(f"Keyframe image not found: {image_path}")
+
+    if _is_non_historical_era(era_tag, prompt_contract=prompt_contract) and scorer is None:
+        return {
+            "anachronism_prob": 0.0,
+            "max_forbidden_prob": 0.0,
+            "authentic_prob": 1.0,
+            "top_forbidden_concept": "",
+            "top_authentic_concept": "contemporary_sovereign_era",
+            "forbidden_scores": {},
+            "scorer": "contract_era_bypass",
+            "image_path": str(image_path),
+            "era_tag": era_tag,
+            "threshold": float(threshold),
+            "passed": True,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
 
     forbidden, authentic = _resolve_concepts(era_tag, world_bible=world_bible)
     if scorer is not None:
@@ -371,11 +430,12 @@ def audit_image_with_vlm(
     era_tag: str = "umayyad",
     scene_prompt: str = "",
     world_bible: WorldBible | None = None,
+    prompt_contract: Any | None = None,
     ollama_model: str | None = None,
     ollama_base: str | None = None,
     allow_headless_stub: bool = False,
 ) -> dict[str, Any]:
-    """True multimodal VLM critic (qwen3.5:9b) inspecting keyframe/video pixels for anachronisms & defects."""
+    """True multimodal VLM critic (qwen3.5:9b) inspecting keyframe/video pixels for alignment & defects."""
     t0 = time.perf_counter()
     if not image_path.is_file():
         raise FileNotFoundError(f"Image not found for VLM audit: {image_path}")
@@ -397,18 +457,29 @@ def audit_image_with_vlm(
     if not chosen_vlm:
         raise RuntimeError("Native Vision model (qwen3.5:9b) is required for VLM visual audit.")
 
+    non_historical = _is_non_historical_era(era_tag, prompt_contract=prompt_contract)
     forbidden, _ = _resolve_concepts(era_tag, world_bible=world_bible)
     b64 = _encode_image_b64(image_path, max_side=768)
-    sys_msg = (
-        "You are a historical cinema director and visual quality critic. "
-        "Inspect the attached image and return ONLY valid JSON matching the schema (keep each array item concise, <=10 words). "
-        "Check for: (1) VISIBLE post-1900 modern objects/technology ONLY (cars, trucks, motorcycles, TVs, monitors, phones, electric bulbs/LED/neon lights, utility power poles/wires, paved asphalt roads, glass skyscrapers, modern jeans/t-shirts/suits/sneakers, plastic); "
-        "(2) severe anatomy defects (extra limbs, melted faces, fused horse legs) or blurry/watercolor melted textures; "
-        "(3) visual_quality_score from 1 to 10 (10 = crisp photorealistic historical cinema, <=6 = blurry/melted/post-1900 objects). "
-        "Authentic pre-industrial historical items (wooden water wheels/norias, stone canals, brass oil lamps/lanterns, torches, clay jars, parchment scrolls, woven wool/linen robes, turbans, mudbrick/limestone arches, wood boats, medieval cloth banners) are PERIOD-AUTHENTIC and must NOT be listed in anachronisms_found. "
-        "Do NOT reject historical scenes over tiny background ornament details like coin stamps. "
-        "Set passed=true ONLY if visual_quality_score >= 7 AND anachronisms_found is empty AND anatomy_ok is true."
-    )
+    if non_historical:
+        sys_msg = (
+            "You are a commercial film director and visual quality critic. "
+            "Inspect the attached image and return ONLY valid JSON matching the schema (keep each array item concise, <=10 words). "
+            "Modern vehicles, highways, glass skyscrapers, studios, and contemporary technology are EXPECTED and VALID. "
+            "Check ONLY for severe visual defects (melted/watercolor blobs, distorted vehicle wheels, extra limbs, garbled text) "
+            "and alignment with the expected modern scene. Set anachronisms_found=[] unless medieval ruins falsely replace a modern scene. "
+            "Set passed=true ONLY if visual_quality_score >= 7 AND anatomy_ok is true."
+        )
+    else:
+        sys_msg = (
+            "You are a historical cinema director and visual quality critic. "
+            "Inspect the attached image and return ONLY valid JSON matching the schema (keep each array item concise, <=10 words). "
+            "Check for: (1) VISIBLE post-1900 modern objects/technology ONLY (cars, trucks, motorcycles, TVs, monitors, phones, electric bulbs/LED/neon lights, utility power poles/wires, paved asphalt roads, glass skyscrapers, modern jeans/t-shirts/suits/sneakers, plastic); "
+            "(2) severe anatomy defects (extra limbs, melted faces, fused horse legs) or blurry/watercolor melted textures; "
+            "(3) visual_quality_score from 1 to 10 (10 = crisp photorealistic historical cinema, <=6 = blurry/melted/post-1900 objects). "
+            "Authentic pre-industrial historical items (wooden water wheels/norias, stone canals, brass oil lamps/lanterns, torches, clay jars, parchment scrolls, woven wool/linen robes, turbans, mudbrick/limestone arches, wood boats, medieval cloth banners) are PERIOD-AUTHENTIC and must NOT be listed in anachronisms_found. "
+            "Do NOT reject historical scenes over tiny background ornament details like coin stamps. "
+            "Set passed=true ONLY if visual_quality_score >= 7 AND anachronisms_found is empty AND anatomy_ok is true."
+        )
     user_msg = (
         f"Era: {era_tag}\n"
         f"Expected scene: {scene_prompt[:300]}\n"

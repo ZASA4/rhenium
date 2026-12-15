@@ -33,9 +33,18 @@ import type {
   VideoCamera,
   VideoExportPreset,
   VideoExportResult,
+  VideoJobStatus,
   VideoModelId,
   VideoPreset,
 } from "./types";
+
+function extractApiErrorCode(err: unknown): string {
+  if (err instanceof ApiError && err.detail && typeof err.detail === "object" && "code" in err.detail) {
+    const raw = String((err.detail as { code: unknown }).code ?? "GENERATION_FAILED");
+    return raw === "weights_missing" ? "MISSING_WEIGHTS" : raw;
+  }
+  return "GENERATION_FAILED";
+}
 
 function uid(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
@@ -119,15 +128,7 @@ interface RheniumStore {
   videoSeedLock: boolean;
   videoSeed: number;
   videoSceneBeats: SceneBeat[];
-  videoJobStatus: {
-    jobId: string;
-    progress: number;
-    stage: string;
-    segmentCount?: number;
-    planLabel?: string;
-    shotThumbnails?: string[];
-    error?: string;
-  } | null;
+  videoJobStatus: VideoJobStatus | null;
 
   // Single-Owner Media Playback FSM
   activeVideoItem: LibraryItem | null;
@@ -205,6 +206,7 @@ interface RheniumStore {
   selectImageStudioItem: (item: LibraryItem | null) => void;
   stopAllMedia: () => void;
   freeSystemRam: (evictOllamaOnly?: boolean) => Promise<void>;
+  cancelVideoJob: () => Promise<void>;
   generateInstantVideo: (promptOverride?: string) => Promise<void>;
   bootstrapAndGenerateVideo: (promptOverride?: string) => Promise<void>;
   sendMessage: (prompt: string, attachments?: { name: string; file_name?: string; staged_id?: string; url: string; contentType?: string }[]) => Promise<void>;
@@ -600,6 +602,20 @@ export const useStore = create<RheniumStore>((set, get) => ({
     });
   },
 
+  cancelVideoJob: async () => {
+    const jobId = get().videoJobStatus?.jobId;
+    claimPlayback(null);
+    if (jobId) {
+      await apiJson(`/api/video/cancel/${jobId}`, { method: "POST" }).catch(() => {});
+    }
+    set((s) => ({
+      videoJobStatus: null,
+      activeVideoItem: s.composerMode === "video" ? null : s.activeVideoItem,
+      activeImageItem: s.composerMode === "image" ? null : s.activeImageItem,
+      activePlaybackToken: s.activePlaybackToken + 1,
+    }));
+  },
+
   generateInstantVideo: async (promptOverride) => {
     const p = (promptOverride || get().lastMediaPrompt || get().composerDraft || "Cinematic scene").trim();
     set({ videoModelId: "rhenium-cinema-stack", videoJobStatus: null });
@@ -613,9 +629,19 @@ export const useStore = create<RheniumStore>((set, get) => ({
     const state = get();
     const p = (promptOverride || state.lastMediaPrompt || state.composerDraft || "Cinematic scene").trim();
     claimPlayback(null);
-    set((s) => ({ activePlaybackToken: s.activePlaybackToken + 1 }));
+    set((s) => ({
+      activeVideoItem: s.composerMode === "video" ? null : s.activeVideoItem,
+      activeImageItem: s.composerMode === "image" ? null : s.activeImageItem,
+      activePlaybackToken: s.activePlaybackToken + 1,
+    }));
     try {
-      const job = await apiJson<{ job_id: string; segment_count?: number; plan_label?: string }>("/api/video/generate", {
+      const job = await apiJson<{
+        job_id: string;
+        segment_count?: number;
+        plan_label?: string;
+        prompt_contract?: { era_classification?: string; era_tag?: string };
+        grounded_entities?: string[];
+      }>("/api/video/generate", {
         method: "POST",
         body: JSON.stringify({
           prompt: p,
@@ -630,14 +656,44 @@ export const useStore = create<RheniumStore>((set, get) => ({
           auto_bootstrap: true,
         }),
       });
+      const directorContract = job.prompt_contract?.era_classification
+        ? {
+            era_classification: String(job.prompt_contract.era_classification),
+            era_tag: job.prompt_contract.era_tag ? String(job.prompt_contract.era_tag) : undefined,
+            grounded_entities: job.grounded_entities ?? [],
+          }
+        : undefined;
       set({
-        videoJobStatus: { jobId: job.job_id, progress: 5, stage: "Bootstrapping weights…", segmentCount: job.segment_count, planLabel: job.plan_label },
+        videoJobStatus: {
+          jobId: job.job_id,
+          progress: 5,
+          stage: "Bootstrapping weights…",
+          stageKey: "grounding",
+          segmentCount: job.segment_count,
+          planLabel: job.plan_label,
+          directorContract,
+        },
         contextPanel: { kind: "video", jobId: job.job_id },
       });
       await streamGetSSE(`/api/video/stream/${job.job_id}`, {
         onEvent: (ev, data) => {
           if (ev === "progress") {
-            set({ videoJobStatus: { jobId: job.job_id, progress: Number(data.progress ?? 0), stage: String(data.stage ?? "") } });
+            set((s) => ({
+              videoJobStatus: {
+                jobId: job.job_id,
+                progress: Number(data.progress ?? 0),
+                stage: String(data.stage ?? ""),
+                stageKey: data.stage_key ? String(data.stage_key) : s.videoJobStatus?.stageKey,
+                elapsedSec: data.elapsed_s != null ? Number(data.elapsed_s) : s.videoJobStatus?.elapsedSec,
+                etaSec: data.eta_s != null ? Number(data.eta_s) : s.videoJobStatus?.etaSec,
+                memoryUsedGb: data.memory_used_gb != null ? Number(data.memory_used_gb) : s.videoJobStatus?.memoryUsedGb,
+                memoryTotalGb: data.memory_total_gb != null ? Number(data.memory_total_gb) : s.videoJobStatus?.memoryTotalGb,
+                thermalLevel: data.thermal_level ? String(data.thermal_level) : s.videoJobStatus?.thermalLevel,
+                directorContract: s.videoJobStatus?.directorContract,
+                segmentCount: s.videoJobStatus?.segmentCount,
+                planLabel: s.videoJobStatus?.planLabel,
+              },
+            }));
           } else if (ev === "done" && data.media) {
             const med = data.media as MediaItem;
             claimPlayback(null);
@@ -650,12 +706,34 @@ export const useStore = create<RheniumStore>((set, get) => ({
               contextPanel: { kind: "video", mediaId: med.id },
             }));
           } else if (ev === "error") {
-            set({ videoJobStatus: { jobId: job.job_id, progress: 0, stage: "", error: String(data.message ?? "Bootstrap failed.") } });
+            claimPlayback(null);
+            set((s) => ({
+              activeVideoItem: s.composerMode === "video" ? null : s.activeVideoItem,
+              activeImageItem: s.composerMode === "image" ? null : s.activeImageItem,
+              videoJobStatus: {
+                jobId: job.job_id,
+                progress: 0,
+                stage: "",
+                errorCode: String(data.code ?? "GENERATION_FAILED"),
+                error: String(data.message ?? "Bootstrap failed."),
+              },
+            }));
           }
         },
       });
     } catch (err) {
-      set({ videoJobStatus: { jobId: "", progress: 0, stage: "", error: err instanceof ApiError ? err.message : "Bootstrap failed." } });
+      claimPlayback(null);
+      set((s) => ({
+        activeVideoItem: s.composerMode === "video" ? null : s.activeVideoItem,
+        activeImageItem: s.composerMode === "image" ? null : s.activeImageItem,
+        videoJobStatus: {
+          jobId: "",
+          progress: 0,
+          stage: "",
+          errorCode: extractApiErrorCode(err),
+          error: err instanceof ApiError ? err.message : "Bootstrap failed.",
+        },
+      }));
     }
   },
 
@@ -680,7 +758,14 @@ export const useStore = create<RheniumStore>((set, get) => ({
     // Video or Image generation mode
     if (state.composerMode === "video" || state.composerMode === "image") {
       claimPlayback(null);
-      set((s) => ({ composerDraft: "", quotedText: "", lastMediaPrompt: fullPrompt, activePlaybackToken: s.activePlaybackToken + 1 }));
+      set((s) => ({
+        composerDraft: "",
+        quotedText: "",
+        lastMediaPrompt: fullPrompt,
+        activeVideoItem: state.composerMode === "video" ? null : s.activeVideoItem,
+        activeImageItem: state.composerMode === "image" ? null : s.activeImageItem,
+        activePlaybackToken: s.activePlaybackToken + 1,
+      }));
       const endpoint = state.composerMode === "video" ? "/api/video/generate" : "/api/image/generate";
       const imageAttachment = attachments.find(
         (a) => a.contentType?.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(a.name)
@@ -722,11 +807,25 @@ export const useStore = create<RheniumStore>((set, get) => ({
               conversation_id: state.activeConversationId,
             };
       try {
-        const job = await apiJson<{ job_id: string; conversation_id?: string; segment_count?: number; plan_label?: string }>(endpoint, {
+        const job = await apiJson<{
+          job_id: string;
+          conversation_id?: string;
+          segment_count?: number;
+          plan_label?: string;
+          prompt_contract?: { era_classification?: string; era_tag?: string };
+          grounded_entities?: string[];
+        }>(endpoint, {
           method: "POST",
           body: JSON.stringify(payload),
         });
         const jobCid = job.conversation_id || state.activeConversationId;
+        const directorContract = job.prompt_contract?.era_classification
+          ? {
+              era_classification: String(job.prompt_contract.era_classification),
+              era_tag: job.prompt_contract.era_tag ? String(job.prompt_contract.era_tag) : undefined,
+              grounded_entities: job.grounded_entities ?? [],
+            }
+          : undefined;
         set({
           activeConversationId: jobCid ?? null,
           videoJobStatus: {
@@ -738,6 +837,8 @@ export const useStore = create<RheniumStore>((set, get) => ({
                 : state.composerMode === "image"
                 ? "Preparing Neural Image Studio…"
                 : "Starting…",
+            stageKey: "grounding",
+            directorContract,
             segmentCount: state.composerMode === "video" ? job.segment_count : undefined,
             planLabel: state.composerMode === "video" ? job.plan_label : undefined,
           },
@@ -756,6 +857,13 @@ export const useStore = create<RheniumStore>((set, get) => ({
                     jobId: job.job_id,
                     progress: Number(data.progress ?? 0),
                     stage: String(data.stage ?? ""),
+                    stageKey: data.stage_key ? String(data.stage_key) : s.videoJobStatus?.stageKey,
+                    elapsedSec: data.elapsed_s != null ? Number(data.elapsed_s) : s.videoJobStatus?.elapsedSec,
+                    etaSec: data.eta_s != null ? Number(data.eta_s) : s.videoJobStatus?.etaSec,
+                    memoryUsedGb: data.memory_used_gb != null ? Number(data.memory_used_gb) : s.videoJobStatus?.memoryUsedGb,
+                    memoryTotalGb: data.memory_total_gb != null ? Number(data.memory_total_gb) : s.videoJobStatus?.memoryTotalGb,
+                    thermalLevel: data.thermal_level ? String(data.thermal_level) : s.videoJobStatus?.thermalLevel,
+                    directorContract: s.videoJobStatus?.directorContract,
                     shotThumbnails: nextThumb,
                     segmentCount:
                       state.composerMode === "video"
@@ -787,23 +895,37 @@ export const useStore = create<RheniumStore>((set, get) => ({
                 .then((cr) => set({ conversations: cr.conversations }))
                 .catch(() => {});
             } else if (ev === "error") {
-              set({
+              claimPlayback(null);
+              set((s) => ({
+                activeVideoItem: s.composerMode === "video" ? null : s.activeVideoItem,
+                activeImageItem: s.composerMode === "image" ? null : s.activeImageItem,
                 videoJobStatus: {
                   jobId: job.job_id,
                   progress: 0,
                   stage: "",
+                  errorCode: String(data.code ?? "GENERATION_FAILED"),
                   error: String(data.message ?? "Generation unavailable."),
+                  directorContract: s.videoJobStatus?.directorContract,
                 },
-              });
+              }));
             }
           },
         });
       } catch (err) {
+        claimPlayback(null);
         const msg = err instanceof ApiError ? err.message : "Media model not ready.";
-        set({
-          videoJobStatus: { jobId: "", progress: 0, stage: "", error: msg },
+        set((s) => ({
+          activeVideoItem: s.composerMode === "video" ? null : s.activeVideoItem,
+          activeImageItem: s.composerMode === "image" ? null : s.activeImageItem,
+          videoJobStatus: {
+            jobId: "",
+            progress: 0,
+            stage: "",
+            errorCode: extractApiErrorCode(err),
+            error: msg,
+          },
           contextPanel: { kind: "video" },
-        });
+        }));
       }
       return;
     }

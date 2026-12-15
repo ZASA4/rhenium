@@ -26,6 +26,11 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from backend.services.metal_memory_guard import (
+    CancellationToken,
+    GenerationCancelledError,
+    compute_metal_limits,
+)
 from rhenium_stack import aces_grading, atomic_model_store, temporal_physics_critic
 from rhenium_stack.ffmpeg_env import get_ffmpeg_bin
 from rhenium_stack.silicon_governor import (
@@ -527,12 +532,43 @@ def _execute_wan_batch_in_process(manifest: dict[str, Any]) -> list[dict[str, An
     return results
 
 
+def interpolate_frames_temporal(frames: list[np.ndarray], factor: int = 2) -> list[np.ndarray]:
+    """GPU/CPU-fast optical-flow-guided temporal frame interpolation (2x-3x fluid motion synthesis)."""
+    f = max(1, min(3, int(factor)))
+    if f == 1 or len(frames) < 2:
+        return list(frames)
+    out: list[np.ndarray] = []
+    for i in range(len(frames) - 1):
+        a = frames[i].astype(np.float32)
+        b = frames[i + 1].astype(np.float32)
+        out.append(frames[i])
+        g0 = np.asarray(Image.fromarray(frames[i], mode="RGB").convert("L"), dtype=np.uint8)
+        g1 = np.asarray(Image.fromarray(frames[i + 1], mode="RGB").convert("L"), dtype=np.uint8)
+        # Compute coarse dense flow for motion-compensated blending
+        flow = temporal_physics_critic.compute_dense_flow(g0, g1)
+        h, w = g0.shape
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        for step in range(1, f):
+            alpha = step / float(f)
+            map_x = np.clip(np.rint(xx + flow[:, :, 0] * (-alpha)).astype(np.int32), 0, w - 1)
+            map_y = np.clip(np.rint(yy + flow[:, :, 1] * (-alpha)).astype(np.int32), 0, h - 1)
+            warped_a = a[map_y, map_x]
+            map_bx = np.clip(np.rint(xx + flow[:, :, 0] * (1.0 - alpha)).astype(np.int32), 0, w - 1)
+            map_by = np.clip(np.rint(yy + flow[:, :, 1] * (1.0 - alpha)).astype(np.int32), 0, h - 1)
+            warped_b = b[map_by, map_bx]
+            blended = np.clip((1.0 - alpha) * warped_a + alpha * warped_b, 0.0, 255.0).round().astype(np.uint8)
+            out.append(blended)
+    out.append(frames[-1])
+    return out
+
+
 def _run_ltx23_mlx_batch(
     tasks: list[dict[str, Any]],
     *,
     models_root: Path | None = None,
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
     timeout_s: float = 2400.0,
+    cancel_token: CancellationToken | None = None,
 ) -> list[dict[str, Any]]:
     """Executes native MLX LTX-2.3 Q4 (distilled-1.1) offline in an isolated child process, then grades & encodes 8M VideoToolbox."""
     engine_py = default_ltx23_engine_python()
@@ -544,11 +580,14 @@ def _run_ltx23_mlx_batch(
     ffmpeg_bin = get_ffmpeg_bin() or "ffmpeg"
 
     with acquire_metal_lease("video_dit", required_gb=10.5) as lease:
+        if cancel_token is not None:
+            cancel_token.raise_if_cancelled("video_dit")
         if os.environ.get("RHENIUM_HEADLESS") != "1" and not lease.get("ps_empty", True):
             raise RuntimeError("Ollama failed to release Metal RAM (/api/ps non-empty) before LTX-2.3 Q4.")
 
         telem = read_silicon_memory_telemetry()
         avail_mb = float(telem.get("available_mb") or 0.0)
+        limits = compute_metal_limits()
         # Dynamic 18GB safety resolution cap (>= 640x384 on 16:9, never 448x256)
         safe_16_9 = (768, 448) if avail_mb >= 6500.0 else (640, 384)
 
@@ -576,6 +615,10 @@ def _run_ltx23_mlx_batch(
                         "weights_path": str(wdir),
                         "gemma_path": str(gemma_dir),
                         "ffmpeg_bin": ffmpeg_bin,
+                        "metal_memory_limit_gb": limits["memory_limit_gb"],
+                        "metal_cache_limit_gb": limits["cache_limit_gb"],
+                        "distilled_steps": 8,
+                        "temporal_interp_factor": 2,
                         "tasks": norm_tasks,
                         "result_path": str(result_path),
                     }
@@ -594,19 +637,29 @@ def _run_ltx23_mlx_batch(
                 text=True,
                 env=env,
             )
+            if cancel_token is not None:
+                cancel_token.register_process(proc)
             lines: list[str] = []
             deadline = time.monotonic() + float(timeout_s)
             assert proc.stdout is not None
-            for raw_line in proc.stdout:
-                line = raw_line.strip()
-                lines.append(line)
-                if line.startswith("PROGRESS_JSON:") and progress_cb:
-                    with contextlib.suppress(ValueError):
-                        progress_cb(json.loads(line[len("PROGRESS_JSON:"):]))
-                if time.monotonic() > deadline:
-                    proc.kill()
-                    raise TimeoutError("LTX-2.3 Q4 MLX worker timed out.")
-            rc = proc.wait(timeout=15)
+            try:
+                for raw_line in proc.stdout:
+                    if cancel_token is not None and cancel_token.is_cancelled:
+                        raise GenerationCancelledError("Cancelled during LTX-2.3 DiT synthesis.")
+                    line = raw_line.strip()
+                    lines.append(line)
+                    if line.startswith("PROGRESS_JSON:") and progress_cb:
+                        with contextlib.suppress(ValueError):
+                            progress_cb(json.loads(line[len("PROGRESS_JSON:"):]))
+                    if time.monotonic() > deadline:
+                        proc.kill()
+                        raise TimeoutError("LTX-2.3 Q4 MLX worker timed out.")
+                rc = proc.wait(timeout=15)
+            finally:
+                if cancel_token is not None:
+                    cancel_token.unregister_process(proc)
+            if cancel_token is not None and cancel_token.is_cancelled:
+                raise GenerationCancelledError("Cancelled during LTX-2.3 DiT synthesis.")
             if rc != 0 or not result_path.is_file():
                 tail = "\n".join(lines[-16:])
                 raise RuntimeError(f"LTX-2.3 Q4 MLX worker failed (rc={rc}): {tail[-500:]}")
@@ -642,6 +695,7 @@ def _run_ltx23_mlx_batch(
                 seed = int(task.get("seed", 42)) & 0x7FFFFFFF
                 s_idx_shot = int(row["shot_index"])
 
+                framing_mode = str(task.get("framing_mode") or "default")
                 try:
                     critic = temporal_physics_critic.audit_and_repair_shot(
                         seg_frames,
@@ -649,6 +703,7 @@ def _run_ltx23_mlx_batch(
                         fps=fps,
                         require_non_rigid_motion=True,
                         require_anti_melt=True,
+                        framing_mode=framing_mode,
                     )
                 except (temporal_physics_critic.FakeStaticShakerError, temporal_physics_critic.MeltedVideoError):
                     if task.get("_kinetic_retried"):
@@ -657,16 +712,14 @@ def _run_ltx23_mlx_batch(
                         **task,
                         "image_strength": 0.80,
                         "seed": (seed + 4099) & 0x7FFFFFFF,
-                        "prompt": (
-                            "Steady tripod cinema camera with strong natural foreground motion: desert wind "
-                            f"swaying foliage and cloth, golden sand dust plumes drifting in warm sunlight: {task['prompt']}"
-                        ),
+                        "prompt": f"Steady cinema camera with natural continuous motion: {task['prompt']}",
                         "_kinetic_retried": True,
                     })
                     continue
 
+                smoothed_frames = interpolate_frames_temporal(list(critic.get("frames") or seg_frames), factor=2)
                 graded_upscaled: list[np.ndarray] = []
-                for f_idx, fr in enumerate(critic.get("frames") or seg_frames):
+                for f_idx, fr in enumerate(smoothed_frames):
                     up_pil = Image.fromarray(fr, mode="RGB").resize((out_w, out_h), Image.Resampling.LANCZOS)
                     graded_pil, _ = aces_grading.apply_acescg_grade(
                         up_pil, realism_mode=realism_mode, seed=seed + f_idx
@@ -701,6 +754,7 @@ def _run_ltx23_mlx_batch(
             models_root=models_root,
             progress_cb=progress_cb,
             timeout_s=timeout_s,
+            cancel_token=cancel_token,
         )
         for rr in retry_rows:
             final_rows_by_shot[int(rr["shot_index"])] = rr
@@ -715,13 +769,22 @@ def render_dit_shot_batch(
     models_root: Path | None = None,
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
     timeout_s: float = 2400.0,
+    cancel_token: CancellationToken | None = None,
 ) -> list[dict[str, Any]]:
     """Runs isolated real generative Video DiT batch under exclusive 18GB Metal Lease."""
     if not tasks:
         return []
+    if cancel_token is not None:
+        cancel_token.raise_if_cancelled("video_dit_dispatch")
     status = video_dit_readiness(models_root=models_root)
     if engine in {"auto", "ltx-2.3-mlx-q4"} and status["ltx_2_3_mlx_ready"]:
-        return _run_ltx23_mlx_batch(tasks, models_root=models_root, progress_cb=progress_cb, timeout_s=timeout_s)
+        return _run_ltx23_mlx_batch(
+            tasks,
+            models_root=models_root,
+            progress_cb=progress_cb,
+            timeout_s=timeout_s,
+            cancel_token=cancel_token,
+        )
 
     if engine == "wan2.1-t2v-1.3b" and status["wan21_ready"] and status["diffusers_ok"]:
         chosen_mid = "wan2.1-t2v-1.3b"

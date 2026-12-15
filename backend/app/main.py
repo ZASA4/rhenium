@@ -74,6 +74,8 @@ class ConversationUpsert(BaseModel):
     pinned: bool = False
     tree: dict[str, Any] = {}
     incognito: bool = False
+    ephemeral: bool = False
+    test_session: bool = False
 
 
 class SkillUpsert(BaseModel):
@@ -106,6 +108,8 @@ class ChatStreamRequest(BaseModel):
     staged_ids: list[str] = []
     web_search: bool = False
     conversation_id: str | None = None
+    ephemeral: bool = False
+    test_session: bool = False
 
 
 class TitleRequest(BaseModel):
@@ -161,6 +165,9 @@ class VideoGenerateRequest(BaseModel):
     conversation_id: str | None = None
     take_number: int = 1
     auto_bootstrap: bool = False
+    ephemeral: bool = False
+    test_session: bool = False
+    deep_audit: bool = False
 
 
 class FreeRamRequest(BaseModel):
@@ -195,6 +202,8 @@ class ImageGenerateRequest(BaseModel):
     reference_image: str | None = None
     auto_bootstrap: bool = False
     conversation_id: str | None = None
+    ephemeral: bool = False
+    test_session: bool = False
 
 
 class FavoriteRequest(BaseModel):
@@ -557,7 +566,7 @@ def api_get_conversation(cid: str) -> dict[str, Any]:
 
 @app.post("/api/conversations")
 def api_create_conversation(req: ConversationUpsert) -> dict[str, Any]:
-    if req.incognito or (req.id and incognito.is_incognito_id(req.id)):
+    if req.incognito or req.ephemeral or req.test_session or (req.id and incognito.is_incognito_id(req.id)):
         cid = req.id if (req.id and incognito.is_incognito_id(req.id)) else incognito.new_id()
         return incognito.upsert(cid, req.title, req.tree)
     return db.upsert_conversation(req.id or db.new_id("chat"), req.title, req.tree, req.pinned)
@@ -565,8 +574,8 @@ def api_create_conversation(req: ConversationUpsert) -> dict[str, Any]:
 
 @app.put("/api/conversations/{cid}")
 def api_update_conversation(cid: str, req: ConversationUpsert) -> dict[str, Any]:
-    if incognito.is_incognito_id(cid):
-        return incognito.upsert(cid, req.title, req.tree)
+    if req.ephemeral or req.test_session or incognito.is_incognito_id(cid):
+        return incognito.upsert(cid if incognito.is_incognito_id(cid) else incognito.new_id(), req.title, req.tree)
     return db.upsert_conversation(cid, req.title, req.tree, req.pinned)
 
 
@@ -1131,14 +1140,20 @@ def _unavailable(exc: video.GenerationUnavailable) -> HTTPException:
 @app.post("/api/video/generate")
 def api_video_generate(req: VideoGenerateRequest) -> dict[str, Any]:
     try:
-        MemoryVault(vault_dir=paths.DATA_DIR).record_media_learning(
-            "video", style=req.model_id, aspect=req.aspect, motion=req.camera, prompt_sample=req.prompt
-        )
+        if not (req.ephemeral or req.test_session):
+            MemoryVault(vault_dir=paths.DATA_DIR).record_media_learning(
+                "video", style=req.model_id, aspect=req.aspect, motion=req.camera, prompt_sample=req.prompt
+            )
         return video.create_video_job(**req.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except video.GenerationUnavailable as exc:
         raise _unavailable(exc) from exc
+
+
+@app.post("/api/video/cancel/{job_id}")
+def api_video_cancel(job_id: str) -> dict[str, Any]:
+    return video.cancel_video_job(job_id)
 
 
 class DirectorPlanRequest(BaseModel):
@@ -1229,9 +1244,10 @@ def api_video_export(req: VideoExportRequest) -> dict[str, Any]:
 @app.post("/api/image/generate")
 def api_image_generate(req: ImageGenerateRequest) -> dict[str, Any]:
     try:
-        MemoryVault(vault_dir=paths.DATA_DIR).record_media_learning(
-            "image", style=req.model_id, aspect=req.aspect, prompt_sample=req.prompt
-        )
+        if not (req.ephemeral or req.test_session):
+            MemoryVault(vault_dir=paths.DATA_DIR).record_media_learning(
+                "image", style=req.model_id, aspect=req.aspect, prompt_sample=req.prompt
+            )
         return video.create_video_job(
             req.prompt,
             model_id=req.model_id,
@@ -1241,6 +1257,8 @@ def api_image_generate(req: ImageGenerateRequest) -> dict[str, Any]:
             start_frame=req.reference_image,
             conversation_id=req.conversation_id,
             auto_bootstrap=req.auto_bootstrap,
+            ephemeral=req.ephemeral,
+            test_session=req.test_session,
         )
     except video.GenerationUnavailable as exc:
         raise _unavailable(exc) from exc

@@ -22,6 +22,7 @@ from typing import Any
 
 import numpy as np
 
+from backend.services.arabic_tts_normalizer import ArabicTTSNormalizer
 from rhenium_stack.ffmpeg_env import get_ffmpeg_bin, get_ffprobe_bin
 from rhenium_stack.precision_gate import strip_unrequested_cjk
 
@@ -86,12 +87,14 @@ def _int_to_arabic_words(n: int) -> str:
     return " و".join(parts)
 
 
-def preprocess_arabic_for_tts(text: str) -> str:
-    """Normalizes Arabic narration, converts digits/years to spoken Arabic, and strips markdown."""
+def preprocess_arabic_for_tts(text: str, *, normalizer: ArabicTTSNormalizer | None = None) -> str:
+    """Normalizes Arabic narration, disambiguates era/unit markers, diacritizes proper nouns, and converts digits."""
     clean = strip_unrequested_cjk(text or "", text or "")
     clean = re.sub(r"https?://\S+", " ", clean)
     clean = re.sub(r"[*`#_\[\]()<>~]", " ", clean)
     clean = clean.translate(_EASTERN_AR_DIGITS)
+    norm = normalizer or ArabicTTSNormalizer()
+    clean = norm.normalize(clean)
     clean = re.sub(
         r"\b(\d{1,4})\b",
         lambda m: _int_to_arabic_words(int(m.group(1))),
@@ -273,7 +276,7 @@ def measure_audio_mean_volume_db(media_path: Path) -> float | None:
 
 
 def master_audio_broadcast(in_path: Path, out_wav: Path) -> dict[str, Any]:
-    """Applies 70Hz highpass, EBU R128 loudnorm (-16 LUFS), and 15ms micro-fades."""
+    """Applies 70Hz highpass, EBU R128 loudnorm (-14 LUFS), and 15ms micro-fades."""
     ffmpeg = get_ffmpeg_bin()
     if not ffmpeg:
         if in_path != out_wav:
@@ -283,7 +286,7 @@ def master_audio_broadcast(in_path: Path, out_wav: Path) -> dict[str, Any]:
     raw_dur = max(0.25, probe_audio_duration_sec(in_path))
     fade_out_start = max(0.05, raw_dur - 0.015)
     af = (
-        f"highpass=f=70,loudnorm=I=-16:TP=-1.5:LRA=11,"
+        f"highpass=f=70,loudnorm=I=-14:TP=-1.5:LRA=11,"
         f"afade=t=in:st=0:d=0.015,afade=t=out:st={fade_out_start:.3f}:d=0.015,volumedetect"
     )
     out_wav.parent.mkdir(parents=True, exist_ok=True)

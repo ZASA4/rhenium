@@ -8,7 +8,9 @@ reclaims 100% of Metal GPU pages.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gc
+import inspect
 import json
 import os
 import subprocess
@@ -20,17 +22,31 @@ from typing import Any
 
 
 def _snap_8k_plus_1(n_frames: int) -> int:
-    n = max(25, min(97, int(n_frames)))
+    n = max(17, min(97, int(n_frames)))
     return ((n - 1) // 8) * 8 + 1
 
 
-def _plan_distilled_segments(duration_sec: float, fps: int) -> list[int]:
-    """Plans 1 or 2 distilled 8k+1 segments (49-97 single, 57-81 chained) for ~20fps native cadence."""
-    total_target = max(41, round(float(duration_sec) * max(16, min(30, int(fps)))))
-    if total_target <= 115:
-        return [_snap_8k_plus_1(min(97, max(49, total_target)))]
-    per_seg = _snap_8k_plus_1(min(81, max(57, round(total_target / 2.0))))
+def _plan_distilled_segments(duration_sec: float, fps: int, *, temporal_interp_factor: int = 2) -> list[int]:
+    """Plans 1 or 2 fast distilled 8k+1 segments tuned for <=60s Apple Silicon synthesis + 2x temporal interpolation."""
+    factor = max(1, min(3, int(temporal_interp_factor)))
+    effective_dit_fps = max(8, round(max(16, min(30, int(fps))) / factor))
+    total_target = max(17, round(float(duration_sec) * effective_dit_fps))
+    if total_target <= 65:
+        return [_snap_8k_plus_1(min(65, max(25, total_target)))]
+    per_seg = _snap_8k_plus_1(min(57, max(25, round(total_target / 2.0))))
     return [per_seg, per_seg]
+
+
+def _apply_metal_limits(ram_limit_gb: float = 11.5, cache_limit_gb: float = 1.5) -> None:
+    with contextlib.suppress(ImportError, RuntimeError, AttributeError):
+        import mlx.core as mx  # type: ignore
+
+        metal = getattr(mx, "metal", None)
+        if metal is not None:
+            if hasattr(metal, "set_memory_limit"):
+                metal.set_memory_limit(int(ram_limit_gb * (1024**3)))
+            if hasattr(metal, "set_cache_limit"):
+                metal.set_cache_limit(int(cache_limit_gb * (1024**3)))
 
 
 def _extract_last_frame(mp4_path: Path, out_png: Path, ffmpeg_bin: str) -> Path:
@@ -90,6 +106,11 @@ def main(argv: list[str] | None = None) -> int:
     from ltx_pipelines_mlx.distilled import DistilledPipeline  # type: ignore
     from ltx_pipelines_mlx.utils.args import image_conditioning_input  # type: ignore
 
+    _apply_metal_limits(
+        float(manifest.get("metal_memory_limit_gb") or 11.5),
+        float(manifest.get("metal_cache_limit_gb") or 1.5),
+    )
+
     t_load = time.perf_counter()
     pipe = DistilledPipeline(
         model_dir=str(model_dir),
@@ -99,7 +120,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     pipe.verbose = False
     pipe.generate_audio = False
+    with contextlib.suppress(ImportError, RuntimeError, AttributeError):
+        import mlx.core as mx  # type: ignore
+
+        if hasattr(mx, "compile") and hasattr(pipe, "transformer") and callable(pipe.transformer):
+            pipe.transformer = mx.compile(pipe.transformer)
     load_s = round(time.perf_counter() - t_load, 3)
+
+    gen_sig = inspect.signature(pipe.generate_and_save)
+    gen_params = set(gen_sig.parameters.keys())
+    accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in gen_sig.parameters.values())
+    interp_factor = int(manifest.get("temporal_interp_factor") or 2)
+    distilled_steps = max(4, min(10, int(manifest.get("distilled_steps") or 8)))
 
     results: list[dict[str, Any]] = []
     try:
@@ -115,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
             if not keyframe_path.is_file():
                 raise FileNotFoundError(f"Hero keyframe missing for shot {idx}: {keyframe_path}")
 
-            seg_frames_list = _plan_distilled_segments(dur_s, fps)
+            seg_frames_list = _plan_distilled_segments(dur_s, fps, temporal_interp_factor=interp_factor)
             raw_seg_dir = Path(task["raw_seg_dir"])
             raw_seg_dir.mkdir(parents=True, exist_ok=True)
             seg_mp4s: list[str] = []
@@ -129,17 +161,22 @@ def main(argv: list[str] | None = None) -> int:
                         cond = [image_conditioning_input(str(anchor_path), 0, seg_strength, "auto")]
                     else:
                         cond = [image_conditioning_input(str(anchor_path), 0, 0.90, "auto", crf=0)]
-                    pipe.generate_and_save(
-                        prompt=prompt,
-                        output_path=str(seg_out),
-                        height=dit_h,
-                        width=dit_w,
-                        num_frames=n_frames,
-                        frame_rate=float(fps),
-                        seed=(seed + seg_i * 997) & 0x7FFFFFFF,
-                        images=cond,
-                        generated_keyframes=0,
-                    )
+                    call_kw: dict[str, Any] = {
+                        "prompt": prompt,
+                        "output_path": str(seg_out),
+                        "height": dit_h,
+                        "width": dit_w,
+                        "num_frames": n_frames,
+                        "frame_rate": float(max(12, round(fps / max(1, interp_factor)))),
+                        "seed": (seed + seg_i * 997) & 0x7FFFFFFF,
+                        "images": cond,
+                        "generated_keyframes": 0,
+                    }
+                    if accepts_kwargs or "num_inference_steps" in gen_params:
+                        call_kw["num_inference_steps"] = distilled_steps
+                    if accepts_kwargs or "guidance_scale" in gen_params:
+                        call_kw["guidance_scale"] = 1.0
+                    pipe.generate_and_save(**call_kw)
                     _clear_mlx()
                     if not seg_out.is_file() or seg_out.stat().st_size < 1024:
                         raise RuntimeError(f"LTX-2.3 Q4 produced empty segment output: {seg_out}")

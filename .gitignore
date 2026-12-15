@@ -43,7 +43,8 @@ models_weights/
 # Python / MLX Local Env
 .venv/
 backend/.venv/
-backend/data/
+backend/data/*
+!backend/data/world_entities_2026.json
 __pycache__/
 *.pyc
 

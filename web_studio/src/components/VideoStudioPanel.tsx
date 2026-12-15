@@ -17,6 +17,7 @@ import {
   UploadSimple,
   WarningCircle,
   Waveform,
+  XCircle,
 } from "@phosphor-icons/react";
 import { t } from "../i18n";
 import { apiJson, mediaUrl, ApiError } from "../lib/api";
@@ -57,9 +58,12 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
     imageModelId,
     setImageModelId,
     videoJobStatus,
+    lastMediaPrompt,
     importMediaFile,
     exportVideo,
     refreshMedia,
+    cancelVideoJob,
+    sendMessage,
     bootstrapAndGenerateVideo,
     setContextPanel,
   } = useStore();
@@ -70,7 +74,9 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
   const images = mediaItems.filter((m) => (m.media_domain ? m.media_domain === "generated_image" : m.kind === "image"));
 
   const isJobRunning = Boolean(videoJobStatus && !videoJobStatus.error);
+  const hasJobOverlay = Boolean(videoJobStatus);
   const isImageTab = composerMode === "image";
+  const [inspectorOpen, setInspectorOpen] = useState(false);
 
   const requestedByProp = mediaId ? mediaItems.find((m) => m.id === mediaId) ?? null : null;
   const item: MediaItem | null = isImageTab
@@ -107,7 +113,16 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
     }
     const unregister = registerMedia(mediaSessionOwnerId, videoRef.current);
     claimPlayback(mediaSessionOwnerId, { hardDetachOthers: true });
-    return () => {
+    const PIPELINE_STAGES: { key: string; label: string }[] = [
+    { key: "grounding", label: "Grounding" },
+    { key: "encoding", label: "Encoding" },
+    { key: "keyframe", label: "Keyframe" },
+    { key: "video_dit", label: "Neural Video DiT" },
+    { key: "audio", label: "Audio Mastering" },
+    { key: "muxing", label: "Muxing" },
+  ];
+
+  return () => {
       unregister();
     };
   }, [isJobRunning, isImageMode, item?.id, item?.content_sha256, activePlaybackToken, mediaSessionOwnerId]);
@@ -224,6 +239,15 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
     { id: "square_1080", label: t(lang, "presetSquare"), defaultFps: 24 },
   ];
 
+  const PIPELINE_STAGES: { key: string; label: string }[] = [
+    { key: "grounding", label: "Grounding" },
+    { key: "encoding", label: "Encoding" },
+    { key: "keyframe", label: "Keyframe" },
+    { key: "video_dit", label: "Neural Video DiT" },
+    { key: "audio", label: "Audio Mastering" },
+    { key: "muxing", label: "Muxing" },
+  ];
+
   return (
     <div
       data-video-preset={String(videoPreset)}
@@ -322,7 +346,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
       <div className="flex-1 flex flex-col items-center justify-center p-4 overflow-auto">
         {videoJobStatus && (
           <div
-            className="w-full max-w-md mb-4 rounded-xl p-4 border border-[var(--vs-border)] space-y-2"
+            className="w-full max-w-lg mb-4 rounded-xl p-4 border border-[var(--vs-border)] space-y-2.5"
             style={{ backgroundColor: "var(--vs-secondary)" }}
           >
             {videoJobStatus.error ? (
@@ -331,22 +355,48 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                   <WarningCircle size={16} />
                   <span>{videoJobStatus.error}</span>
                 </div>
+                {videoJobStatus.errorCode && (
+                  <div className="text-[11px] font-mono opacity-75">
+                    Code: {videoJobStatus.errorCode}
+                  </div>
+                )}
                 <div className="flex flex-wrap gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => void bootstrapAndGenerateVideo()}
-                    className="px-3 py-1.5 rounded-lg text-[12px] font-semibold cursor-pointer"
-                    style={{ backgroundColor: "var(--vs-primary)", color: "var(--vs-primary-fg)" }}
-                  >
-                    {lang === "ar" ? "تنزيل الأوزان والتوليد تلقائياً" : "Download Weights & Generate"}
-                  </button>
+                  {videoJobStatus.errorCode === "MISSING_WEIGHTS" ? (
+                    <button
+                      type="button"
+                      onClick={() => void bootstrapAndGenerateVideo()}
+                      className="px-3 py-1.5 rounded-lg text-[12px] font-semibold cursor-pointer"
+                      style={{ backgroundColor: "var(--vs-primary)", color: "var(--vs-primary-fg)" }}
+                    >
+                      {lang === "ar" ? "تنزيل الأوزان والتوليد تلقائياً" : "Download Weights & Generate"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void (lastMediaPrompt ? sendMessage(lastMediaPrompt) : bootstrapAndGenerateVideo())}
+                      className="px-3 py-1.5 rounded-lg text-[12px] font-semibold cursor-pointer"
+                      style={{ backgroundColor: "var(--vs-primary)", color: "var(--vs-primary-fg)" }}
+                    >
+                      {lang === "ar" ? "إعادة المحاولة" : "Retry Generation"}
+                    </button>
+                  )}
                 </div>
               </>
             ) : (
               <>
-                <div className="flex justify-between text-[12px] tabular-nums">
-                  <span>{videoJobStatus.stage}</span>
-                  <span>{videoJobStatus.progress}%</span>
+                <div className="flex items-center justify-between gap-2 text-[12px] tabular-nums">
+                  <span className="font-medium truncate">{videoJobStatus.stage}</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono">{videoJobStatus.progress}%</span>
+                    <button
+                      type="button"
+                      onClick={() => void cancelVideoJob()}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-red-500/40 bg-red-500/10 text-red-500 text-[11px] font-medium cursor-pointer hover:bg-red-500/20"
+                    >
+                      <XCircle size={12} />
+                      <span>{lang === "ar" ? "إلغاء" : "Cancel"}</span>
+                    </button>
+                  </div>
                 </div>
                 {!isImageMode && videoJobStatus.planLabel && (
                   <div className="text-[11px] font-mono opacity-75 tabular-nums" style={{ color: "var(--vs-accent)" }}>
@@ -359,6 +409,58 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                     style={{ width: `${videoJobStatus.progress}%`, backgroundColor: "var(--vs-primary)" }}
                   />
                 </div>
+                {/* Live Stage Pills & Telemetry HUD */}
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {PIPELINE_STAGES.map((st) => {
+                    const active = videoJobStatus.stageKey === st.key;
+                    return (
+                      <span
+                        key={st.key}
+                        className="px-1.5 py-0.5 rounded text-[10px] font-mono border border-[var(--vs-border)]"
+                        style={{
+                          backgroundColor: active ? "var(--vs-primary)" : "var(--vs-bg)",
+                          color: active ? "var(--vs-primary-fg)" : "var(--vs-text)",
+                          opacity: active ? 1 : 0.65,
+                        }}
+                      >
+                        {st.label}
+                      </span>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-mono opacity-80 tabular-nums">
+                  <span>
+                    {videoJobStatus.elapsedSec != null ? `Elapsed ${videoJobStatus.elapsedSec}s` : "Running…"}
+                    {videoJobStatus.etaSec != null ? ` · ETA ~${videoJobStatus.etaSec}s` : ""}
+                  </span>
+                  <span>
+                    {videoJobStatus.memoryUsedGb != null && videoJobStatus.memoryTotalGb != null
+                      ? `Metal ${videoJobStatus.memoryUsedGb}/${videoJobStatus.memoryTotalGb} GB`
+                      : ""}
+                    {videoJobStatus.thermalLevel ? ` · Thermal: ${videoJobStatus.thermalLevel}` : ""}
+                  </span>
+                </div>
+                {videoJobStatus.directorContract && (
+                  <div className="pt-1 border-t border-[var(--vs-border)]">
+                    <button
+                      type="button"
+                      onClick={() => setInspectorOpen(!inspectorOpen)}
+                      className="text-[10.5px] font-mono opacity-85 hover:opacity-100 cursor-pointer"
+                      style={{ color: "var(--vs-accent)" }}
+                    >
+                      Director: {videoJobStatus.directorContract.era_classification}
+                      {videoJobStatus.directorContract.grounded_entities.length > 0
+                        ? ` · ${videoJobStatus.directorContract.grounded_entities.slice(0, 2).join(", ")}`
+                        : ""}
+                      {inspectorOpen ? " ▴" : " ▾"}
+                    </button>
+                    {inspectorOpen && (
+                      <div className="mt-1 text-[10.5px] font-mono opacity-75">
+                        Era Tag: {videoJobStatus.directorContract.era_tag ?? videoJobStatus.directorContract.era_classification} · Entities: {videoJobStatus.directorContract.grounded_entities.join(", ") || "none"}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {videoJobStatus.shotThumbnails && videoJobStatus.shotThumbnails.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 pt-1">
                     {videoJobStatus.shotThumbnails.map((src, ti) => (
@@ -376,7 +478,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
           </div>
         )}
 
-        {isJobRunning ? null : item ? (
+        {hasJobOverlay ? null : item ? (
           !isImageMode && item.kind === "video" ? (
             <div
               className={`w-full ${aspectClass} rounded-xl overflow-hidden border border-[var(--vs-border)] flex items-center justify-center`}
@@ -477,7 +579,7 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
       </div>
 
       {/* Scrubbable GSAP Frame Timeline & Controls */}
-      {!isJobRunning && !isImageMode && item && item.kind === "video" && (
+      {!hasJobOverlay && !isImageMode && item && item.kind === "video" && (
         <div className="px-4 py-3 border-t border-[var(--vs-border)] space-y-3" style={{ backgroundColor: "var(--vs-secondary)" }}>
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -637,7 +739,16 @@ export function VideoStudioPanel({ mediaId }: { mediaId?: string }) {
                     <div className="space-y-1">
                       {smartPresets.map((sp) => {
                         const selected = exportPreset === sp.id;
-                        return (
+                        const PIPELINE_STAGES: { key: string; label: string }[] = [
+    { key: "grounding", label: "Grounding" },
+    { key: "encoding", label: "Encoding" },
+    { key: "keyframe", label: "Keyframe" },
+    { key: "video_dit", label: "Neural Video DiT" },
+    { key: "audio", label: "Audio Mastering" },
+    { key: "muxing", label: "Muxing" },
+  ];
+
+  return (
                           <button
                             key={sp.id}
                             type="button"

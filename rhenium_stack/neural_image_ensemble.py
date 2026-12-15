@@ -92,7 +92,7 @@ def _extract_requested_overlay(prompt: str, mode: str) -> str | None:
     return None
 
 
-def _fallback_english_prompt(prompt: str, mode: str) -> str:
+def _fallback_english_prompt(prompt: str, mode: str, *, contract: Any | None = None) -> str:
     clean = re.sub(r"https?://\S+", " ", prompt or "").strip()
     if mode == "portrait_edit":
         if _has_arabic(clean):
@@ -109,6 +109,11 @@ def _fallback_english_prompt(prompt: str, mode: str) -> str:
             )
         return f"{clean}, dramatic high-contrast YouTube thumbnail photography, clean composition, sharp focus, no text"
     if _has_arabic(clean):
+        if contract is not None and not getattr(contract, "enforce_pre_1900_audit", True):
+            return (
+                "ultra-detailed photorealistic 35mm DSLR contemporary photograph, crisp authentic 2026 architecture and modern vehicles, "
+                "natural golden-hour lighting, shallow depth of field, sharp focus, 8k, no text or watermarks"
+            )
         return (
             "ultra-detailed photorealistic 35mm DSLR documentary photograph, authentic historical architecture and atmosphere, "
             "natural golden-hour lighting, shallow depth of field, sharp focus, 8k, no text or watermarks"
@@ -197,40 +202,56 @@ def architect_image_prompt(
     has_reference: bool = False,
     ollama_model: str | None = None,
 ) -> dict[str, Any]:
-    """Stage 1: Translates Arabic/English request into diffusion-grade English prompt + optional Arabic overlay."""
+    """Stage 1: Grounds entities + translates Arabic/English request into diffusion-grade English prompt."""
+    from backend.services.entity_grounding import EntityGroundingEngine
+    from backend.services.prompt_contract import PromptContractExtractor
     from rhenium_stack import media_learner
     from rhenium_stack.narrative_compiler import elevate_creative_spec
     from rhenium_stack.silicon_governor import get_ollama_ps
+
+    contract = PromptContractExtractor.extract(user_prompt, duration_s=4.0)
+    grounding = EntityGroundingEngine().resolve(
+        user_prompt,
+        allow_online=(os.environ.get("RHENIUM_HEADLESS") != "1"),
+        timeout_s=2.5,
+    )
 
     mode = _detect_image_mode(user_prompt, has_reference=has_reference)
     overlay = _extract_requested_overlay(user_prompt, mode)
     elevated = elevate_creative_spec(user_prompt, domain="image")
 
     if not _has_arabic(user_prompt):
-        eng = media_learner.enrich_prompt_with_taste(str(elevated.get("elevated_brief") or _fallback_english_prompt(user_prompt, mode)), kind="image")
+        base_eng = str(elevated.get("elevated_brief") or _fallback_english_prompt(user_prompt, mode, contract=contract))
+        grounded_eng = EntityGroundingEngine.compose_grounded_prompt(base_eng, grounding)
+        eng = media_learner.enrich_prompt_with_taste(grounded_eng, kind="image")
         return {
             "mode": mode,
             "english_prompt": eng[:2400],
             "overlay_text": overlay,
             "architect_model": "bilingual_anchor_fast",
+            "prompt_contract": contract.to_dict(),
+            "grounded_entities": grounding["entity_ids"],
         }
 
     # Avoid cold-loading 4.7 GB Ollama under an evicted Metal state when concrete Arabic anchors translate directly
     translated, anchor_hits = _translate_arabic_anchors_to_english(
         user_prompt, mode, list(elevated.get("anchors") or [])
     )
-    if translated and anchor_hits >= 2:
+    if translated and (anchor_hits >= 2 or grounding["entity_ids"]):
         if os.environ.get("RHENIUM_HEADLESS") == "1":
             ps_models: list[dict[str, Any]] = []
         else:
             _, ps_models = get_ollama_ps()
         if not ps_models:
-            eng = media_learner.enrich_prompt_with_taste(translated, kind="image")
+            grounded_tr = EntityGroundingEngine.compose_grounded_prompt(translated, grounding)
+            eng = media_learner.enrich_prompt_with_taste(grounded_tr, kind="image")
             return {
                 "mode": mode,
                 "english_prompt": eng[:2400],
                 "overlay_text": overlay,
                 "architect_model": "bilingual_anchor_fast",
+                "prompt_contract": contract.to_dict(),
+                "grounded_entities": grounding["entity_ids"],
             }
 
     chosen_model = ollama_model or _pick_local_ollama_model()
@@ -240,7 +261,7 @@ def architect_image_prompt(
             "You are a photographic prompt architect for local diffusion models (FLUX / SDXL-Turbo / InstructPix2Pix). "
             'Return ONLY valid JSON: {"english_prompt": "...", "overlay_arabic": null or "..."}. '
             "Translate the user's request into vivid, concrete photographic English (camera, lens, lighting, textures, composition). "
-            "Never include text inside english_prompt. Only set overlay_arabic when the user explicitly requests Arabic text on a YouTube thumbnail."
+            "Preserve the exact era and subject. Never include text inside english_prompt."
         )
         with contextlib.suppress(httpx.HTTPError, ValueError, OSError), httpx.Client(timeout=15.0, trust_env=False) as client:
             resp = client.post(
@@ -260,7 +281,7 @@ def architect_image_prompt(
                     },
                     "messages": [
                         {"role": "system", "content": sys_msg},
-                        {"role": "user", "content": f"mode={mode}\nbrief={elevated['elevated_brief']}"},
+                        {"role": "user", "content": f"era={contract.era_classification}\nmode={mode}\nbrief={elevated['elevated_brief']}"},
                     ],
                     "options": {"temperature": 0.2, "num_predict": 70, "num_ctx": 1024},
                 },
@@ -273,19 +294,28 @@ def architect_image_prompt(
                     eng = str(parsed.get("english_prompt") or "").strip()
                     ov = parsed.get("overlay_arabic")
                     if eng:
+                        eng = EntityGroundingEngine.compose_grounded_prompt(eng, grounding)
                         eng = media_learner.enrich_prompt_with_taste(eng, kind="image")
                         return {
                             "mode": mode,
                             "english_prompt": eng[:2400],
                             "overlay_text": str(ov).strip() if ov else overlay,
                             "architect_model": chosen_model,
+                            "prompt_contract": contract.to_dict(),
+                            "grounded_entities": grounding["entity_ids"],
                         }
 
+    fallback_eng = EntityGroundingEngine.compose_grounded_prompt(
+        translated or _fallback_english_prompt(user_prompt, mode, contract=contract),
+        grounding,
+    )
     return {
         "mode": mode,
-        "english_prompt": media_learner.enrich_prompt_with_taste(translated or _fallback_english_prompt(user_prompt, mode), kind="image"),
+        "english_prompt": media_learner.enrich_prompt_with_taste(fallback_eng, kind="image"),
         "overlay_text": overlay,
         "architect_model": "deterministic_fallback",
+        "prompt_contract": contract.to_dict(),
+        "grounded_entities": grounding["entity_ids"],
     }
 
 

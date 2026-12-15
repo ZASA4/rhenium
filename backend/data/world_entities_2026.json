@@ -1,0 +1,223 @@
+{
+  "version": "2026.12",
+  "updated_at": "2026-12-15",
+  "entities": [
+    {
+      "id": "byd_han_l_2026",
+      "canonical_name": "BYD Han L 2026",
+      "category": "automotive_ev",
+      "era": "modern_contemporary",
+      "aliases": [
+        "byd han l 2026",
+        "byd han l",
+        "han l 2026",
+        "byd han 2026",
+        "han l",
+        "بي واي دي هان ال 2026",
+        "بي واي دي هان",
+        "سيارة byd han l"
+      ],
+      "visual_geometry": "sleek 5-meter low-slung electric fastback sedan, Loong Face slim split LED DRLs, sealed sculpted aerodynamic front fascia, flush pop-out door handles, flowing coupe roofline, full-width 3D Chinese-knot taillight bar, multi-spoke aero alloy wheels",
+      "lighting_signature": "razor-thin crystal split LED daytime running light blades and continuous crimson 3D braided LED rear light bar",
+      "materials": "gloss metallic automotive paint, dark tinted panoramic glass canopy, brushed alloy trim, carbon-weave aero splitter",
+      "proportions": "5.05m long, wide muscular stance, short front overhang, fastback tapering C-pillar"
+    },
+    {
+      "id": "byd_tang_l_2026",
+      "canonical_name": "BYD Tang L 2026",
+      "category": "automotive_ev",
+      "era": "modern_contemporary",
+      "aliases": [
+        "byd tang l 2026",
+        "byd tang l",
+        "tang l 2026",
+        "byd tang",
+        "بي واي دي تانج ال"
+      ],
+      "visual_geometry": "full-size three-row electric flagship SUV with Loong Face split LED brow headlights, active lower air grille shutters, sculpted muscular shoulder line, flush door handles, floating D-pillar trim, and 3D woven full-width rear light bar",
+      "lighting_signature": "split high-mounted LED DRL eyebrows with illuminated BYD emblem and segmented 3D rear light bar",
+      "materials": "pearl automotive finish, satin aluminum roof rails, aerodynamic turbine alloy wheels",
+      "proportions": "5.04m flagship SUV posture, upright greenhouse, planted wide track"
+    },
+    {
+      "id": "yangwang_u9",
+      "canonical_name": "Yangwang U9",
+      "category": "automotive_supercar",
+      "era": "modern_contemporary",
+      "aliases": [
+        "yangwang u9",
+        "byd yangwang u9",
+        "يانغ وانغ u9"
+      ],
+      "visual_geometry": "low-slung mid-proportion electric hypercar, massive C-shaped interstellar LED headlight blades, carbon fiber front splitter and swan-neck rear wing, butterfly dihedral doors, sculpted side air channels, rear active diffuser",
+      "lighting_signature": "signature oversized C-shaped radial LED headlight clusters and glowing central spine fin",
+      "materials": "exposed gloss carbon fiber aero kit, forged lightweight center-lock wheels, ceramic brake discs",
+      "proportions": "wide low supercar wedge silhouette with cab-forward teardrop glasshouse"
+    },
+    {
+      "id": "xiaomi_su7_ultra",
+      "canonical_name": "Xiaomi SU7 Ultra",
+      "category": "automotive_ev",
+      "era": "modern_contemporary",
+      "aliases": [
+        "xiaomi su7 ultra",
+        "xiaomi su7",
+        "su7 ultra",
+        "شاومي su7"
+      ],
+      "visual_geometry": "track-bred four-door electric sports fastback sedan with water-drop matrix LED headlights, oversized front carbon splitter with dive planes, wide vented fenders, prominent fixed carbon rear wing, and halo ring taillights",
+      "lighting_signature": "water-drop segmented LED headlamps and sweeping elliptical halo rear light bar",
+      "materials": "lightning-yellow or obsidian metallic paint, dry carbon fiber aero blades, gold-finished brake calipers",
+      "proportions": "low-slung widebody sports sedan, long sculpted hood, tapered rear deck"
+    },
+    {
+      "id": "tesla_cybercab",
+      "canonical_name": "Tesla Cybercab",
+      "category": "automotive_ev",
+      "era": "modern_contemporary",
+      "aliases": [
+        "tesla cybercab",
+        "cybercab",
+        "تيسلا سايبركاب",
+        "سايبركاب"
+      ],
+      "visual_geometry": "compact two-seat autonomous coupe with brushed champagne-gold metallic panels, full-width front LED visor bar, butterfly upward-hinged doors, enclosed aerodynamic disc wheel covers, and windowless Kammback rear tail",
+      "lighting_signature": "continuous seamless front and rear horizontal LED light strips",
+      "materials": "satin anodized gold body panels, dark tinted wrap-around canopy glass, smooth disc wheel covers",
+      "proportions": "compact teardrop two-door autonomous pod with short overhangs"
+    },
+    {
+      "id": "tesla_model_y_juniper",
+      "canonical_name": "Tesla Model Y Juniper 2026",
+      "category": "automotive_ev",
+      "era": "modern_contemporary",
+      "aliases": [
+        "model y juniper",
+        "tesla model y juniper",
+        "model y 2026",
+        "تسلا موديل واي"
+      ],
+      "visual_geometry": "refreshed midsize electric crossover SUV with Cybercab-inspired full-width seamless front LED light bar, lower bumper main projectors, smooth grille-free nose, sloping panoramic glass roof, and indirect-glow full-width rear light bar",
+      "lighting_signature": "razor-thin full-width front LED light bar and diffused indirect crimson rear light bar",
+      "materials": "stealth grey or pearl multi-coat paint, black aero turbine wheels, acoustic laminated glass",
+      "proportions": "clean aerodynamic fastback crossover silhouette"
+    },
+    {
+      "id": "chevrolet_tahoe_z71_2026",
+      "canonical_name": "2026 Chevrolet Tahoe Z71",
+      "category": "automotive_suv",
+      "era": "modern_contemporary",
+      "aliases": [
+        "2026 chevrolet tahoe z71",
+        "chevrolet tahoe z71",
+        "tahoe z71",
+        "تاهو z71"
+      ],
+      "visual_geometry": "commanding full-size body-on-frame SUV with high-approach off-road front fascia, bold dark mesh grille, signature C-shaped animated LED daytime running lights, exposed red recovery tow hooks, aluminum skid plate, and tall boxy greenhouse",
+      "lighting_signature": "vertical C-clamp LED DRLs flanking a sculpted dark Z71 grille",
+      "materials": "rugged matte black fender flares, all-terrain tires on 20-inch machined alloy wheels, brushed aluminum skid plate",
+      "proportions": "tall upright three-row American SUV with long horizontal roofline"
+    },
+    {
+      "id": "byd_company_ev_campus",
+      "canonical_name": "BYD Automated EV Manufacturing & R&D Campus",
+      "category": "industrial_tech",
+      "era": "modern_contemporary",
+      "aliases": [
+        "byd company",
+        "تطور شركة byd",
+        "شركة byd",
+        "byd factory",
+        "byd ev"
+      ],
+      "visual_geometry": "ultramodern clean-tech electric vehicle gigafactory and glass R&D headquarters with robotic assembly arms welding EV chassis, Blade Battery testing modules, and finished BYD Han L / Tang L sedans lined up under bright architectural skylight",
+      "lighting_signature": "crisp high-bay white LED industrial skylight and subtle cyan robotic telemetry beams",
+      "materials": "anodized aluminum robotics, structural steel trusses, polished epoxy cleanroom floors, tempered architectural glass",
+      "proportions": "expansive modern industrial assembly line and glass corporate campus"
+    },
+    {
+      "id": "macbook_pro_m3_pro",
+      "canonical_name": "MacBook Pro M3 Pro Space Black",
+      "category": "hardware",
+      "era": "modern_contemporary",
+      "aliases": ["macbook pro m3 pro", "macbook pro", "ماك بوك برو"],
+      "visual_geometry": "precision CNC-milled anodized Space Black aluminum unibody laptop with flat-edged lid, Liquid Retina XDR thin-bezel display, black keyboard well, and expansive Force Touch trackpad",
+      "lighting_signature": "crisp mini-LED display illumination reflecting subtly off matte dark anodized aluminum",
+      "materials": "anodized Space Black recycled aluminum, anti-reflective optical glass",
+      "proportions": "14-inch or 16-inch sleek flat rectangular industrial chassis"
+    },
+    {
+      "id": "dubai_skyline_desert_highway",
+      "canonical_name": "Dubai Desert Highway & Skyline",
+      "category": "landmark_modern",
+      "era": "modern_contemporary",
+      "aliases": [
+        "dubai near desert roads",
+        "dubai desert road",
+        "dubai desert highway",
+        "dubai",
+        "دبي",
+        "طريق دبي الصحراوي"
+      ],
+      "visual_geometry": "smooth multi-lane modern UAE asphalt desert highway bordered by warm golden wind-swept sand dunes and modern solar streetlights, with the gleaming futuristic Dubai glass skyscraper skyline and tapered Burj Khalifa spire rising sharply on the horizon",
+      "lighting_signature": "warm Arabian golden-hour sunlight reflecting off glass towers and clean dark asphalt",
+      "materials": "freshly paved black asphalt with crisp white lane markings, golden desert sand, steel guardrails, mirrored glass towers",
+      "proportions": "sweeping wide perspective highway curving from desert dunes toward vertical downtown skyline"
+    },
+    {
+      "id": "samarra_malwiya",
+      "canonical_name": "Great Mosque of Samarra & Malwiya Spiral Minaret",
+      "category": "landmark_historical",
+      "era": "pre_1900_historical",
+      "aliases": ["samarra", "malwiya", "سامراء", "الملوية", "مئذنة سامراء"],
+      "visual_geometry": "monumental 52-meter Abbasid conical spiral minaret built of sun-baked yellow-ochre bricks with a continuous counterclockwise external ascending ramp, rising beside a vast hypostyle baked-brick mosque enclosure with semicircular buttress towers",
+      "lighting_signature": "warm golden Mesopotamian sunlight raking across spiral brick steps and deep desert shadows",
+      "materials": "hand-laid ochre baked clay bricks, lime mortar, carved gypsum stucco",
+      "proportions": "square stepped base supporting a five-tier tapering spiral cone"
+    },
+    {
+      "id": "umayyad_mosque_damascus",
+      "canonical_name": "Umayyad Mosque & Old Damascus Court",
+      "category": "landmark_historical",
+      "era": "pre_1900_historical",
+      "aliases": ["damascus", "umayyad mosque", "دمشق", "الجامع الأموي", "قصر الحكم القديم في دمشق"],
+      "visual_geometry": "grand 7th-8th century Umayyad limestone courtyard with two-tiered rounded horseshoe stone arcades, polychrome gold-and-emerald botanical mosaics, octagonal treasury dome on Corinthian columns, and dressed pale ochre ashlar stone walls",
+      "lighting_signature": "warm Mediterranean sunlight filtering across polished stone courtyard paving and brass hanging oil lamps",
+      "materials": "dressed Damascus limestone, marble columns, gold-leaf glass mosaic, carved cedarwood beams",
+      "proportions": "spacious rectangular colonnaded courtyard framed by monumental triple-aisle prayer hall"
+    },
+    {
+      "id": "wasit_umayyad_citadel",
+      "canonical_name": "Wasit Umayyad Fortress & Tigris Garrison City",
+      "category": "landmark_historical",
+      "era": "pre_1900_historical",
+      "aliases": ["wasit", "واسط", "مدينة واسط", "الحجاج"],
+      "visual_geometry": "fortified 7th-century Umayyad rectangular mudbrick and baked-brick citadel beside the Tigris river canal with monumental rounded defensive towers, arched city gates, green dome palace courtyard, and palm-lined irrigation channels",
+      "lighting_signature": "warm golden Arabian sunlight casting crisp shadows across ochre brickwork and river water",
+      "materials": "sun-dried mudbrick, kiln-fired Mesopotamian brick, carved gypsum arches, woven wool and linen banners",
+      "proportions": "monumental fortified perimeter with symmetrical axial gates and central palace dome"
+    },
+    {
+      "id": "alhambra_granada",
+      "canonical_name": "Alhambra Court of the Lions",
+      "category": "landmark_historical",
+      "era": "pre_1900_historical",
+      "aliases": ["alhambra", "granada", "قصر الحمراء", "غرناطة", "الأندلس"],
+      "visual_geometry": "intricately carved Nasrid courtyard featuring slender marble columns supporting filigree muqarnas stucco arches, terracotta tiled eaves, carved geometric wooden ceilings, and central marble lion fountain",
+      "lighting_signature": "dappled warm Andalusian sunlight piercing delicate latticework onto cool marble floors",
+      "materials": "cream Macael marble, carved gypsum sebka lattice, glazed zellij ceramic tile dadoes, cedarwood",
+      "proportions": "harmonious intimate courtyard arcade with delicate vertical column rhythm"
+    },
+    {
+      "id": "umayyad_period_kit",
+      "canonical_name": "7th-Century Umayyad Attire & Environment",
+      "category": "historical_era_kit",
+      "era": "pre_1900_historical",
+      "aliases": ["umayyad", "الأموية", "الأموي", "العراق وما بعده من الشرق"],
+      "visual_geometry": "period-authentic 7th-century Umayyad horsemen and courtiers wearing flowing woven wool and natural linen robes, wrapped desert turbans, leather sword belts, wooden saddle gear, and brass oil lanterns inside limestone and mudbrick architecture",
+      "lighting_signature": "natural warm desert daylight and flickering amber oil-lamp interior glow",
+      "materials": "hand-woven coarse wool, unbleached linen, hammered brass, parchment scrolls, dressed limestone",
+      "proportions": "human-scale period drama framing"
+    }
+  ]
+}

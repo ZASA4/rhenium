@@ -27,6 +27,13 @@ from typing import Any, AsyncIterator, Callable
 
 import httpx
 
+from backend.services.entity_grounding import EntityGroundingEngine
+from backend.services.metal_memory_guard import (
+    CancellationToken,
+    GenerationCancelledError,
+    read_thermal_pressure,
+)
+from backend.services.prompt_contract import PromptContractExtractor
 from rhenium_stack import atomic_model_store, cartographic_engine, cinema_video_stack, memory_governor, neural_image_ensemble, neural_tts, video_dit_engine
 from rhenium_stack.blackboard_os import BlackboardOS
 from rhenium_stack.ffmpeg_env import get_ffmpeg_bin, get_ffprobe_bin
@@ -991,11 +998,24 @@ def precheck(model_id: str, start_frame: str | None = None, end_frame: str | Non
     return spec
 
 
+def cancel_video_job(job_id: str) -> dict[str, Any]:
+    """Cooperatively cancels an active video/image generation job and frees Metal work immediately."""
+    job = _JOBS.get(job_id)
+    if not job:
+        return {"ok": False, "job_id": job_id, "cancelled": False, "reason": "not_found"}
+    token = job.get("_cancel_token")
+    if isinstance(token, CancellationToken):
+        token.cancel()
+    job["status"] = "cancelled"
+    return {"ok": True, "job_id": job_id, "cancelled": True}
+
+
 def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = "16:9", camera: str = "static", start_frame: str | None = None,
                      end_frame: str | None = None, seed: int | None = None, seed_lock: bool = False, duration_sec: float = 4.0, fps: int = 24,
                      motion: float = 0.5, conversation_id: str | None = None, take_number: int = 1, extend_from: str | None = None,
                      scene_beats: list[dict[str, Any]] | None = None, auto_bootstrap: bool = False,
-                     voice_id: str = neural_tts.DEFAULT_VOICE_ID) -> dict[str, Any]:
+                     voice_id: str = neural_tts.DEFAULT_VOICE_ID,
+                     ephemeral: bool = False, test_session: bool = False, deep_audit: bool = False) -> dict[str, Any]:
     if model_id == "rhenium-instant-director":
         model_id = "rhenium-cinema-stack"
     director_spec = video_director.DIRECTOR_ENGINES.get(model_id) if auto_bootstrap else None
@@ -1051,10 +1071,18 @@ def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = 
 
     clean_user_prompt = strip_internal_directive_wrappers(prompt)
     clean_conv_title = sanitize_title(clean_user_prompt, clean_user_prompt)
-    conv_id = (conversation_id or "").strip() or db.new_id("chat")
+    is_ephemeral = bool(ephemeral or test_session)
+    conv_id = (conversation_id or "").strip() or (db.new_id("ephem") if is_ephemeral else db.new_id("chat"))
+
+    contract = PromptContractExtractor.extract(clean_user_prompt, duration_s=clamped_duration)
+    grounding = EntityGroundingEngine().resolve(
+        clean_user_prompt,
+        allow_online=(os.environ.get("RHENIUM_HEADLESS") != "1"),
+        timeout_s=2.5,
+    )
 
     vault = MemoryVault(vault_dir=paths.DATA_DIR)
-    prior_thread = vault.get_media_thread_state(conv_id)
+    prior_thread = None if is_ephemeral else vault.get_media_thread_state(conv_id)
     # True v1 -> v2 -> v3 iterative reference-guided editing in Image Studio chats
     effective_start_frame = start_frame
     effective_model_id = resolved_catalog_id
@@ -1077,26 +1105,28 @@ def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = 
         prev_ir = SceneGraphIR.model_validate(prior_thread["scene_ir"])
         prefs = vault.get_media_learning_preferences(kind=spec["kind"], limit=3)
         scene_ir, _ = bb.evolve_scene(prev_ir, clean_user_prompt, preferences=prefs[0] if prefs else None)
-        vault.record_media_learning(spec["kind"], style=f"{scene_ir.optics.realism_mode} | v{scene_ir.version}", aspect=aspect, motion=safe_cam, prompt_sample=clean_user_prompt)
+        if not is_ephemeral:
+            vault.record_media_learning(spec["kind"], style=f"{scene_ir.optics.realism_mode} | v{scene_ir.version}", aspect=aspect, motion=safe_cam, prompt_sample=clean_user_prompt)
     else:
         bb_state = bb.run_session(clean_user_prompt, camera_style=safe_cam, seed=used_seed)
         assert bb_state.scene_ir is not None
         scene_ir = bb_state.scene_ir
 
-    vault.upsert_media_thread(
-        conv_id,
-        title=clean_conv_title,
-        media_kind=spec["kind"],
-        user_prompt=clean_user_prompt,
-        world_bible_id=scene_ir.bible_id or "",
-        scene_ir=scene_ir.model_dump(),
-    )
-    existing_conv = db.get_conversation(conv_id)
-    tree = dict(existing_conv.get("tree") or {}) if existing_conv else {"messages": [], "projectId": None}
-    msgs = list(tree.get("messages") or [])
-    msgs.append({"id": db.new_id("msg"), "role": "user", "content": clean_user_prompt, "createdAt": int(time.time() * 1000)})
-    tree["messages"] = msgs
-    db.upsert_conversation(conv_id, existing_conv["title"] if existing_conv else clean_conv_title, tree)
+    if not is_ephemeral:
+        vault.upsert_media_thread(
+            conv_id,
+            title=clean_conv_title,
+            media_kind=spec["kind"],
+            user_prompt=clean_user_prompt,
+            world_bible_id=scene_ir.bible_id or "",
+            scene_ir=scene_ir.model_dump(),
+        )
+        existing_conv = db.get_conversation(conv_id)
+        tree = dict(existing_conv.get("tree") or {}) if existing_conv else {"messages": [], "projectId": None}
+        msgs = list(tree.get("messages") or [])
+        msgs.append({"id": db.new_id("msg"), "role": "user", "content": clean_user_prompt, "createdAt": int(time.time() * 1000)})
+        tree["messages"] = msgs
+        db.upsert_conversation(conv_id, existing_conv["title"] if existing_conv else clean_conv_title, tree)
 
     job_id = db.new_id("vidjob")
     _JOBS[job_id] = {
@@ -1104,6 +1134,10 @@ def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = 
         "model_id": effective_model_id,
         "requested_engine_id": model_id,
         "auto_bootstrap": bool(auto_bootstrap),
+        "ephemeral": is_ephemeral,
+        "deep_audit": bool(deep_audit),
+        "prompt_contract": contract.to_dict(),
+        "grounded_entities": grounding["entity_ids"],
         "director_plan": director_plan,
         "scene_ir": scene_ir.model_dump(),
         "scene_ir_version": scene_ir.version,
@@ -1119,8 +1153,9 @@ def create_video_job(prompt: str, model_id: str = "ltx-video-2b", aspect: str = 
         "segment_count": plan["segment_count"],
         "plan_label": plan["plan_label"], "segments": plan["segments"],
         "status": "queued", "progress": 0, "media": None, "created_at": time.time(),
+        "_cancel_token": CancellationToken(),
     }
-    return {k: v for k, v in _JOBS[job_id].items() if k not in {"media"}}
+    return {k: v for k, v in _JOBS[job_id].items() if k not in {"media", "_cancel_token"}}
 
 
 def validate_playable_mp4(path: Path) -> dict[str, Any]:
@@ -1248,6 +1283,8 @@ def _run_pipeline(
             image_model_id=img_mid,
             image_weights_dir=img_wdir,
             dit_engine=dit_engine,
+            deep_audit=bool(job.get("deep_audit", False)),
+            cancel_token=job.get("_cancel_token"),
             progress_cb=progress,
             shot_progress_cb=shot_progress,
         )
@@ -1261,7 +1298,7 @@ def _run_pipeline(
     progress(18, "Running isolated 18GB Video DiT Image-to-Video")
     dims = {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (768, 768)}.get(job["aspect"], (1280, 720))
     dit_dims = {"16:9": (640, 384), "9:16": (384, 640), "1:1": (448, 448)}.get(job["aspect"], (640, 384))
-    clean_en = re.sub(r"[\u0600-\u06FF]+", " ", job["prompt"]).strip() or "Historical scene in natural continuous motion"
+    clean_en = re.sub(r"[\u0600-\u06FF]+", " ", job["prompt"]).strip() or "Contemporary scene in natural continuous motion"
     rows = video_dit_engine.render_dit_shot_batch(
         [
             {
@@ -1280,6 +1317,7 @@ def _run_pipeline(
         ],
         engine=job["model_id"],
         models_root=paths.MODELS_DIR,
+        cancel_token=job.get("_cancel_token"),
     )
     job["cinema_result"] = {
         "active_video_engine": rows[0]["active_engine"],
@@ -1367,6 +1405,7 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
 
     updates: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     loop = asyncio.get_running_loop()
+    t_stream0 = time.perf_counter()
 
     def progress(pct: int, stage: str) -> None:
         loop.call_soon_threadsafe(updates.put_nowait, {"progress": pct, "stage": stage})
@@ -1381,10 +1420,21 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
             pct = int(ev_payload.get("progress") or job.get("progress") or 0)
             stage = str(ev_payload.get("stage") or "")
             job["progress"] = pct
+            elapsed_s = round(time.perf_counter() - t_stream0, 1)
+            eta_s = round(elapsed_s * ((100 - pct) / max(1, pct)), 1) if 5 <= pct < 100 else None
+            therm = read_thermal_pressure()
             yield _sse("progress", {
                 "job_id": job_id,
                 "progress": pct,
                 "stage": stage,
+                "stage_key": ev_payload.get("stage_key"),
+                "elapsed_s": ev_payload.get("elapsed_s", elapsed_s),
+                "eta_s": eta_s,
+                "memory_used_gb": ev_payload.get("memory_used_gb", therm["memory_used_gb"]),
+                "memory_total_gb": ev_payload.get("memory_total_gb", therm["memory_total_gb"]),
+                "thermal_level": ev_payload.get("thermal_level", therm["level"]),
+                "prompt_contract": job.get("prompt_contract"),
+                "grounded_entities": job.get("grounded_entities") or [],
                 "segment_count": job.get("segment_count", 1),
                 "plan_label": job.get("plan_label", ""),
                 **({k: ev_payload[k] for k in ("shot_index", "shot_total", "thumbnail_b64") if k in ev_payload}),
@@ -1393,15 +1443,22 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
             continue
     try:
         task.result()
+    except GenerationCancelledError as exc:
+        out_path.unlink(missing_ok=True)
+        job["status"] = "cancelled"
+        yield _sse("error", {"job_id": job_id, "code": "CANCELLED", "message": str(exc)})
+        return
     except GenerationUnavailable as exc:
         out_path.unlink(missing_ok=True)
         job["status"] = "failed"
-        yield _sse("error", {"job_id": job_id, "code": exc.code, "message": exc.message})
+        err_code = "MISSING_WEIGHTS" if exc.code == "weights_missing" else exc.code
+        yield _sse("error", {"job_id": job_id, "code": err_code, "message": exc.message})
         return
     except Exception as exc:
         out_path.unlink(missing_ok=True)
         job["status"] = "failed"
-        yield _sse("error", {"job_id": job_id, "code": "generation_failed", "message": f"Generation failed ({type(exc).__name__}: {exc})."})
+        err_code = "MISSING_WEIGHTS" if getattr(exc, "code", None) == "weights_missing" else "GENERATION_FAILED"
+        yield _sse("error", {"job_id": job_id, "code": err_code, "message": f"Generation failed ({type(exc).__name__}: {exc})."})
         return
     w, h = ASPECT_DIMENSIONS[job["aspect"]]
     pqc_cred = None
@@ -1475,6 +1532,9 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
         "blackboard_rejections": cin_res.get("blackboard_rejections") or [],
         "ollama_ps_empty_during_dit": cin_res.get("ollama_ps_empty_during_dit"),
         "story_graph": cin_res.get("story_graph"),
+        "prompt_contract": cin_res.get("prompt_contract") or job.get("prompt_contract"),
+        "grounded_entities": cin_res.get("grounded_entities") or job.get("grounded_entities") or [],
+        "srt_path": cin_res.get("srt_path"),
         "narration_script": cin_res.get("narration_script"),
         "mean_volume_db": cin_res.get("mean_volume_db"),
         "framepack": job.get("framepack"),
@@ -1483,8 +1543,8 @@ async def stream_video_job(job_id: str) -> AsyncIterator[str]:
         "pq_verified": bool((pq_seal or {}).get("valid") or pqc_cred),
         "size_bytes": out_path.stat().st_size,
     }
-    media = db.add_media(spec["kind"], out_path.name, clean_user_prompt, meta, job["conversation_id"])
-    if job.get("conversation_id"):
+    media = db.add_media(spec["kind"], out_path.name, clean_user_prompt, meta, None if job.get("ephemeral") else job["conversation_id"])
+    if job.get("conversation_id") and not job.get("ephemeral"):
         cid = str(job["conversation_id"])
         vault = MemoryVault(vault_dir=paths.DATA_DIR)
         vault.upsert_media_thread(
