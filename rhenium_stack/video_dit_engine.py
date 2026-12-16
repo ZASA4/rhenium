@@ -702,6 +702,30 @@ def _luma_unsharp_pil(up: Image.Image) -> Image.Image:
     return Image.merge("YCbCr", (y_sharp, cb, cr)).convert("RGB")
 
 
+
+def _grade_and_upscale_frames_parallel(
+    frames: list[np.ndarray],
+    *,
+    out_w: int,
+    out_h: int,
+    realism_mode: str,
+    seed: int,
+) -> list[np.ndarray]:
+    """Multi-core Lanczos + Luma-Only UnsharpMask + single-pass ACEScg AP1 grading across M3 Pro P-cores."""
+    import concurrent.futures
+
+    def _proc_one(fr: np.ndarray) -> np.ndarray:
+        im_up = _upscale_luma_unsharp(fr, out_w, out_h)
+        graded_im, _ = aces_grading.apply_acescg_grade(im_up, realism_mode=realism_mode, seed=seed)
+        return np.asarray(graded_im, dtype=np.uint8)
+
+    if len(frames) < 8:
+        return [_proc_one(fr) for fr in frames]
+    workers = min(6, max(2, (os.cpu_count() or 4) // 2))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(_proc_one, frames))
+
+
 def _upscale_luma_unsharp(fr: np.ndarray, out_w: int, out_h: int) -> Image.Image:
     """HD Lanczos upscale + Luma-Only (YCbCr Y-channel) UnsharpMask."""
     up = Image.fromarray(fr, mode="RGB").resize((out_w, out_h), Image.Resampling.LANCZOS)
@@ -856,6 +880,8 @@ def _run_ltx23_mlx_batch(
                     "dit_height": dh,
                     "num_frames": int(t.get("num_frames") or profile["num_frames"]),
                     "raw_seg_dir": str(raw_seg_dir),
+                    "use_i2v": bool(t.get("use_i2v", False)),
+                    "sub_shots": t.get("sub_shots"),
                 })
 
             manifest_path.write_text(

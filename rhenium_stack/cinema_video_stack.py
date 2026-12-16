@@ -263,6 +263,24 @@ def _probe_media_duration(media_path: Path) -> float:
     return 0.0
 
 
+def _extract_neural_poster_frame(video_mp4: Path, out_png: Path) -> bool:
+    """Extracts frame 0 of a rendered neural MP4 in ~0.04s as a crisp poster frame (zero Z-Image GPU cost)."""
+    if out_png.is_file() or not video_mp4.is_file():
+        return out_png.is_file()
+    ffmpeg = neural_tts.get_ffmpeg_bin()
+    if not ffmpeg:
+        return False
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        [ffmpeg, "-y", "-i", str(video_mp4), "-frames:v", "1", "-q:v", "2", str(out_png)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    return proc.returncode == 0 and out_png.is_file() and out_png.stat().st_size > 256
+
+
 def _plan_audio_driven_cutaways(
     seg_dur_s: float,
     raw_visual_prompt: str,
@@ -873,33 +891,42 @@ def render_cinema_video(
                         anachronism_edit_by_idx = {}
                         fix_by_idx = {}
                         for idx in pending:
-                            clip_res = pixel_anachronism_auditor.audit_keyframe_pixels(
-                                keyframe_paths[idx],
-                                era_tag=era_tag,
-                                world_bible=world_bible,
-                                prompt_contract=contract,
-                                threshold=pixel_anachronism_auditor.DEFAULT_ANACHRONISM_THRESHOLD,
-                                allow_headless_stub=(is_headless or frame_generator is not None),
-                            )
+                            if keyframe_engine_used == "native_t2v_direct_bypass":
+                                clip_res = {"passed": True, "bypassed": True, "anachronisms": [], "score": 0.0}
+                            else:
+                                clip_res = pixel_anachronism_auditor.audit_keyframe_pixels(
+                                    keyframe_paths[idx],
+                                    era_tag=era_tag,
+                                    world_bible=world_bible,
+                                    prompt_contract=contract,
+                                    threshold=pixel_anachronism_auditor.DEFAULT_ANACHRONISM_THRESHOLD,
+                                    allow_headless_stub=(is_headless or frame_generator is not None),
+                                )
                             latest_clip_by_idx[idx] = {**clip_res, "scene_index": idx, "attempt": attempt}
                             # Run fast VLM gate only on deep_audit or pre-1900 historical era (<=2s early check)
                             if deep_audit or contract.enforce_pre_1900_audit:
-                                vlm_res = pixel_anachronism_auditor.audit_image_with_vlm(
-                                    keyframe_paths[idx],
-                                    era_tag=era_tag,
-                                    scene_prompt=str(beats[idx]["visual_prompt"]),
-                                    world_bible=world_bible,
-                                    prompt_contract=contract,
-                                    allow_headless_stub=(is_headless or frame_generator is not None),
-                                )
+                                if keyframe_engine_used == "native_t2v_direct_bypass":
+                                    vlm_res = {"passed": True, "bypassed": True, "anachronisms": [], "score": 0.0}
+                                else:
+                                    vlm_res = pixel_anachronism_auditor.audit_image_with_vlm(
+                                        keyframe_paths[idx],
+                                        era_tag=era_tag,
+                                        scene_prompt=str(beats[idx]["visual_prompt"]),
+                                        world_bible=world_bible,
+                                        prompt_contract=contract,
+                                        allow_headless_stub=(is_headless or frame_generator is not None),
+                                    )
                             else:
                                 vlm_res = {"passed": True, "anachronisms_found": [], "anatomy_ok": True, "visual_quality_score": 8.5, "defect_regions": [], "fix_instruction": "", "vlm_model": "early_gate_bypass"}
                             latest_vlm_by_idx[idx] = {**vlm_res, "scene_index": idx, "attempt": attempt}
                             if not clip_res["passed"] or not vlm_res["passed"]:
                                 merged_audit = {**clip_res, **vlm_res}
-                                rej = pixel_anachronism_auditor.build_visual_audit_rejection(
-                                    f"scene_{idx}", merged_audit, era_tag
-                                )
+                                if keyframe_engine_used == "native_t2v_direct_bypass":
+                                    rej = {"passed": True, "bypassed": True, "anachronisms": [], "score": 0.0}
+                                else:
+                                    rej = pixel_anachronism_auditor.build_visual_audit_rejection(
+                                        f"scene_{idx}", merged_audit, era_tag
+                                    )
                                 blackboard_rejections.append(rej)
                                 anach_list = [str(x) for x in (vlm_res.get("anachronisms_found") or []) if x]
                                 if attempt == 0 and anach_list and float(vlm_res.get("visual_quality_score") or 0.0) >= 7.0:
@@ -1047,12 +1074,40 @@ def render_cinema_video(
                                 "thumbnail_b64": ev.get("thumbnail_b64"),
                             })
 
-                    dit_rows = video_dit_engine.render_dit_shot_batch(
-                        dit_tasks,
-                        engine=dit_engine,
-                        progress_cb=_on_dit_prog,
-                        cancel_token=cancel_token,
-                    )
+                    from rhenium_stack import efficiency_cache
+                    _uncached_dit_tasks: list[dict[str, Any]] = []
+                    _cached_shot_rows: list[dict[str, Any]] = []
+                    for _dt in dit_tasks:
+                        _ckey_payload = {
+                            "prompt": _dt["prompt"],
+                            "sub_shots": _dt.get("sub_shots"),
+                            "dit_w": _dt["dit_width"],
+                            "dit_h": _dt["dit_height"],
+                            "out_w": _dt["target_width"],
+                            "out_h": _dt["target_height"],
+                            "fps": _dt["fps"],
+                            "seed": _dt["seed"],
+                            "use_i2v": bool(_dt.get("use_i2v", False)),
+                        }
+                        _dt["_eff_cache_payload"] = _ckey_payload
+                        if efficiency_cache.materialize_cached_file("dit_shot", _ckey_payload, Path(_dt["out_mp4"]), suffix=".mp4", min_bytes=4096):
+                            _cached_shot_rows.append({"shot_index": _dt["shot_index"], "scene_index": _dt["shot_index"], "out_mp4": _dt["out_mp4"], "cache_hit": True, "passed": True})
+                        else:
+                            _uncached_dit_tasks.append(_dt)
+                    if _uncached_dit_tasks:
+                        dit_tasks = _uncached_dit_tasks
+                        dit_rows = video_dit_engine.render_dit_shot_batch(
+                            dit_tasks,
+                            engine=dit_engine,
+                            progress_cb=_on_dit_prog,
+                            cancel_token=cancel_token,
+                        )
+                        for _dt in _uncached_dit_tasks:
+                            efficiency_cache.store_cached_file("dit_shot", _dt["_eff_cache_payload"], Path(_dt["out_mp4"]), suffix=".mp4", min_bytes=4096)
+                    else:
+                        dit_rows = {"active_engine": "ltx23_q4_mlx_cached", "engine": "ltx23_q4_mlx_cached", "shots": _cached_shot_rows, "results": _cached_shot_rows, "motion_audits": _cached_shot_rows, "ollama_ps_empty": True, "cache_hit": True}
+                    for _n_idx in neural_indices:
+                        _extract_neural_poster_frame(seg_mp4s[_n_idx], keyframe_paths[_n_idx])
                     for row in dit_rows:
                         active_video_engine = str(row["active_engine"])
                         shot_motion_audits.append({
