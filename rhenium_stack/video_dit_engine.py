@@ -47,7 +47,7 @@ VIDEO_DIT_ADAPTERS: dict[str, dict[str, Any]] = {
         "pipeline": "DistilledPipeline",
         "ram_gb": 10.5,
         "fps": 24,
-        "default_dims": {"16:9": (768, 448), "9:16": (448, 768), "1:1": (512, 512)},
+        "default_dims": {"16:9": ((640, 384), (576, 320), (512, 288)),},
     },
     "ltx-video-2b": {
         "name": "LTX-Video 0.9.5 (2B DiT)",
@@ -131,10 +131,10 @@ class TimeBudgetGovernor:
         else:
             dit_w, dit_h = ladder[0] if int(n_shots) <= 3 else ladder[1]
 
-        num_frames = 33 if (float(duration_sec) >= 6.5 and int(n_shots) <= 3) else 25
+        num_frames = 65 if int(n_shots) <= 1 else 49
         planned_segments = [num_frames, num_frames] if (self.allow_chaining and float(duration_sec) >= 12.0) else [num_frames]
-        target_frames = max(24, round(float(duration_sec) * max(16, min(30, int(fps)))))
-        interp_factor = 3 if (target_frames / float(num_frames)) >= 2.5 else 2
+        _ = max(24, round(float(duration_sec) * max(16, min(30, int(fps)))))
+        interp_factor = 1
 
         return {
             "aspect": aspect_key,
@@ -143,7 +143,7 @@ class TimeBudgetGovernor:
             "num_frames": num_frames,
             "planned_segments": planned_segments,
             "allow_chaining": self.allow_chaining,
-            "distilled_steps": 6,
+            "distilled_steps": 8,
             "guidance_scale": 1.0,
             "temporal_interp_factor": interp_factor,
             "spatial_upscale_dims": self._UPSCALE_DIMS[aspect_key],
@@ -929,9 +929,13 @@ def _run_ltx23_mlx_batch(
                         })
                         continue
 
-                interp_f = max(3, min(3, int(row.get("temporal_interp_factor") or profile["temporal_interp_factor"])))
+                interp_f = max(1, min(3, int(row.get("temporal_interp_factor") or profile["temporal_interp_factor"])))
                 base_frames = _stabilize_temporal_exposure(list(critic.get("frames") or seg_frames))
-                smoothed_frames = interpolate_frames_temporal(base_frames, factor=interp_f)
+                smoothed_frames = (
+                    interpolate_frames_temporal(base_frames, factor=interp_f)
+                    if interp_f > 1
+                    else base_frames
+                )
                 # Zero fake Ken Burns: true neural DiT motion only (no static zoom masking).
                 graded_upscaled: list[np.ndarray] = []
                 for f_idx, fr in enumerate(smoothed_frames):
@@ -941,7 +945,7 @@ def _run_ltx23_mlx_batch(
                     )
                     graded_upscaled.append(np.asarray(graded_pil, dtype=np.uint8))
 
-                eff_fps = max(18, min(24, round(len(graded_upscaled) / max(1.2, dur_s))))
+                eff_fps = 24 if interp_f == 1 else max(18, min(24, round(len(graded_upscaled) / max(1.2, dur_s))))
                 encoder = temporal_physics_critic.encode_frames_mp4(graded_upscaled, out_mp4, fps=eff_fps)
                 thumb = _thumb_b64(graded_upscaled[len(graded_upscaled) // 2])
                 final_rows_by_shot[s_idx_shot] = {

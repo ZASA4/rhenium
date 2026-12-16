@@ -918,9 +918,7 @@ def compile_story_graph(
     topic_clean = meta["topic_clean"]
     contract = PromptContractExtractor.extract(user_prompt, duration_s=duration_s)
     allow_map = cartographic_engine.should_allow_cartography(topic_clean, contract.era_classification)
-    if float(duration_s) <= 10.0:
-        n_scenes = 1
-    elif float(duration_s) <= 18.0:
+    if float(duration_s) <= 10.0 or float(duration_s) <= 18.0:
         n_scenes = 2
     elif float(duration_s) <= 26.0:
         n_scenes = 3
@@ -1002,7 +1000,7 @@ def compile_story_graph(
         ensure_ascii=False,
     )
     sec_per_scene = round(float(duration_s) / max(1, n_scenes), 1)
-    nar_words_hint = "8 to 12 words" if sec_per_scene <= 9.0 else "11 to 15 words"
+    nar_words_hint = "6 to 9 words" if sec_per_scene <= 9.0 else "9 to 12 words"
 
     if contract.enforce_pre_1900_audit:
         map_rule = (
@@ -1052,10 +1050,15 @@ def compile_story_graph(
                 "DOMAIN VISUAL RULE: Depict authentic modern civil nuclear containment domes, rising white water vapor from "
                 "cooling towers, clean riverside landscapes, or bright engineering halls — NEVER solar panels or ruins.\n"
             )
-        elif is_auto_topic:
+        elif is_auto_topic or re.search(r"(?:نقل|قطار|طائر|طائرة|\b(?:transport|train|maglev|evtol|flying\s+car|hyperloop)\b)", topic_clean, re.IGNORECASE):
             domain_guidance = (
-                "DOMAIN VISUAL RULE: Depict the exact requested vehicle actively cruising at speed along a sunlit open highway "
-                "with spinning wheels, passing scenery, and crisp daylight reflections — NEVER parked static cars or dark dashboards.\n"
+                "DOMAIN VISUAL RULE: Depict physically authentic high-speed motion with realistic engineering geometry: "
+                "for flying cars depict sleek multi-rotor electric VTOL air taxis with tilting propellers soaring over modern city skylines "
+                "(NEVER wheeled sedans floating in the sky); for high-speed bullet/maglev trains depict aerodynamic trains blasting rapidly "
+                "along elevated concrete railway viaducts with steel tracks and overhead catenary wires (NEVER on asphalt car roads); "
+                "for cars depict the vehicle actively cruising fast with spinning wheels and sunlit motion blur. "
+                "Include concrete real technical numbers/facts in narration_ar (e.g. speeds in km/h, electric VTOL lift, maglev propulsion) "
+                "and NEVER use empty filler words like 'مذهلة' or 'هائلة' or 'بسلاسة'.\n"
             )
 
         sys_prompt = (

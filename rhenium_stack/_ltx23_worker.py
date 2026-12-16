@@ -223,12 +223,13 @@ def main(argv: list[str] | None = None) -> int:
     gen_sig = inspect.signature(pipe.generate_and_save)
     gen_params = set(gen_sig.parameters.keys())
     accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in gen_sig.parameters.values())
-    interp_factor = max(2, min(3, int(manifest.get("temporal_interp_factor") or 2)))
+    interp_factor = max(1, min(3, int(manifest.get("temporal_interp_factor") or 1)))
     allow_chaining = bool(manifest.get("allow_chaining", False))
-    budget_target_s = float(manifest.get("budget_target_s") or 110.0)
-    active_steps = max(4, min(6, int(manifest.get("distilled_steps") or 6)))
+    budget_target_s = max(600.0, float(manifest.get("budget_target_s") or 600.0))
+    active_steps = max(6, min(8, int(manifest.get("distilled_steps") or 8)))
     stepdown_grid: tuple[int, int] | None = None
-    max_frames_cap = 33
+    max_frames_cap = 65
+    nag_cls = _load_nag_config_cls()
 
     batch_t0 = time.perf_counter()
     results: list[dict[str, Any]] = []
@@ -236,51 +237,79 @@ def main(argv: list[str] | None = None) -> int:
         for idx, task in enumerate(tasks):
             t0 = time.perf_counter()
             if stepdown_grid is not None:
-                dit_w, dit_h = stepdown_grid
+                dit_w = max(256, ((int(stepdown_grid[0]) + 31) // 64) * 64)
+                dit_h = max(256, ((int(stepdown_grid[1]) + 31) // 64) * 64)
             else:
-                dit_w = max(256, ((int(task.get("dit_width", 512)) + 31) // 32) * 32)
-                dit_h = max(256, ((int(task.get("dit_height", 288)) + 31) // 32) * 32)
+                dit_w = max(256, ((int(task.get("dit_width", 640)) + 31) // 64) * 64)
+                dit_h = max(256, ((int(task.get("dit_height", 384)) + 31) // 64) * 64)
             fps = max(16, min(30, int(task.get("fps", 24))))
             dur_s = max(1.8, float(task.get("duration_sec", 4.0)))
             seed = int(task.get("seed", 42)) & 0x7FFFFFFF
             prompt = str(task["prompt"])
-            keyframe_path = Path(task["keyframe_path"])
-            if not keyframe_path.is_file():
-                raise FileNotFoundError(f"Hero keyframe missing for shot {idx}: {keyframe_path}")
+            use_i2v = bool(task.get("use_i2v", False))
+            raw_kf = str(task.get("keyframe_path") or "").strip()
+            keyframe_path = Path(raw_kf) if raw_kf else None
+            if use_i2v and (keyframe_path is None or not keyframe_path.is_file()):
+                raise FileNotFoundError(f"Hero keyframe missing for I2V shot {idx}: {keyframe_path}")
 
-            req_frames = min(max_frames_cap, int(task.get("num_frames") or 33))
-            seg_frames_list = _plan_distilled_segments(
-                dur_s,
-                fps,
-                temporal_interp_factor=interp_factor,
-                allow_chaining=allow_chaining,
-                max_frames=req_frames,
+            req_frames = min(max_frames_cap, max(25, int(task.get("num_frames") or 49)))
+            # Snap strictly to LTX-2.3 latent temporal grid (1 + 8k)
+            req_frames = 1 + max(3, round((req_frames - 1) / 8)) * 8
+            seg_frames_list = (
+                [req_frames]
+                if not allow_chaining
+                else _plan_distilled_segments(
+                    dur_s,
+                    fps,
+                    temporal_interp_factor=interp_factor,
+                    allow_chaining=allow_chaining,
+                    max_frames=req_frames,
+                )
             )
             raw_seg_dir = Path(task["raw_seg_dir"])
             raw_seg_dir.mkdir(parents=True, exist_ok=True)
             seg_mp4s: list[str] = []
-            anchor_path = keyframe_path
+            anchor_path = keyframe_path if use_i2v else None
             steps_used = active_steps
 
             with tempfile.TemporaryDirectory(prefix="rhen_ltx23_chain_") as chain_tmp:
                 for seg_i, n_frames in enumerate(seg_frames_list):
                     seg_out = raw_seg_dir / f"shot_{idx:03d}_seg_{seg_i:02d}.mp4"
-                    if seg_i == 0:
-                        seg_strength = min(0.92, max(0.85, float(task.get("image_strength", 0.90))))
-                        cond = [image_conditioning_input(_fit_keyframe_lossless(str(anchor_path), dit_w, dit_h), 0, seg_strength, "auto", crf=0)]
-                    else:
-                        cond = [image_conditioning_input(_fit_keyframe_lossless(str(anchor_path), dit_w, dit_h), 0, 0.72, "auto", crf=0)]
+                    cond = None
+                    if anchor_path is not None and anchor_path.is_file():
+                        if seg_i == 0 and use_i2v:
+                            seg_strength = min(0.92, max(0.85, float(task.get("image_strength", 0.90))))
+                            cond = [
+                                image_conditioning_input(
+                                    _fit_keyframe_lossless(str(anchor_path), dit_w, dit_h),
+                                    0,
+                                    seg_strength,
+                                    "auto",
+                                    crf=0,
+                                )
+                            ]
+                        elif seg_i > 0:
+                            cond = [
+                                image_conditioning_input(
+                                    _fit_keyframe_lossless(str(anchor_path), dit_w, dit_h),
+                                    0,
+                                    0.72,
+                                    "auto",
+                                    crf=0,
+                                )
+                            ]
                     call_kw: dict[str, Any] = {
                         "prompt": prompt,
                         "output_path": str(seg_out),
                         "height": dit_h,
                         "width": dit_w,
                         "num_frames": n_frames,
-                        "frame_rate": float(max(8, round(fps / max(1, interp_factor)))),
+                        "frame_rate": 24.0,
                         "seed": (seed + seg_i * 997) & 0x7FFFFFFF,
-                        "images": cond,
                         "generated_keyframes": 0,
                     }
+                    if cond is not None:
+                        call_kw["images"] = cond
                     if accepts_kwargs or "stage1_steps" in gen_params:
                         call_kw["stage1_steps"] = 8
                     if accepts_kwargs or "stage2_steps" in gen_params:
@@ -291,20 +320,17 @@ def main(argv: list[str] | None = None) -> int:
                         call_kw["stg_scale"] = float(task.get("stg_scale", 0.0))
                     if accepts_kwargs or "enable_teacache" in gen_params:
                         call_kw["enable_teacache"] = False
-                    if accepts_kwargs or "teacache_thresh" in gen_params:
-                        call_kw["teacache_thresh"] = 0.12
                     if accepts_kwargs or "num_inference_steps" in gen_params:
                         call_kw["num_inference_steps"] = steps_used
                     if accepts_kwargs or "guidance_scale" in gen_params:
                         call_kw["guidance_scale"] = 1.0
-                    _nag_cls = _load_nag_config_cls()
-                    _gen_sig = inspect.signature(pipe.generate_and_save).parameters
-                    if _nag_cls is not None and "nag" in _gen_sig:
-                        call_kw["nag"] = _nag_cls()
-                        if "negative_prompt" in _gen_sig:
+                    if nag_cls is not None and "nag" in gen_params:
+                        call_kw["nag"] = nag_cls()
+                        if "negative_prompt" in gen_params:
                             call_kw["negative_prompt"] = (
-                                "blurry, astigmatism, double edges, ghosting, ringing artifacts, heat haze shimmer, "
-                                "wavy straight lines, distorted architecture, melted textures, static frozen frame"
+                                "static frozen frame, slow motion crawl, blurry, astigmatism, double edges, ghosting, "
+                                "ringing artifacts, heat haze shimmer, wavy straight lines, melted nose, distorted geometry, "
+                                "asphalt car road under train, floating car with rubber tires, plastic CGI"
                             )
                     pipe.generate_and_save(**call_kw)
                     _clear_mlx()

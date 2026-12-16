@@ -340,10 +340,10 @@ def test_time_budget_governor_and_single_segment_sla() -> None:
     prof = gov.plan_shot_profile(duration_sec=7.5, aspect="16:9", fps=24, n_shots=4)
     assert prof["allow_chaining"] is False
     assert len(prof["planned_segments"]) == 1
-    assert prof["num_frames"] <= 33
-    assert prof["distilled_steps"] <= 6
+    assert 49 <= prof["num_frames"] <= 65
+    assert prof["distilled_steps"] == 8
     assert prof["dit_width"] <= 576 and prof["dit_height"] <= 320
-    assert prof["temporal_interp_factor"] in {2, 3}
+    assert prof["temporal_interp_factor"] == 1
 
     segs = _ltx23_worker._plan_distilled_segments(7.5, 24, temporal_interp_factor=3, allow_chaining=False)
     assert len(segs) == 1

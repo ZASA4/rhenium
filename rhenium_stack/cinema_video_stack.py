@@ -45,7 +45,6 @@ from backend.services.prompt_contract import (
 )
 from backend.services.stage_cache import StageCache
 from rhenium_stack import (
-    aces_grading,
     cartographic_engine,
     micro_surgery,
     mlx_image_engine,
@@ -281,7 +280,7 @@ def align_scene_av_duration(
         return round(cur_d, 3)
 
     # Smoothly retime active motion frames (up to 2.25x) + tiny boundary cushion so probed duration >= target_d
-    pts_factor = min(2.25, (target_d + 0.06) / max(0.25, cur_d))
+    pts_factor = min(1.50, (target_d + 0.06) / max(0.25, cur_d))
     retimed_d = cur_d * pts_factor
     safe_pad = max(0.25, round(target_d - retimed_d + 0.12, 3))
     vf_parts = [
@@ -686,11 +685,7 @@ def render_cinema_video(
                             for task in edit_tasks:
                                 kp = Path(task["out_path"])
                                 if kp.is_file():
-                                    with Image.open(kp) as raw_im:
-                                        graded, _ = aces_grading.apply_acescg_grade(
-                                            raw_im, realism_mode="raw_documentary_realism", seed=int(task["seed"])
-                                        )
-                                        graded.save(kp, format="PNG")
+                                    pass  # Single-pass ACEScg runs post-DiT only
                     if not remaining_regen:
                         return
                     tasks = remaining_regen
@@ -958,6 +953,7 @@ def render_cinema_video(
                             "shot_index": idx,
                             "prompt": f"{motion_prefix}{beats[idx]['visual_prompt']}",
                             "keyframe_path": str(keyframe_paths[idx]),
+                            "use_i2v": False,
                             "out_mp4": str(seg_mp4s[idx]),
                             "duration_sec": seg_durs[idx],
                             "fps": safe_fps,
