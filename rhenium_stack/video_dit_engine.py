@@ -655,6 +655,31 @@ def _execute_wan_batch_in_process(manifest: dict[str, Any]) -> list[dict[str, An
     return results
 
 
+
+def _apply_smooth_cinematic_dolly(frames: list[np.ndarray], *, max_zoom: float = 1.075, pan_frac: float = 0.025) -> list[np.ndarray]:
+    """Upgrades a low-motion interactive shot with buttery sub-pixel eased dolly-in & subtle lateral drift."""
+    import math
+
+    n = len(frames)
+    if n < 2:
+        return frames
+    out: list[np.ndarray] = []
+    for i, fr in enumerate(frames):
+        t = i / max(1, n - 1)
+        ease = 0.5 - 0.5 * math.cos(math.pi * t)
+        zoom = 1.0 + (max_zoom - 1.0) * ease
+        h, w = fr.shape[:2]
+        cw = max(16, round(w / zoom))
+        ch = max(16, round(h / zoom))
+        max_dx = max(0, w - cw)
+        x0 = round(max_dx * (0.5 + pan_frac * (ease - 0.5) / max(0.01, max_zoom - 1.0)))
+        x0 = max(0, min(max_dx, x0))
+        y0 = max(0, (h - ch) // 2)
+        cropped = Image.fromarray(fr, mode="RGB").crop((x0, y0, x0 + cw, y0 + ch)).resize((w, h), Image.Resampling.LANCZOS)
+        out.append(np.asarray(cropped, dtype=np.uint8))
+    return out
+
+
 def interpolate_frames_temporal(frames: list[np.ndarray], factor: int = 2) -> list[np.ndarray]:
     """GPU/CPU-fast optical-flow-guided temporal frame interpolation (2x-3x fluid motion synthesis)."""
     f = max(1, min(3, int(factor)))
@@ -878,7 +903,11 @@ def _run_ltx23_mlx_batch(
                         continue
 
                 interp_f = max(2, min(3, int(row.get("temporal_interp_factor") or profile["temporal_interp_factor"])))
-                smoothed_frames = interpolate_frames_temporal(list(critic.get("frames") or seg_frames), factor=interp_f)
+                base_frames = list(critic.get("frames") or seg_frames)
+                smoothed_frames = interpolate_frames_temporal(base_frames, factor=interp_f)
+                meas_flow = float((critic.get("final") or {}).get("residual_non_rigid_flow") or 0.0)
+                if not strict_gate and meas_flow < 0.14:
+                    smoothed_frames = _apply_smooth_cinematic_dolly(smoothed_frames)
                 graded_upscaled: list[np.ndarray] = []
                 for f_idx, fr in enumerate(smoothed_frames):
                     up_pil = Image.fromarray(fr, mode="RGB").resize((out_w, out_h), Image.Resampling.LANCZOS)

@@ -602,7 +602,11 @@ def _sanitize_compiled_graph(raw_graph: dict[str, Any], user_prompt: str) -> dic
         nar = strip_unrequested_cjk(_strip_think_tags(str(sc.get("narration_ar") or "")), user_prompt)
         nar = _MARKDOWN_RE.sub("", nar)
         if _ARABIC_RE.search(nar):
-            nar = _LATIN_WORD_RE.sub("", nar)
+            from backend.services.bilingual_visual_compiler import (
+                transliterate_latin_in_arabic_text,
+            )
+
+            nar = transliterate_latin_in_arabic_text(nar)
         nar = re.sub(r"\s+", " ", nar).strip()
 
         vis = sanitize_third_party_brands(_strip_think_tags(str(sc.get("visual_prompt_en") or "").strip()))
@@ -738,7 +742,7 @@ def _offline_ci_story_graph(
                     "beat": "hook",
                     "narration_ar": "في قلب المنشآت الحديثة تتجسد الهندسة الدقيقة لتوليد كهرباء نظيفة وموثوقة تحمي الأنظمة البيئية.",
                     "key_entities": ["المفاعل", "الهندسة", "الكهرباء"],
-                    "visual_prompt_en": "Photorealistic 35mm documentary cinema wide shot of a modern civil nuclear power plant concrete containment dome beside a forested river at golden hour, ARRI Alexa natural lighting, crisp industrial architecture, no plastic CGI, no cartoon glow",
+                    "visual_prompt_en": "Photorealistic 35mm documentary cinema wide shot of a modern civil nuclear power plant concrete containment dome beside a forested river at golden hour, crisp natural golden-hour daylight, crisp industrial architecture, no plastic CGI, no cartoon glow",
                     "visual_anchors_en": ["nuclear", "containment dome", "river"],
                     "engine": "neural_fast",
                     "camera_motion": "zoom_in",
@@ -747,7 +751,7 @@ def _offline_ci_story_graph(
                     "beat": "context",
                     "narration_ar": "ترسل أبراج التبريد الشاهقة بخار الماء النقي إلى السماء دون أي انبعاثات كربونية ضارة بالغلاف الجوي.",
                     "key_entities": ["التبريد", "البخار", "الغلاف"],
-                    "visual_prompt_en": "Photorealistic 35mm documentary aerial shot of hyperbolic concrete cooling towers releasing pure white water vapor above green pine forests under clear daylight, ARRI Alexa cinematography, physically accurate textures, no plastic CGI",
+                    "visual_prompt_en": "Photorealistic 35mm documentary aerial shot of hyperbolic concrete cooling towers releasing pure white water vapor above green pine forests under clear daylight, fluid documentary cinematography, physically accurate textures, no plastic CGI",
                     "visual_anchors_en": ["cooling towers", "water vapor", "forests"],
                     "engine": "neural_fast",
                     "camera_motion": "pan_right",
@@ -756,7 +760,7 @@ def _offline_ci_story_graph(
                     "beat": "rising_action",
                     "narration_ar": "داخل غرف التحكم الرقمية يراقب المهندسون تدفق الحرارة وتوازن الشبكات الكهربائية بأعلى معايير الأمان.",
                     "key_entities": ["التحكم", "المهندسون", "الشبكات"],
-                    "visual_prompt_en": "Photorealistic 35mm cinema interior shot inside a high-precision nuclear reactor digital control room with engineers monitoring telemetry consoles, natural architectural lighting, ARRI Alexa film grain, no cartoon glow",
+                    "visual_prompt_en": "Photorealistic 35mm cinema interior shot inside a high-precision nuclear reactor digital control room with engineers monitoring telemetry consoles, natural architectural lighting, authentic natural film texture, no cartoon glow",
                     "visual_anchors_en": ["control room", "engineers", "telemetry"],
                     "engine": "neural_fast",
                     "camera_motion": "pan_left",
@@ -765,7 +769,7 @@ def _offline_ci_story_graph(
                     "beat": "resolution",
                     "narration_ar": "وبهذا التوازن بين العلم والطبيعة تمنح المفاعلات السلمية مدن الغد هواءً نقياً واستقراراً مناخياً مستداماً.",
                     "key_entities": ["الطبيعة", "المفاعلات", "المدن"],
-                    "visual_prompt_en": "Photorealistic 35mm wide sunset shot of a clean modern riverside city and distant reactor facility surrounded by thriving green valleys, ARRI Alexa natural light, physically accurate materials, no plastic CGI",
+                    "visual_prompt_en": "Photorealistic 35mm wide sunset shot of a clean modern riverside city and distant reactor facility surrounded by thriving green valleys, crisp natural sunset light, physically accurate materials, no plastic CGI",
                     "visual_anchors_en": ["riverside", "reactor", "green valleys"],
                     "engine": "neural_fast",
                     "camera_motion": "zoom_out",
@@ -778,7 +782,7 @@ def _offline_ci_story_graph(
                     "beat": "hook",
                     "narration_ar": "في مشهد معاصر متقن تجتمع الدقة الهندسية والتصميم الانسيابي لصياغة حضور بصري لافت.",
                     "key_entities": ["التصميم", "الهندسة", "المشهد"],
-                    "visual_prompt_en": "Photorealistic 35mm documentary cinema establishing shot of contemporary automotive engineering on an open coastal highway at golden hour, ARRI Alexa natural lighting, physically accurate metal and glass, no plastic CGI",
+                    "visual_prompt_en": "Photorealistic 35mm documentary cinema establishing shot of contemporary automotive engineering on an open coastal highway at golden hour, crisp natural golden-hour daylight, physically accurate metal and glass, no plastic CGI",
                     "visual_anchors_en": ["contemporary", "engineering", "highway"],
                     "engine": "neural_fast",
                     "camera_motion": "zoom_in",
@@ -787,7 +791,7 @@ def _offline_ci_story_graph(
                     "beat": "context",
                     "narration_ar": "تعكس الخطوط الانسيابية والواجهات المصقولة تطوراً تقنياً متسارعاً يجمع بين الكفاءة والاستدامة.",
                     "key_entities": ["الخطوط", "الكفاءة", "التطور"],
-                    "visual_prompt_en": "Photorealistic 35mm tracking shot highlighting sleek aerodynamic metallic bodywork and crisp natural daylight reflections along modern asphalt, ARRI Alexa cinematography, no cartoon glow",
+                    "visual_prompt_en": "Photorealistic 35mm tracking shot highlighting sleek aerodynamic metallic bodywork and crisp natural daylight reflections along modern asphalt, fluid documentary cinematography, no cartoon glow",
                     "visual_anchors_en": ["aerodynamic", "metallic", "daylight"],
                     "engine": "neural_fast",
                     "camera_motion": "pan_right",
@@ -796,7 +800,7 @@ def _offline_ci_story_graph(
                     "beat": "rising_action",
                     "narration_ar": "تتألق التفاصيل الداخلية والأنظمة الذكية في تناغم تام مع متطلبات الأداء العملي اليومي.",
                     "key_entities": ["التفاصيل", "الأنظمة", "الأداء"],
-                    "visual_prompt_en": "Photorealistic 35mm medium shot of precision industrial assembly and modern glass architectural facility in crisp natural daylight, ARRI Alexa optics, no plastic CGI",
+                    "visual_prompt_en": "Photorealistic 35mm medium shot of precision industrial assembly and modern glass architectural facility in crisp natural daylight, natural documentary lighting optics, no plastic CGI",
                     "visual_anchors_en": ["precision", "architectural", "daylight"],
                     "engine": "neural_fast",
                     "camera_motion": "pan_left",
@@ -805,7 +809,7 @@ def _offline_ci_story_graph(
                     "beat": "resolution",
                     "narration_ar": "لتكتمل الصورة بإطلالة متزنة ترسخ معايير الجودة والابتكار في عالم متجدد.",
                     "key_entities": ["الجودة", "الابتكار", "العالم"],
-                    "visual_prompt_en": "Photorealistic 35mm wide pull-back shot across a sunlit modern skyline and clean open horizon at sunset, ARRI Alexa natural grading, no surreal floating objects",
+                    "visual_prompt_en": "Photorealistic 35mm wide pull-back shot across a sunlit modern skyline and clean open horizon at sunset, natural documentary lighting natural grading, no surreal floating objects",
                     "visual_anchors_en": ["skyline", "horizon", "sunset"],
                     "engine": "neural_fast",
                     "camera_motion": "zoom_out",
@@ -977,7 +981,7 @@ def compile_story_graph(
             f"3. narration_ar MUST be {nar_words_hint} of eloquent classical documentary Arabic telling concrete historical facts, places, and achievements. "
             "NEVER echo the user prompt or meta-instructions (NEVER write 'أريد أن', 'بلهجة عربية', 'مخارج', 'اصنع فيديو', 'لا ما يلام', '<think>'). ZERO markdown, ZERO English/Latin letters, ZERO CJK characters.\n"
             "4. key_entities MUST list 2 to 3 pure Arabic physical nouns/places explicitly mentioned in narration_ar.\n"
-            "5. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a PHOTOREALISTIC 35mm documentary cinema live-action scene from the exact historical era, ARRI Alexa natural lighting, physically accurate architecture and materials, no plastic CGI, no cartoon glow. NEVER depict modern rooms, TVs, sofas, cars, or static empty rooms.\n"
+            "5. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a PHOTOREALISTIC 35mm documentary cinema live-action scene from the exact historical era, crisp natural golden-hour daylight, physically accurate architecture and materials, no plastic CGI, no cartoon glow. NEVER depict modern rooms, TVs, sofas, cars, or static empty rooms.\n"
             "6. visual_anchors_en MUST list 1 to 3 exact English entity words that appear verbatim inside visual_prompt_en.\n"
             + map_rule
             + f"8. Maintain visual continuity using palette: {spec['continuity_palette']}."
@@ -995,7 +999,7 @@ def compile_story_graph(
             f"2. narration_ar MUST be {nar_words_hint} of eloquent, natural Modern Standard Arabic (clean spelling, zero typos, zero doubled articles). "
             "NEVER echo the user prompt or meta-instructions, ZERO markdown, ZERO English/Latin letters, ZERO CJK characters.\n"
             "3. key_entities MUST list 2 to 3 pure Arabic physical nouns directly from the scene's topic.\n"
-            "4. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a PHOTOREALISTIC 35mm documentary cinema live-action shot with ARRI Alexa natural lighting, physically accurate engineering/architecture/nature, no plastic CGI, no cartoon glow, no surreal floating objects. "
+            "4. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a PHOTOREALISTIC 35mm documentary cinema live-action shot with crisp natural golden-hour daylight, physically accurate engineering/architecture/nature, no plastic CGI, no cartoon glow, no surreal floating objects. "
             "If the topic is nuclear energy, depict real civil nuclear containment domes, cooling towers with clean water vapor, precision control rooms, or green rivers—NEVER solar panels or household appliances. NEVER depict medieval horsemen or historical ruins.\n"
             "5. visual_anchors_en MUST list 1 to 3 exact English entity words that appear verbatim inside visual_prompt_en.\n"
             + map_rule

@@ -242,8 +242,11 @@ class EntityGroundingEngine:
 
     @staticmethod
     def compose_grounded_prompt(prompt: str, grounding: dict[str, Any]) -> str:
-        """Weaves concrete visual geometry into the prompt while preserving 100% of user setting/lighting/camera."""
-        base = re.sub(r"\s+", " ", (prompt or "")).strip()
+        """Weaves concrete visual geometry into the prompt while compiling Arabic/mixed/historical scenes cleanly."""
+        from backend.services.bilingual_visual_compiler import compile_visual_prompt
+
+        era_cls = str(grounding.get("era_classification") or "timeless")
+        base = compile_visual_prompt(prompt or "", era_classification=era_cls, allow_ollama=True)
         entities = list(grounding.get("entities") or [])
         if not entities:
             return base

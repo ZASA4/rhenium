@@ -195,7 +195,7 @@ def _en_kinetic_prompt(
         if continuity is not None:
             base = continuity.compose_shot_prompt(base, shot_index)
         if "photorealistic" not in base.lower() and "3d" not in contract.visual_style.lower():
-            base = f"{base}, photorealistic 35mm documentary cinema, ARRI Alexa natural lighting, physically accurate architecture and materials, no plastic CGI, no cartoon glow, no surreal floating objects"
+            base = f"{base}, photorealistic 35mm documentary cinema, natural daylight natural lighting, physically accurate architecture and materials, no plastic CGI, no cartoon glow, no surreal floating objects"
         return _strip_arabic_chars(f"{base}, {cam_cue}")[:480]
 
     if not clean or len(clean.split()) < 4:
@@ -214,7 +214,7 @@ def _en_kinetic_prompt(
         "mesopotamian": "ancient Mesopotamian historical era",
     }.get(era_tag, "authentic pre-1900 historical era")
     kinetic_cues = "living continuous motion, traditional woven cloaks swaying in breeze, natural atmospheric dust in golden sunlight"
-    combined = f"{clean}, {era_label}, {kinetic_cues}, {cam_cue}, photorealistic 35mm historical documentary cinema, ARRI Alexa natural lighting, physically accurate masonry and materials, no plastic CGI"
+    combined = f"{clean}, {era_label}, {kinetic_cues}, {cam_cue}, photorealistic 35mm historical documentary cinema, natural daylight natural lighting, physically accurate masonry and materials, no plastic CGI"
     if grounding:
         combined = EntityGroundingEngine.compose_grounded_prompt(combined, grounding)
 
@@ -550,7 +550,7 @@ def render_cinema_video(
 
             t_s2 = time.perf_counter()
             keyframe_paths: list[Path] = [tmp_root / f"scene_{idx:03d}.png" for idx in range(len(beats))]
-            kf_dims = {"16:9": (1024, 576), "9:16": (576, 1024), "1:1": (1024, 1024)}.get(aspect, (1024, 576))
+            kf_dims = {"16:9": (640, 360), "9:16": (360, 640), "1:1": (512, 512)}.get(aspect, (640, 360))
             sdxl_dims = {"16:9": (768, 432), "9:16": (432, 768), "1:1": (512, 512)}.get(aspect, (768, 432))
             neural_indices = [idx for idx, b in enumerate(beats) if b.get("engine") != "cartography"]
             z_status = mlx_image_engine.z_image_turbo_mlx_status()
@@ -665,7 +665,7 @@ def render_cinema_video(
                     elif z_status["ready"]:
                         keyframe_engine_used = "z_image_turbo_mlx_4bit"
                         mlx_image_engine.render_z_image_turbo_batch(
-                            [{**t, "steps": 6} for t in tasks],
+                            [{**t, "steps": 4} for t in tasks],
                             Path(z_status["weights_dir"]),
                         )
                     else:
@@ -722,7 +722,7 @@ def render_cinema_video(
                 ):
                     scrubbed = re.sub(pat, rep, scrubbed, flags=re.IGNORECASE)
                 era_cues = {
-                    "han_dynasty": "ancient Han dynasty period cinema film still, rammed-earth frontier wall and stone beacon watchtowers, weathered bronze and woven linen armor, ARRI Alexa natural daylight",
+                    "han_dynasty": "ancient Han dynasty period cinema film still, rammed-earth frontier wall and stone beacon watchtowers, weathered bronze and woven linen armor, crisp natural daylight",
                     "umayyad": "7th-century Umayyad period cinema film still, authentic ancient woven wool robes, mudbrick and carved limestone masonry, untouched desert horizon, warm golden sunlight",
                     "abbasid": "9th-century Abbasid period cinema film still, traditional flowing robes and linen turbans, baked brick courtyard arches, brass oil lamps, untouched desert horizon",
                     "ottoman": "16th-century classical Ottoman period film still, traditional caftans and silk turbans, carved stone courtyards, warm lantern light",
@@ -907,9 +907,9 @@ def render_cinema_video(
                         shot_motion_audits.append({"scene_index": idx, **hres["critic"]})
                 else:
                     motion_prefix = (
-                        "Steady cinema camera with natural continuous living motion: "
+                        "Dynamic smooth tracking cinema shot with active continuous physical motion, moving subject, shifting natural light reflections and drifting atmosphere: "
                         if not contract.enforce_pre_1900_audit
-                        else "Steady tripod historical cinema camera with natural continuous living motion, desert breeze swaying cloth and foliage: "
+                        else "Smooth gliding historical documentary shot with active living motion, billowing sails and robes, moving people and drifting coastal or atmospheric breeze: "
                     )
                     dit_tasks = [
                         {

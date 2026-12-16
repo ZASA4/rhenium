@@ -153,8 +153,8 @@ def main(argv: list[str] | None = None) -> int:
     from ltx_pipelines_mlx.utils.args import image_conditioning_input  # type: ignore
 
     _apply_metal_limits(
-        min(11.5, float(manifest.get("metal_memory_limit_gb") or 11.5)),
-        min(1.5, float(manifest.get("metal_cache_limit_gb") or 1.5)),
+        min(8.5, float(manifest.get("metal_memory_limit_gb") or 8.5)),
+        min(0.5, float(manifest.get("metal_cache_limit_gb") or 0.5)),
     )
 
     t_load = time.perf_counter()
@@ -219,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
                 for seg_i, n_frames in enumerate(seg_frames_list):
                     seg_out = raw_seg_dir / f"shot_{idx:03d}_seg_{seg_i:02d}.mp4"
                     if seg_i == 0:
-                        seg_strength = min(0.65, float(task.get("image_strength", 0.62)))
+                        seg_strength = min(0.52, float(task.get("image_strength", 0.48)))
                         cond = [image_conditioning_input(str(anchor_path), 0, seg_strength, "auto")]
                     else:
                         cond = [image_conditioning_input(str(anchor_path), 0, 0.72, "auto", crf=0)]
@@ -241,11 +241,11 @@ def main(argv: list[str] | None = None) -> int:
                     if accepts_kwargs or "cfg_scale" in gen_params:
                         call_kw["cfg_scale"] = float(task.get("cfg_scale", 1.0))
                     if accepts_kwargs or "stg_scale" in gen_params:
-                        call_kw["stg_scale"] = float(task.get("stg_scale", 0.0))
+                        call_kw["stg_scale"] = float(task.get("stg_scale", 0.35))
                     if accepts_kwargs or "enable_teacache" in gen_params:
                         call_kw["enable_teacache"] = True
                     if accepts_kwargs or "teacache_thresh" in gen_params:
-                        call_kw["teacache_thresh"] = 0.15
+                        call_kw["teacache_thresh"] = 0.08
                     if accepts_kwargs or "num_inference_steps" in gen_params:
                         call_kw["num_inference_steps"] = steps_used
                     if accepts_kwargs or "guidance_scale" in gen_params:
@@ -253,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
                     pipe.generate_and_save(**call_kw)
                     _clear_mlx()
                     _thermal_cooldown_step()
-                    time.sleep(0.35)
+                    time.sleep(1.2)
                     if not seg_out.is_file() or seg_out.stat().st_size < 1024:
                         raise RuntimeError(f"LTX-2.3 Q4 produced empty segment output: {seg_out}")
                     seg_mp4s.append(str(seg_out))

@@ -55,7 +55,7 @@ _ANIMATION_3D_RE = re.compile(
 )
 
 _PHOTOREAL_CINEMA_STYLE = (
-    "photorealistic 35mm documentary cinema, ARRI Alexa natural lighting, "
+    "photorealistic documentary cinematography, crisp natural daylight and atmospheric depth, "
     "physically accurate architecture and materials, no plastic CGI, no cartoon glow, no surreal floating objects"
 )
 
@@ -119,11 +119,13 @@ _PRE_1900_ERA_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "historical_default",
         re.compile(
-            r"\b(?:medieval|ancient|caliphate|caravan|horseman|horsemen|chariot|parchment|scroll|"
+            r"\b(?:middle\s+ages|medieval|dark\s+ages|antiquity|ancient|classical\s+era|byzantine|roman\s+era|fatimid|ayyubid|pharaonic|pharos|crusader|renaissance|silk\s+road|"
+            r"caliphate|caravan|horseman|horsemen|chariot|parchment|scroll|"
             r"sword|cavalry|7th\s+century|8th\s+century|9th\s+century|10th\s+century|"
-            r"12th\s+century|15th\s+century|18th\s+century|dynasty|empire|ancient\s+iraq)\b|"
-            r"(?:تاريخي|تاريخية|قديماً|القديم|الخليفة|الخلافة|سلالة|إمبراطورية|امبراطورية|"
-            r"عصر\s+(?:ال)?[\u0621-\u064A]+|الفرسان|القوافل|المخطوطات|القرن\s*(?:الأول|الثاني|الثالث|السابع|التاسع))",
+            r"11th\s+century|12th\s+century|13th\s+century|14th\s+century|15th\s+century|16th\s+century|18th\s+century|dynasty|empire|ancient\s+iraq)\b|"
+            r"(?:العصور\s*الوسطى|القرون\s*الوسطى|العصر\s*الوسيط|العصور\s*القديمة|العصر\s*القديم|فاطمي|الفاطمي|الأيوبي|الايوبي|البيزنطي|الروماني|الفرعوني|"
+            r"تاريخي|تاريخية|قديماً|القديم|القديمة|الخليفة|الخلافة|سلالة|إمبراطورية|امبراطورية|"
+            r"عصر\s+(?:ال)?[\u0621-\u064A]+|الفرسان|القوافل|المخطوطات|القرن\s*(?:الأول|الثاني|الثالث|السابع|التاسع|الثالث\s*عشر))",
             re.IGNORECASE,
         ),
     ),
@@ -333,9 +335,13 @@ class PromptContractExtractor:
             visual_style = (
                 f"stylized {era_tag} 3D historical render"
                 if wants_3d
-                else f"authentic {era_tag} historical period drama cinematography, physical stone and mudbrick textures, {_PHOTOREAL_CINEMA_STYLE}"
+                else f"authentic {era_tag} historical period documentary photography, weathered limestone and timber craftsmanship, {_PHOTOREAL_CINEMA_STYLE}"
             )
-            lighting_palette = "warm amber sunlight, natural desert dust haze, practical oil-lamp shadows"
+            lighting_palette = (
+                "crisp Mediterranean coastal golden-hour sunlight, gentle sea breeze haze, shimmering water reflections"
+                if re.search(r"\b(?:port|harbor|harbour|sea|coast|alexandria|mediterranean)\b|(?:ميناء|بحر|ساحل|الإسكندرية|الاسكندرية)", cleaned, re.IGNORECASE)
+                else "warm amber sunlight, authentic atmospheric haze, practical oil-lamp shadows"
+            )
             negatives = _DEFAULT_PRE_1900_NEGATIVES
             enforce_pre_1900 = True
         else:

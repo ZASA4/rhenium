@@ -84,6 +84,24 @@ def flux_schnell_mlx_status(models_root: Path | None = None) -> dict[str, Any]:
     }
 
 
+
+def _prepare_mlx_image_tasks(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Guarantees every image prompt sent to Z-Image-Turbo/FLUX is clean English with zero camera-brand hallucinations."""
+    from backend.services.bilingual_visual_compiler import compile_visual_prompt
+    from backend.services.prompt_contract import PromptContractExtractor
+
+    prepared: list[dict[str, Any]] = []
+    for t in tasks:
+        raw_p = str(t.get("prompt") or "").strip()
+        if raw_p:
+            era_cls = str(t.get("era_classification") or PromptContractExtractor.extract(raw_p).era_classification)
+            clean_p = compile_visual_prompt(raw_p, era_classification=era_cls, allow_ollama=True)
+            prepared.append({**t, "prompt": clean_p})
+        else:
+            prepared.append(dict(t))
+    return prepared
+
+
 def _pixel_variance(image: Any) -> float:
     import numpy as np
 
@@ -667,6 +685,7 @@ def render_flux2_klein_batch(
     timeout_s: float = 360.0,
 ) -> list[dict[str, Any]]:
     """Spawns an isolated FLUX.2-klein-4B MLX child worker (txt2img or reference-guided edit) and exits."""
+    tasks = _prepare_mlx_image_tasks(tasks)
     return _run_mflux_batch_subprocess("flux2_klein_batch", tasks, weights_path, timeout_s=timeout_s)
 
 
@@ -677,6 +696,7 @@ def render_z_image_turbo_batch(
     timeout_s: float = 420.0,
 ) -> list[dict[str, Any]]:
     """Spawns an isolated Z-Image-Turbo 6B MLX child worker and exits so macOS reclaims 100% RAM."""
+    tasks = _prepare_mlx_image_tasks(tasks)
     return _run_mflux_batch_subprocess("z_image_turbo_batch", tasks, weights_path, timeout_s=timeout_s)
 
 
