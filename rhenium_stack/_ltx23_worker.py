@@ -228,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     budget_target_s = max(600.0, float(manifest.get("budget_target_s") or 600.0))
     active_steps = max(6, min(8, int(manifest.get("distilled_steps") or 8)))
     stepdown_grid: tuple[int, int] | None = None
-    max_frames_cap = 65
+    max_frames_cap = 73
     nag_cls = _load_nag_config_cls()
 
     batch_t0 = time.perf_counter()
@@ -252,20 +252,30 @@ def main(argv: list[str] | None = None) -> int:
             if use_i2v and (keyframe_path is None or not keyframe_path.is_file()):
                 raise FileNotFoundError(f"Hero keyframe missing for I2V shot {idx}: {keyframe_path}")
 
-            req_frames = min(max_frames_cap, max(25, int(task.get("num_frames") or 49)))
-            # Snap strictly to LTX-2.3 latent temporal grid (1 + 8k)
-            req_frames = 1 + max(3, round((req_frames - 1) / 8)) * 8
-            seg_frames_list = (
-                [req_frames]
-                if not allow_chaining
-                else _plan_distilled_segments(
-                    dur_s,
-                    fps,
-                    temporal_interp_factor=interp_factor,
-                    allow_chaining=allow_chaining,
-                    max_frames=req_frames,
+            raw_sub_shots = task.get("sub_shots")
+            cutaway_mode = isinstance(raw_sub_shots, list) and len(raw_sub_shots) >= 1
+            if cutaway_mode:
+                sub_plan: list[tuple[int, str]] = []
+                for ss in raw_sub_shots:
+                    rf = min(max_frames_cap, max(25, int(ss.get("num_frames") or 57)))
+                    rf = 1 + max(3, min(9, round((rf - 1) / 8))) * 8
+                    sub_plan.append((rf, str(ss.get("prompt") or prompt)))
+            else:
+                req_frames = min(max_frames_cap, max(25, int(task.get("num_frames") or 49)))
+                req_frames = 1 + max(3, min(9, round((req_frames - 1) / 8))) * 8
+                seg_frames_list = (
+                    [req_frames]
+                    if not allow_chaining
+                    else _plan_distilled_segments(
+                        dur_s,
+                        fps,
+                        temporal_interp_factor=interp_factor,
+                        allow_chaining=allow_chaining,
+                        max_frames=req_frames,
+                    )
                 )
-            )
+                sub_plan = [(nf, prompt) for nf in seg_frames_list]
+
             raw_seg_dir = Path(task["raw_seg_dir"])
             raw_seg_dir.mkdir(parents=True, exist_ok=True)
             seg_mp4s: list[str] = []
@@ -273,10 +283,10 @@ def main(argv: list[str] | None = None) -> int:
             steps_used = active_steps
 
             with tempfile.TemporaryDirectory(prefix="rhen_ltx23_chain_") as chain_tmp:
-                for seg_i, n_frames in enumerate(seg_frames_list):
+                for seg_i, (n_frames, seg_prompt) in enumerate(sub_plan):
                     seg_out = raw_seg_dir / f"shot_{idx:03d}_seg_{seg_i:02d}.mp4"
                     cond = None
-                    if anchor_path is not None and anchor_path.is_file():
+                    if not cutaway_mode and anchor_path is not None and anchor_path.is_file():
                         if seg_i == 0 and use_i2v:
                             seg_strength = min(0.92, max(0.85, float(task.get("image_strength", 0.90))))
                             cond = [
@@ -298,8 +308,19 @@ def main(argv: list[str] | None = None) -> int:
                                     crf=0,
                                 )
                             ]
+                    elif cutaway_mode and seg_i == 0 and use_i2v and anchor_path is not None and anchor_path.is_file():
+                        seg_strength = min(0.92, max(0.85, float(task.get("image_strength", 0.90))))
+                        cond = [
+                            image_conditioning_input(
+                                _fit_keyframe_lossless(str(anchor_path), dit_w, dit_h),
+                                0,
+                                seg_strength,
+                                "auto",
+                                crf=0,
+                            )
+                        ]
                     call_kw: dict[str, Any] = {
-                        "prompt": prompt,
+                        "prompt": seg_prompt,
                         "output_path": str(seg_out),
                         "height": dit_h,
                         "width": dit_w,
@@ -330,6 +351,7 @@ def main(argv: list[str] | None = None) -> int:
                             call_kw["negative_prompt"] = (
                                 "static frozen frame, slow motion crawl, blurry, astigmatism, double edges, ghosting, "
                                 "ringing artifacts, heat haze shimmer, wavy straight lines, melted nose, distorted geometry, "
+                                "gibberish dashboard text, garbled UI icons, random letters on screens, watermark, "
                                 "asphalt car road under train, floating car with rubber tires, plastic CGI"
                             )
                     pipe.generate_and_save(**call_kw)
@@ -339,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
                     if not seg_out.is_file() or seg_out.stat().st_size < 1024:
                         raise RuntimeError(f"LTX-2.3 Q4 produced empty segment output: {seg_out}")
                     seg_mp4s.append(str(seg_out))
-                    if seg_i + 1 < len(seg_frames_list):
+                    if (not cutaway_mode) and seg_i + 1 < len(sub_plan):
                         anchor_path = _extract_last_frame(
                             seg_out,
                             Path(chain_tmp) / f"trail_{idx}_{seg_i}.png",
@@ -367,6 +389,7 @@ def main(argv: list[str] | None = None) -> int:
                 "index": idx,
                 "shot_index": int(task.get("shot_index", idx)),
                 "raw_segment_mp4s": seg_mp4s,
+                    "cutaway_mode": bool(cutaway_mode and len(seg_mp4s) > 1),
                 "native_width": dit_w,
                 "native_height": dit_h,
                 "fps": fps,

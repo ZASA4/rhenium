@@ -659,6 +659,9 @@ def _sanitize_compiled_graph(raw_graph: dict[str, Any], user_prompt: str) -> dic
             for i, sc in enumerate(scenes_out):
                 sc["beat"] = arc[min(i, len(arc) - 1)]
 
+    from rhenium_stack.arabic_editorial_gate import enhance_scenes_arabic
+
+    enhance_scenes_arabic(scenes_out)
     return {
         "title_ar": strip_unrequested_cjk(str(raw_graph.get("title_ar") or "فيلم وثائقي"), user_prompt),
         "continuity_palette": str(raw_graph.get("continuity_palette") or "warm ochre, sandstone, golden light"),

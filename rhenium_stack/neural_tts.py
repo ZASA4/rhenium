@@ -201,7 +201,7 @@ def synthesize_piper_offline(text: str, out_wav: Path) -> Path:
     sample_rate = int((cfg.get("audio") or {}).get("sample_rate") or 22050)
     inf = cfg.get("inference") or {}
     noise_scale = float(inf.get("noise_scale", 0.667))
-    length_scale = float(inf.get("length_scale", 1.0))
+    length_scale = float(inf.get("length_scale", 1.0)) * 0.93
     noise_w = float(inf.get("noise_w", 0.8))
 
     ipa = _text_to_ipa_for_piper(clean_text)
@@ -357,7 +357,7 @@ async def preflight_select_voice(voice_id: str = DEFAULT_VOICE_ID) -> tuple[str,
         with contextlib.suppress(ImportError, OSError, RuntimeError, TimeoutError, ValueError):
             import edge_tts  # type: ignore
 
-            comm = edge_tts.Communicate("بسم الله", voice=chosen)
+            comm = edge_tts.Communicate("بسم الله", voice=chosen, rate="+7%")
 
             async def _probe(c: Any = comm) -> int:
                 audio_bytes = 0

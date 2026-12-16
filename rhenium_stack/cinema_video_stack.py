@@ -263,6 +263,48 @@ def _probe_media_duration(media_path: Path) -> float:
     return 0.0
 
 
+def _plan_audio_driven_cutaways(
+    seg_dur_s: float,
+    raw_visual_prompt: str,
+    motion_prefix: str,
+    *,
+    is_historical: bool = False,
+) -> list[dict[str, Any]]:
+    """Audio-First Frame Budgeting: splits scenes >3.45s into live A-Roll/B-Roll cutaways so freeze frames == 0.00s."""
+    import math
+
+    dur = max(1.8, float(seg_dur_s))
+    max_retime = 1.16
+    n_sub = max(1, min(3, math.ceil(dur / 3.45)))
+    sub_dur = dur / float(n_sub)
+    needed_f = math.ceil((sub_dur / max_retime) * 24.0)
+    k = max(6, min(9, math.ceil((needed_f - 1) / 8.0)))
+    n_frames = 1 + 8 * k
+
+    if is_historical:
+        angle_prefixes = (
+            motion_prefix,
+            "Dynamic medium close-up historical cutaway shot with active living movement, billowing cloth, shifting sunlight, and rich texture continuity of the same scene: ",
+            "Sweeping low-angle documentary tracking shot moving steadily through the same historic environment with natural daylight and atmospheric motion: ",
+        )
+    else:
+        angle_prefixes = (
+            motion_prefix,
+            "Dynamic close-to-medium tracking cutaway angle showcasing crisp high-speed motion details, shifting reflections, and sweeping parallax of the same subject: ",
+            "Dramatic low-angle forward pursuit shot with vivid speed, crisp daylight, and active moving scenery continuing the same scene: ",
+        )
+
+    plan: list[dict[str, Any]] = []
+    for i in range(n_sub):
+        pref = angle_prefixes[min(i, len(angle_prefixes) - 1)]
+        plan.append({
+            "sub_index": i,
+            "num_frames": n_frames,
+            "prompt": f"{pref}{raw_visual_prompt}",
+        })
+    return plan
+
+
 def align_scene_av_duration(
     video_mp4: Path,
     audio_dur_s: float,
@@ -279,16 +321,25 @@ def align_scene_av_duration(
     if cur_d >= target_d - 0.02:
         return round(cur_d, 3)
 
-    # Smoothly retime active motion frames (up to 2.25x) + tiny boundary cushion so probed duration >= target_d
-    pts_factor = min(1.50, (target_d + 0.06) / max(0.25, cur_d))
-    retimed_d = cur_d * pts_factor
-    safe_pad = max(0.25, round(target_d - retimed_d + 0.12, 3))
-    vf_parts = [
-        f"setpts={pts_factor:.4f}*PTS",
-        f"tpad=stop_mode=clone:stop_duration={safe_pad:.3f}",
-        f"fps={max(16, int(fps))}",
-        "format=yuv420p",
-    ]
+    # Zero-Freeze Contract: when Audio-Driven Cutaways cover target_d within 1.22x, use pure fluid setpts (0.00s freeze)
+    needed_ratio = (target_d + 0.05) / max(0.25, cur_d)
+    if needed_ratio <= 1.22:
+        pts_factor = needed_ratio
+        vf_parts = [
+            f"setpts={pts_factor:.4f}*PTS",
+            f"fps={max(16, int(fps))}",
+            "format=yuv420p",
+        ]
+    else:
+        pts_factor = min(1.50, needed_ratio)
+        retimed_d = cur_d * pts_factor
+        safe_pad = max(0.12, round(target_d - retimed_d + 0.12, 3))
+        vf_parts = [
+            f"setpts={pts_factor:.4f}*PTS",
+            f"tpad=stop_mode=clone:stop_duration={safe_pad:.3f}",
+            f"fps={max(16, int(fps))}",
+            "format=yuv420p",
+        ]
 
     tmp_out = video_mp4.with_suffix(".aligned.mp4")
     _, enc_args = _video_encode_args(ffmpeg, bitrate="8M")
@@ -613,6 +664,9 @@ def render_cinema_video(
                 fix_by_idx: dict[int, str] | None = None,
             ) -> None:
                 nonlocal keyframe_engine_used
+                if frame_generator is None and not is_headless and not deep_audit:
+                    keyframe_engine_used = "native_t2v_direct_bypass"
+                    return
                 tasks: list[dict[str, Any]] = []
                 for idx in target_indices:
                     b = beats[idx]
@@ -952,6 +1006,12 @@ def render_cinema_video(
                         {
                             "shot_index": idx,
                             "prompt": f"{motion_prefix}{beats[idx]['visual_prompt']}",
+                            "sub_shots": _plan_audio_driven_cutaways(
+                                seg_durs[idx],
+                                str(beats[idx]["visual_prompt"]),
+                                motion_prefix,
+                                is_historical=bool(contract.enforce_pre_1900_audit),
+                            ),
                             "keyframe_path": str(keyframe_paths[idx]),
                             "use_i2v": False,
                             "out_mp4": str(seg_mp4s[idx]),
@@ -1068,7 +1128,7 @@ def render_cinema_video(
             neural_tts.generate_ambient_bed_wav(ambient_wav, max(total_dur + 1.0, 3.0))
             mix_stats = neural_tts.mix_narration_with_ambient_bed(narr_timeline_wav, ambient_wav, mixed_audio_wav)
 
-            enc_name, enc_args = _video_encode_args(ffmpeg, bitrate="8M")
+            enc_name, enc_args = _video_encode_args(ffmpeg, bitrate="12M")
             v_inputs: list[str] = []
             for p in seg_mp4s:
                 v_inputs.extend(["-i", str(p)])

@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from backend.services.metal_memory_guard import (
     CancellationToken,
@@ -657,6 +657,57 @@ def _execute_wan_batch_in_process(manifest: dict[str, Any]) -> list[dict[str, An
 
 
 
+
+def _sanitize_corrupt_frames(frames: list[np.ndarray]) -> list[np.ndarray]:
+    """Corrupt/Black-Frame Watchdog: replaces freak near-black or flat-corrupt VAE frames with clean neighbors."""
+    if len(frames) < 3:
+        return frames
+    lumas = [float(np.mean(fr.astype(np.float32))) for fr in frames]
+    med_luma = float(np.median(lumas))
+    if med_luma < 14.0:
+        return frames
+    out = list(frames)
+    for i, lum in enumerate(lumas):
+        if lum < max(4.0, med_luma * 0.12):
+            src_i = i - 1 if i > 0 and lumas[i - 1] >= med_luma * 0.35 else (i + 1 if i + 1 < len(frames) else i)
+            out[i] = out[src_i].copy()
+    return out
+
+
+def _harmonize_cutaway_exposure(prev_frames: list[np.ndarray], next_frames: list[np.ndarray]) -> list[np.ndarray]:
+    """Gently aligns median exposure between adjacent A-Roll and B-Roll cutaways for cohesive cinematography."""
+    if not prev_frames or not next_frames:
+        return next_frames
+    ref_mean = float(np.mean([float(np.mean(f.astype(np.float32))) for f in prev_frames[-3:]]))
+    cur_mean = float(np.mean([float(np.mean(f.astype(np.float32))) for f in next_frames[:3]]))
+    if cur_mean < 12.0 or ref_mean < 12.0:
+        return next_frames
+    ratio = ref_mean / cur_mean
+    gain = max(0.84, min(1.18, 1.0 + (ratio - 1.0) * 0.45))
+    if abs(gain - 1.0) < 0.03:
+        return next_frames
+    out: list[np.ndarray] = []
+    for fr in next_frames:
+        scaled = fr.astype(np.float32) * np.float32(gain)
+        over = np.maximum(0.0, scaled - np.float32(230.0))
+        scaled = np.minimum(scaled, np.float32(230.0)) + np.float32(25.0) * (over / (over + np.float32(25.0)))
+        out.append(np.clip(scaled, 0.0, 255.0).round().astype(np.uint8))
+    return out
+
+
+def _luma_unsharp_pil(up: Image.Image) -> Image.Image:
+    """Luma-Only (YCbCr Y-channel) UnsharpMask on PIL RGB image for crisp edges with zero color halos."""
+    y, cb, cr = up.convert("YCbCr").split()
+    y_sharp = y.filter(ImageFilter.UnsharpMask(radius=1.05, percent=48, threshold=4))
+    return Image.merge("YCbCr", (y_sharp, cb, cr)).convert("RGB")
+
+
+def _upscale_luma_unsharp(fr: np.ndarray, out_w: int, out_h: int) -> Image.Image:
+    """HD Lanczos upscale + Luma-Only (YCbCr Y-channel) UnsharpMask."""
+    up = Image.fromarray(fr, mode="RGB").resize((out_w, out_h), Image.Resampling.LANCZOS)
+    return _luma_unsharp_pil(up)
+
+
 def _stabilize_temporal_exposure(frames: list[np.ndarray]) -> list[np.ndarray]:
     """Locks per-frame luminance & contrast smoothly to the clean anchor frames, preventing mid-shot blackout drift."""
     if len(frames) < 3:
@@ -870,10 +921,15 @@ def _run_ltx23_mlx_batch(
             retry_tasks: list[dict[str, Any]] = []
             for row, task in zip(raw_rows, norm_tasks):
                 seg_frames: list[np.ndarray] = []
+                is_cutaway = bool(row.get("cutaway_mode", False))
                 for s_idx, seg_p in enumerate(row.get("raw_segment_mp4s") or []):
-                    decoded = temporal_physics_critic._decode_mp4_frames_ffmpeg(Path(seg_p))
+                    decoded = _sanitize_corrupt_frames(
+                        temporal_physics_critic._decode_mp4_frames_ffmpeg(Path(seg_p))
+                    )
                     if s_idx == 0:
                         seg_frames.extend(decoded)
+                    elif is_cutaway:
+                        seg_frames.extend(_harmonize_cutaway_exposure(seg_frames, decoded))
                     elif len(seg_frames) >= 3 and len(decoded) >= 4:
                         for k, alpha in enumerate((0.25, 0.50, 0.75)):
                             prev_f = seg_frames[-3 + k].astype(np.float32)
@@ -939,7 +995,7 @@ def _run_ltx23_mlx_batch(
                 # Zero fake Ken Burns: true neural DiT motion only (no static zoom masking).
                 graded_upscaled: list[np.ndarray] = []
                 for f_idx, fr in enumerate(smoothed_frames):
-                    up_pil = Image.fromarray(fr, mode="RGB").resize((out_w, out_h), Image.Resampling.LANCZOS)
+                    up_pil = _upscale_luma_unsharp(fr, out_w, out_h)
                     graded_pil, _ = aces_grading.apply_acescg_grade(
                         up_pil, realism_mode=realism_mode, seed=seed + f_idx
                     )
