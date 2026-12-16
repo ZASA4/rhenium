@@ -84,12 +84,12 @@ class TimeBudgetGovernor:
     """Hardware-calibrated SLA governor enforcing 60-120s end-to-end neural video on 18GB Apple Silicon."""
 
     _GRID_LADDER: ClassVar[dict[str, tuple[tuple[int, int], ...]]] = {
-        "16:9": ((576, 320), (512, 288), (640, 384)),
+        "16:9": ((640, 384), (576, 320), (512, 256)),
         "9:16": ((320, 576), (288, 512), (256, 448)),
         "1:1": ((384, 384), (320, 320)),
     }
     _UPSCALE_DIMS: ClassVar[dict[str, tuple[int, int]]] = {
-        "16:9": (1152, 640),
+        "16:9": (1280, 720),
         "9:16": (640, 1152),
         "1:1": (768, 768),
     }
@@ -129,7 +129,7 @@ class TimeBudgetGovernor:
         if aspect_key == "1:1":
             dit_w, dit_h = ladder[0]
         else:
-            dit_w, dit_h = ladder[0] if int(n_shots) <= 3 else ladder[1]
+            dit_w, dit_h = ladder[0] if int(n_shots) <= 2 else ladder[1]
 
         num_frames = 65 if int(n_shots) <= 1 else 49
         planned_segments = [num_frames, num_frames] if (self.allow_chaining and float(duration_sec) >= 12.0) else [num_frames]

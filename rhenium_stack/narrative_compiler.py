@@ -659,8 +659,10 @@ def _sanitize_compiled_graph(raw_graph: dict[str, Any], user_prompt: str) -> dic
             for i, sc in enumerate(scenes_out):
                 sc["beat"] = arc[min(i, len(arc) - 1)]
 
+    from rhenium_stack import universal_story_architect
     from rhenium_stack.arabic_editorial_gate import enhance_scenes_arabic
 
+    universal_story_architect.enforce_story_pacing_and_quality(scenes_out, user_prompt=user_prompt)
     enhance_scenes_arabic(scenes_out)
     return {
         "title_ar": strip_unrequested_cjk(str(raw_graph.get("title_ar") or "فيلم وثائقي"), user_prompt),
@@ -712,6 +714,14 @@ def _call_ollama_story_schema(
     num_predict: int = 800,
     timeout_s: float = 120.0,
 ) -> dict[str, Any] | None:
+    if schema is None:
+        from rhenium_stack import universal_story_architect
+
+        messages = universal_story_architect.enrich_story_messages(
+            messages,
+            base=base,
+            model=model,
+        )
     try:
         with httpx.Client(timeout=timeout_s, trust_env=False) as client:
             resp = client.post(

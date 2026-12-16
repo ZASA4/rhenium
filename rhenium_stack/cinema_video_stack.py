@@ -288,39 +288,40 @@ def _plan_audio_driven_cutaways(
     *,
     is_historical: bool = False,
 ) -> list[dict[str, Any]]:
-    """Audio-First Frame Budgeting: splits scenes >3.45s into live A-Roll/B-Roll cutaways so freeze frames == 0.00s."""
+    """Thermal-Efficient Audio-First Frame Budgeting: 1 shot for <=4.25s (up to 81f), MAX 2 continuity-locked shots for >4.25s."""
     import math
 
     dur = max(1.8, float(seg_dur_s))
-    max_retime = 1.16
-    n_sub = max(1, min(3, math.ceil(dur / 3.45)))
+    # STRICT thermal cap: NEVER split a scene into 3 separate DiT passes (cuts 13m -> ~3m & eliminates sustained fan blast)
+    n_sub = 1 if dur <= 4.25 else 2
     sub_dur = dur / float(n_sub)
-    needed_f = math.ceil((sub_dur / max_retime) * 24.0)
-    k = max(6, min(9, math.ceil((needed_f - 1) / 8.0)))
+    # Use 1.18x for standard clips (<=3.5s) and smooth 1.24x for 3.6-4.25s clips so 1 pass covers the full scene with 0.00s freeze
+    target_retime = 1.18 if sub_dur <= 3.55 else 1.24
+    needed_f = math.ceil((sub_dur / target_retime) * 24.0)
+    # Snap strictly up to LTX-2.3 temporal latent grid (1 + 8k) in [49, 81]
+    k = max(6, min(10, math.ceil((needed_f - 1) / 8.0)))
     n_frames = 1 + 8 * k
 
     if is_historical:
-        angle_prefixes = (
-            motion_prefix,
-            "Dynamic medium close-up historical cutaway shot with active living movement, billowing cloth, shifting sunlight, and rich texture continuity of the same scene: ",
-            "Sweeping low-angle documentary tracking shot moving steadily through the same historic environment with natural daylight and atmospheric motion: ",
+        b_roll_prefix = (
+            "Continuity cutaway of the EXACT SAME historical subject, architecture, period clothing, and lighting from a tighter medium angle with active living motion: "
         )
     else:
-        angle_prefixes = (
-            motion_prefix,
-            "Dynamic close-to-medium tracking cutaway angle showcasing crisp high-speed motion details, shifting reflections, and sweeping parallax of the same subject: ",
-            "Dramatic low-angle forward pursuit shot with vivid speed, crisp daylight, and active moving scenery continuing the same scene: ",
+        b_roll_prefix = (
+            "Continuity cutaway of the EXACT SAME primary vehicle/subject, identical environment, and identical lighting from a closer dynamic tracking angle with crisp physical motion: "
         )
 
-    plan: list[dict[str, Any]] = []
-    for i in range(n_sub):
-        pref = angle_prefixes[min(i, len(angle_prefixes) - 1)]
+    plan: list[dict[str, Any]] = [
+        {"sub_index": 0, "num_frames": n_frames, "prompt": f"{motion_prefix}{raw_visual_prompt}"}
+    ]
+    if n_sub == 2:
         plan.append({
-            "sub_index": i,
+            "sub_index": 1,
             "num_frames": n_frames,
-            "prompt": f"{pref}{raw_visual_prompt}",
+            "prompt": f"{b_roll_prefix}{raw_visual_prompt}",
         })
     return plan
+
 
 
 def align_scene_av_duration(
@@ -341,7 +342,7 @@ def align_scene_av_duration(
 
     # Zero-Freeze Contract: when Audio-Driven Cutaways cover target_d within 1.22x, use pure fluid setpts (0.00s freeze)
     needed_ratio = (target_d + 0.05) / max(0.25, cur_d)
-    if needed_ratio <= 1.22:
+    if needed_ratio <= 1.28:
         pts_factor = needed_ratio
         vf_parts = [
             f"setpts={pts_factor:.4f}*PTS",

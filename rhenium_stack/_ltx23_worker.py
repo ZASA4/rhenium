@@ -127,6 +127,36 @@ def _fit_keyframe_lossless(src_path: str, width: int, height: int) -> str:
     return str(dst)
 
 
+
+def _read_macos_thermal_level() -> int:
+    """Reads Apple Silicon NSProcessInfo.thermalState (0=nominal, 1=fair, 2=serious, 3=critical) with zero subprocess cost."""
+    try:
+        from Foundation import NSProcessInfo  # type: ignore
+
+        return int(NSProcessInfo.processInfo().thermalState())
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError, OSError):
+        return 0
+
+
+def _adaptive_thermal_breathe(last_pass_s: float = 0.0) -> float:
+    """Dumps GPU memory and gives the M3 Pro heatsink adaptive breathing room before fans ramp to high RPM."""
+    import gc
+
+    _clear_mlx()
+    gc.collect()
+    level = _read_macos_thermal_level()
+    if level >= 2:
+        delay = 14.0
+    elif level == 1:
+        delay = 7.5
+    elif last_pass_s >= 65.0:
+        delay = 4.5
+    else:
+        delay = 3.0
+    time.sleep(delay)
+    return delay
+
+
 def _apply_metal_limits(ram_limit_gb: float = 11.5, cache_limit_gb: float = 1.5) -> None:
     with contextlib.suppress(ImportError, RuntimeError, AttributeError):
         import mlx.core as mx  # type: ignore
@@ -228,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     budget_target_s = max(600.0, float(manifest.get("budget_target_s") or 600.0))
     active_steps = max(6, min(8, int(manifest.get("distilled_steps") or 8)))
     stepdown_grid: tuple[int, int] | None = None
-    max_frames_cap = 73
+    max_frames_cap = 81
     nag_cls = _load_nag_config_cls()
 
     batch_t0 = time.perf_counter()
@@ -258,11 +288,11 @@ def main(argv: list[str] | None = None) -> int:
                 sub_plan: list[tuple[int, str]] = []
                 for ss in raw_sub_shots:
                     rf = min(max_frames_cap, max(25, int(ss.get("num_frames") or 57)))
-                    rf = 1 + max(3, min(9, round((rf - 1) / 8))) * 8
+                    rf = 1 + max(3, min(10, round((rf - 1) / 8))) * 8
                     sub_plan.append((rf, str(ss.get("prompt") or prompt)))
             else:
                 req_frames = min(max_frames_cap, max(25, int(task.get("num_frames") or 49)))
-                req_frames = 1 + max(3, min(9, round((req_frames - 1) / 8))) * 8
+                req_frames = 1 + max(3, min(10, round((req_frames - 1) / 8))) * 8
                 seg_frames_list = (
                     [req_frames]
                     if not allow_chaining
@@ -359,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
                     pipe.generate_and_save(**call_kw)
                     _clear_mlx()
                     _thermal_cooldown_step()
-                    time.sleep(1.2)
+                    _adaptive_thermal_breathe(time.perf_counter() - t0)
                     if not seg_out.is_file() or seg_out.stat().st_size < 1024:
                         raise RuntimeError(f"LTX-2.3 Q4 produced empty segment output: {seg_out}")
                     seg_mp4s.append(str(seg_out))
