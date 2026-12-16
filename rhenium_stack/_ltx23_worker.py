@@ -276,6 +276,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 sub_plan = [(nf, prompt) for nf in seg_frames_list]
 
+            seg_frames_list = [nf for nf, _ in sub_plan]
+            req_frames = max(seg_frames_list) if seg_frames_list else 49
             raw_seg_dir = Path(task["raw_seg_dir"])
             raw_seg_dir.mkdir(parents=True, exist_ok=True)
             seg_mp4s: list[str] = []
