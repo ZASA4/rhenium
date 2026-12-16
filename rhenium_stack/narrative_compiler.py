@@ -1018,7 +1018,7 @@ def compile_story_graph(
             f"3. narration_ar MUST be {nar_words_hint} of eloquent classical documentary Arabic telling concrete historical facts, places, and achievements. "
             "NEVER echo the user prompt or meta-instructions (NEVER write 'أريد أن', 'بلهجة عربية', 'مخارج', 'اصنع فيديو', 'لا ما يلام', '<think>'). ZERO markdown, ZERO English/Latin letters, ZERO CJK characters.\n"
             "4. key_entities MUST list 2 to 3 pure Arabic physical nouns/places explicitly mentioned in narration_ar.\n"
-            "5. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a PHOTOREALISTIC 35mm documentary cinema live-action scene from the exact historical era, crisp natural golden-hour daylight, physically accurate architecture and materials, no plastic CGI, no cartoon glow. NEVER depict modern rooms, TVs, sofas, cars, or static empty rooms.\n"
+            "5. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a DYNAMIC MOVING photorealistic historical documentary live-action scene from the exact era with clear continuous physical motion (walking people, sailing wooden ships, billowing cloth, flowing water, or drifting dust) in bright balanced natural daylight. NEVER mention camera brands (NO ARRI, NO 35mm, NO DSLR). NEVER depict modern rooms, TVs, drones, cars, or static frozen objects.\n"
             "6. visual_anchors_en MUST list 1 to 3 exact English entity words that appear verbatim inside visual_prompt_en.\n"
             + map_rule
             + f"8. Maintain visual continuity using palette: {spec['continuity_palette']}."
@@ -1029,16 +1029,52 @@ def compile_story_graph(
             if allow_map
             else "7. Set engine='neural_fast' for ALL scenes (NEVER use 'cartography' or insert any historical maps!).\n"
         )
+        is_chronicle = bool(
+            re.search(
+                r"(?:تاريخ|حضارة|الحضارة|ما\s*قبل\s*التاريخ|عصور|عبر\s*التاريخ|إلى\s*اليوم|حتى\s*اليوم|\b(?:history\s+of|civilization|prehistoric|through\s+the\s+ages|to\s+today)\b)",
+                topic_clean,
+                re.IGNORECASE,
+            )
+        )
+        is_nuclear_topic = bool(re.search(r"(?:نووي|النووية|مفاعل|\bnuclear\b|\breactor\b)", topic_clean, re.IGNORECASE))
+        is_auto_topic = bool(re.search(r"(?:سيار|طراز|مركب|\b(?:car|sedan|suv|ev|byd|tesla|bmw|mercedes|automotive)\b)", topic_clean, re.IGNORECASE))
+
+        domain_guidance = ""
+        if is_chronicle:
+            domain_guidance = (
+                "CHRONICLE ACCURACY RULE: Progress strictly chronologically across real verified historical epochs "
+                "(e.g., earliest prehistoric/ancient foundations -> classical/imperial peak -> genuine modern era). "
+                "NEVER invent fake history (NEVER put electricity, drones, or modern machines in ancient/bronze-age scenes!). "
+                "Each scene's visual_prompt_en MUST strictly match that specific scene's historical epoch.\n"
+            )
+        elif is_nuclear_topic:
+            domain_guidance = (
+                "DOMAIN VISUAL RULE: Depict authentic modern civil nuclear containment domes, rising white water vapor from "
+                "cooling towers, clean riverside landscapes, or bright engineering halls — NEVER solar panels or ruins.\n"
+            )
+        elif is_auto_topic:
+            domain_guidance = (
+                "DOMAIN VISUAL RULE: Depict the exact requested vehicle actively cruising at speed along a sunlit open highway "
+                "with spinning wheels, passing scenery, and crisp daylight reflections — NEVER parked static cars or dark dashboards.\n"
+            )
+
         sys_prompt = (
-            "You are an acclaimed Arabic science, technology, and contemporary documentary filmmaker and Video DiT director. "
+            "You are an acclaimed Arabic documentary historian, science writer, and live-action Video DiT director. "
             "Return JSON strictly conforming to the schema. CRITICAL RULES:\n"
-            f"1. Create exactly {n_scenes} chronological scenes matching the exact topic ({topic_clean}).\n"
-            f"2. narration_ar MUST be {nar_words_hint} of crisp, information-dense broadcast Arabic stating CONCRETE real engineering/design facts from verified_achievements (NEVER repeat words like 'كفاءة... والكفاءة', NEVER write empty fluff like 'بفضل تطوراتها المذهلة' or 'رمز للابتكار', write brand names in spoken Arabic e.g. 'بي واي دي هَانْ إِلْ'). "
-            "NEVER echo the user prompt or meta-instructions, ZERO markdown, ZERO English/Latin letters, ZERO CJK characters.\n"
+            f"1. Create exactly {n_scenes} chronological scenes strictly faithful to the exact topic ({topic_clean}).\n"
+            f"2. narration_ar MUST be {nar_words_hint} of eloquent, historically/scientifically ACCURATE broadcast Arabic. "
+            "Every scene MUST state a distinct, real, verifiable fact (use verified_achievements when provided). "
+            "NEVER invent mythical or anachronistic claims. NEVER repeat the same grammatical opening across scenes "
+            "(vary openings naturally; never repeat 'تبني أول / تطور أول / تصنع أول'). NEVER use empty filler or repeated roots. "
+            "Write any foreign brand/model phonetically in clear spoken Arabic; add diacritics on ambiguous verbs (e.g. تُطَوِّرُ). "
+            "ZERO markdown, ZERO English/Latin letters, ZERO CJK characters.\n"
             "3. key_entities MUST list 2 to 3 pure Arabic physical nouns directly from the scene's topic.\n"
-            "4. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a DYNAMIC MOVING photorealistic documentary cinema live-action shot in bright balanced natural daylight (e.g. car actively cruising fast along highway with spinning wheels, tracking camera gliding smoothly, moving scenery and light reflections — NEVER a parked static car, NEVER a static dark interior dashboard, NEVER mention camera brands). "
-            "If the topic is nuclear energy, depict real civil nuclear containment domes, cooling towers with clean water vapor, precision control rooms, or green rivers—NEVER solar panels or household appliances. NEVER depict medieval horsemen or historical ruins.\n"
-            "5. visual_anchors_en MUST list 1 to 3 exact English entity words that appear verbatim inside visual_prompt_en.\n"
+            "4. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a vivid DYNAMIC MOVING live-action "
+            "documentary shot in bright balanced natural daylight with explicit continuous physical motion of subjects and environment "
+            "(walking artisans, flowing rivers, sailing ships, billowing clouds/steam, moving traffic, or swaying foliage). "
+            "NEVER depict static frozen objects. NEVER mention camera brands (NO ARRI, NO 35mm, NO DSLR).\n"
+            + domain_guidance
+            + "5. visual_anchors_en MUST list 1 to 3 exact English entity words that appear verbatim inside visual_prompt_en.\n"
             + map_rule
             + f"6. Visual style baseline: {contract.visual_style}."
         )

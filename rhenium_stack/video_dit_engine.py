@@ -84,7 +84,7 @@ class TimeBudgetGovernor:
     """Hardware-calibrated SLA governor enforcing 60-120s end-to-end neural video on 18GB Apple Silicon."""
 
     _GRID_LADDER: ClassVar[dict[str, tuple[tuple[int, int], ...]]] = {
-        "16:9": ((576, 320), (512, 288), (448, 256)),
+        "16:9": ((576, 320), (512, 288), (640, 384)),
         "9:16": ((320, 576), (288, 512), (256, 448)),
         "1:1": ((384, 384), (320, 320)),
     }
@@ -932,9 +932,7 @@ def _run_ltx23_mlx_batch(
                 interp_f = max(3, min(3, int(row.get("temporal_interp_factor") or profile["temporal_interp_factor"])))
                 base_frames = _stabilize_temporal_exposure(list(critic.get("frames") or seg_frames))
                 smoothed_frames = interpolate_frames_temporal(base_frames, factor=interp_f)
-                meas_flow = float((critic.get("final") or {}).get("residual_non_rigid_flow") or 0.0)
-                if not strict_gate and meas_flow < 0.14:
-                    smoothed_frames = _apply_smooth_cinematic_dolly(smoothed_frames)
+                # Zero fake Ken Burns: true neural DiT motion only (no static zoom masking).
                 graded_upscaled: list[np.ndarray] = []
                 for f_idx, fr in enumerate(smoothed_frames):
                     up_pil = Image.fromarray(fr, mode="RGB").resize((out_w, out_h), Image.Resampling.LANCZOS)

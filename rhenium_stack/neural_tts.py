@@ -474,9 +474,9 @@ def generate_ambient_bed_wav(
         0.22 * np.sin(2.0 * np.pi * 110.0 * t)
         + 0.14 * np.sin(2.0 * np.pi * 165.0 * t)
     )[:, None]
-    bed = (wind * swell + pad).astype(np.float32)
+    bed = (0.18 * wind * swell + pad).astype(np.float32)
     rms = float(np.sqrt(np.mean(bed * bed))) or 1.0
-    target_rms = 10 ** (-26.0 / 20.0)
+    target_rms = 10 ** (-42.0 / 20.0)
     bed = bed * (target_rms / rms)
 
     fade_n = min(n_samples // 4, int(1.0 * sample_rate))
@@ -509,7 +509,7 @@ def mix_narration_with_ambient_bed(
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     fc = (
         "[0:a]asplit=2[narr][sc];"
-        "[1:a][sc]sidechaincompress=threshold=0.018:ratio=6:attack=30:release=380[bed];"
+        "[1:a][sc]sidechaincompress=threshold=0.025:ratio=2.2:attack=60:release=650[bed];"
         "[narr][bed]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[out]"
     )
     proc = subprocess.run(

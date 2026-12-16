@@ -80,6 +80,53 @@ def _thermal_cooldown_step() -> str:
     return "nominal"
 
 
+
+def _load_nag_config_cls():
+    """Safely locates NAGConfig inside ltx_pipelines_mlx/ltx_core_mlx without importing CLI entrypoints."""
+    import importlib
+    from pathlib import Path as _P
+
+    try:
+        import ltx_pipelines_mlx as _lpm
+    except ImportError:
+        return None
+    base = _P(_lpm.__file__).parent
+    for pkg_root in (base, base.parent / "ltx_core_mlx"):
+        if not pkg_root.is_dir():
+            continue
+        for py_f in pkg_root.rglob("*.py"):
+            try:
+                txt = py_f.read_text(errors="ignore")
+            except OSError:
+                continue
+            if "class NAGConfig" in txt:
+                rel = py_f.relative_to(pkg_root.parent).with_suffix("")
+                try:
+                    mod = importlib.import_module(".".join(rel.parts))
+                    cls = getattr(mod, "NAGConfig", None)
+                    if cls is not None:
+                        return cls
+                except (ImportError, AttributeError):
+                    continue
+    return None
+
+
+def _fit_keyframe_lossless(src_path: str, width: int, height: int) -> str:
+    """Center-fits keyframe to exact target 64-multiple dimensions so I2V never stretches aspect ratio."""
+    from pathlib import Path as _P
+
+    from PIL import Image as _Img
+    from PIL import ImageOps as _ImgOps
+
+    src = _P(src_path)
+    if not src.is_file():
+        return src_path
+    dst = src.with_name(f"{src.stem}_fit_{width}x{height}.png")
+    with _Img.open(src) as im:
+        _ImgOps.fit(im.convert("RGB"), (int(width), int(height)), method=_Img.Resampling.LANCZOS).save(dst, format="PNG")
+    return str(dst)
+
+
 def _apply_metal_limits(ram_limit_gb: float = 11.5, cache_limit_gb: float = 1.5) -> None:
     with contextlib.suppress(ImportError, RuntimeError, AttributeError):
         import mlx.core as mx  # type: ignore
@@ -153,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
     from ltx_pipelines_mlx.utils.args import image_conditioning_input  # type: ignore
 
     _apply_metal_limits(
-        min(8.5, float(manifest.get("metal_memory_limit_gb") or 8.5)),
+        min(9.5, float(manifest.get("metal_memory_limit_gb") or 9.5)),
         min(0.5, float(manifest.get("metal_cache_limit_gb") or 0.5)),
     )
 
@@ -219,10 +266,10 @@ def main(argv: list[str] | None = None) -> int:
                 for seg_i, n_frames in enumerate(seg_frames_list):
                     seg_out = raw_seg_dir / f"shot_{idx:03d}_seg_{seg_i:02d}.mp4"
                     if seg_i == 0:
-                        seg_strength = min(0.54, float(task.get("image_strength", 0.50)))
-                        cond = [image_conditioning_input(str(anchor_path), 0, seg_strength, "auto")]
+                        seg_strength = min(0.92, max(0.85, float(task.get("image_strength", 0.90))))
+                        cond = [image_conditioning_input(_fit_keyframe_lossless(str(anchor_path), dit_w, dit_h), 0, seg_strength, "auto", crf=0)]
                     else:
-                        cond = [image_conditioning_input(str(anchor_path), 0, 0.72, "auto", crf=0)]
+                        cond = [image_conditioning_input(_fit_keyframe_lossless(str(anchor_path), dit_w, dit_h), 0, 0.72, "auto", crf=0)]
                     call_kw: dict[str, Any] = {
                         "prompt": prompt,
                         "output_path": str(seg_out),
@@ -235,21 +282,30 @@ def main(argv: list[str] | None = None) -> int:
                         "generated_keyframes": 0,
                     }
                     if accepts_kwargs or "stage1_steps" in gen_params:
-                        call_kw["stage1_steps"] = steps_used
+                        call_kw["stage1_steps"] = 8
                     if accepts_kwargs or "stage2_steps" in gen_params:
-                        call_kw["stage2_steps"] = max(2, min(3, steps_used // 2))
+                        call_kw["stage2_steps"] = 3
                     if accepts_kwargs or "cfg_scale" in gen_params:
                         call_kw["cfg_scale"] = float(task.get("cfg_scale", 1.0))
                     if accepts_kwargs or "stg_scale" in gen_params:
                         call_kw["stg_scale"] = float(task.get("stg_scale", 0.0))
                     if accepts_kwargs or "enable_teacache" in gen_params:
-                        call_kw["enable_teacache"] = True
+                        call_kw["enable_teacache"] = False
                     if accepts_kwargs or "teacache_thresh" in gen_params:
                         call_kw["teacache_thresh"] = 0.12
                     if accepts_kwargs or "num_inference_steps" in gen_params:
                         call_kw["num_inference_steps"] = steps_used
                     if accepts_kwargs or "guidance_scale" in gen_params:
                         call_kw["guidance_scale"] = 1.0
+                    _nag_cls = _load_nag_config_cls()
+                    _gen_sig = inspect.signature(pipe.generate_and_save).parameters
+                    if _nag_cls is not None and "nag" in _gen_sig:
+                        call_kw["nag"] = _nag_cls()
+                        if "negative_prompt" in _gen_sig:
+                            call_kw["negative_prompt"] = (
+                                "blurry, astigmatism, double edges, ghosting, ringing artifacts, heat haze shimmer, "
+                                "wavy straight lines, distorted architecture, melted textures, static frozen frame"
+                            )
                     pipe.generate_and_save(**call_kw)
                     _clear_mlx()
                     _thermal_cooldown_step()
