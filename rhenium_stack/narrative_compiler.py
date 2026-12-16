@@ -647,6 +647,18 @@ def _sanitize_compiled_graph(raw_graph: dict[str, Any], user_prompt: str) -> dic
             item["map_focus"] = sc["map_focus"]
         scenes_out.append(item)
 
+    if len(scenes_out) >= 2:
+        distinct_beats = {sc["beat"] for sc in scenes_out}
+        if len(distinct_beats) < min(len(scenes_out), 3):
+            arc_map = {
+                2: ("hook", "resolution"),
+                3: ("hook", "rising_action", "resolution"),
+                4: ("hook", "context", "rising_action", "resolution"),
+            }
+            arc = arc_map.get(len(scenes_out), ("hook", "context", "rising_action", "climax", "resolution"))
+            for i, sc in enumerate(scenes_out):
+                sc["beat"] = arc[min(i, len(arc) - 1)]
+
     return {
         "title_ar": strip_unrequested_cjk(str(raw_graph.get("title_ar") or "فيلم وثائقي"), user_prompt),
         "continuity_palette": str(raw_graph.get("continuity_palette") or "warm ochre, sandstone, golden light"),
@@ -680,6 +692,8 @@ def _partition_story_graph_reasons(
                 soft.append(reason)
             else:
                 fatal.append(reason)
+        elif reason == "insufficient_beat_diversity":
+            soft.append(reason)
         else:
             fatal.append(reason)
     return fatal, soft
@@ -692,7 +706,7 @@ def _call_ollama_story_schema(
     messages: list[dict[str, str]],
     schema: dict[str, Any] | None = None,
     temperature: float = 0.45,
-    num_predict: int = 1200,
+    num_predict: int = 800,
     timeout_s: float = 120.0,
 ) -> dict[str, Any] | None:
     try:

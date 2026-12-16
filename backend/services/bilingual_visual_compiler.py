@@ -241,7 +241,7 @@ _HISTORICAL_VISUAL_EXPANDERS: tuple[tuple[re.Pattern[str], str], ...] = (
             "and fortified Mamluk coastal stone citadel guarding the harbor entrance, low historic stone waterfront "
             "warehouses and domed stone buildings along the shore, robed medieval dockworkers unloading wooden cargo "
             "crates and clay amphorae, lively shimmering blue-green Mediterranean waves, crisp golden-hour coastal sunlight, "
-            "zero modern buildings, zero apartment blocks, zero modern ships, natural historical documentary photography"
+            "weathered sandstone and aged timber only, zero whitewashed modern buildings, zero modern motorboats or yachts, zero glass windows, zero apartment blocks, authentic historical documentary photography"
         ),
     ),
     (
