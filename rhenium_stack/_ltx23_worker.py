@@ -219,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
                 for seg_i, n_frames in enumerate(seg_frames_list):
                     seg_out = raw_seg_dir / f"shot_{idx:03d}_seg_{seg_i:02d}.mp4"
                     if seg_i == 0:
-                        seg_strength = min(0.52, float(task.get("image_strength", 0.48)))
+                        seg_strength = min(0.54, float(task.get("image_strength", 0.50)))
                         cond = [image_conditioning_input(str(anchor_path), 0, seg_strength, "auto")]
                     else:
                         cond = [image_conditioning_input(str(anchor_path), 0, 0.72, "auto", crf=0)]
@@ -241,11 +241,11 @@ def main(argv: list[str] | None = None) -> int:
                     if accepts_kwargs or "cfg_scale" in gen_params:
                         call_kw["cfg_scale"] = float(task.get("cfg_scale", 1.0))
                     if accepts_kwargs or "stg_scale" in gen_params:
-                        call_kw["stg_scale"] = float(task.get("stg_scale", 0.35))
+                        call_kw["stg_scale"] = float(task.get("stg_scale", 0.0))
                     if accepts_kwargs or "enable_teacache" in gen_params:
                         call_kw["enable_teacache"] = True
                     if accepts_kwargs or "teacache_thresh" in gen_params:
-                        call_kw["teacache_thresh"] = 0.08
+                        call_kw["teacache_thresh"] = 0.12
                     if accepts_kwargs or "num_inference_steps" in gen_params:
                         call_kw["num_inference_steps"] = steps_used
                     if accepts_kwargs or "guidance_scale" in gen_params:

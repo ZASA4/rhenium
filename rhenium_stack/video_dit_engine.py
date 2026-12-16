@@ -656,6 +656,33 @@ def _execute_wan_batch_in_process(manifest: dict[str, Any]) -> list[dict[str, An
 
 
 
+
+def _stabilize_temporal_exposure(frames: list[np.ndarray]) -> list[np.ndarray]:
+    """Locks per-frame luminance & contrast smoothly to the clean anchor frames, preventing mid-shot blackout drift."""
+    if len(frames) < 3:
+        return frames
+    ref_lumas = [float(np.mean(fr.astype(np.float32))) for fr in frames[:3]]
+    ref_mean = max(48.0, min(200.0, float(np.median(ref_lumas))))
+    out: list[np.ndarray] = []
+    smoothed_gain = 1.0
+    for fr in frames:
+        arr = fr.astype(np.float32)
+        cur_mean = max(12.0, float(np.mean(arr)))
+        raw_gain = ref_mean / cur_mean
+        clamped_gain = max(0.76, min(1.95, raw_gain))
+        smoothed_gain = 0.65 * smoothed_gain + 0.35 * clamped_gain
+        # Apply exposure stabilization only when noticeable drift occurs (>6%)
+        if abs(smoothed_gain - 1.0) > 0.06:
+            scaled = arr * np.float32(smoothed_gain)
+            # Soft highlight roll-off above 225 to prevent clipping bright skies/hoods
+            over = np.maximum(0.0, scaled - np.float32(225.0))
+            scaled = np.minimum(scaled, np.float32(225.0)) + np.float32(30.0) * (over / (over + np.float32(30.0)))
+            out.append(np.clip(scaled, 0.0, 255.0).round().astype(np.uint8))
+        else:
+            out.append(fr)
+    return out
+
+
 def _apply_smooth_cinematic_dolly(frames: list[np.ndarray], *, max_zoom: float = 1.075, pan_frac: float = 0.025) -> list[np.ndarray]:
     """Upgrades a low-motion interactive shot with buttery sub-pixel eased dolly-in & subtle lateral drift."""
     import math
@@ -902,8 +929,8 @@ def _run_ltx23_mlx_batch(
                         })
                         continue
 
-                interp_f = max(2, min(3, int(row.get("temporal_interp_factor") or profile["temporal_interp_factor"])))
-                base_frames = list(critic.get("frames") or seg_frames)
+                interp_f = max(3, min(3, int(row.get("temporal_interp_factor") or profile["temporal_interp_factor"])))
+                base_frames = _stabilize_temporal_exposure(list(critic.get("frames") or seg_frames))
                 smoothed_frames = interpolate_frames_temporal(base_frames, factor=interp_f)
                 meas_flow = float((critic.get("final") or {}).get("residual_non_rigid_flow") or 0.0)
                 if not strict_gate and meas_flow < 0.14:
@@ -916,7 +943,7 @@ def _run_ltx23_mlx_batch(
                     )
                     graded_upscaled.append(np.asarray(graded_pil, dtype=np.uint8))
 
-                eff_fps = max(16, min(28, round(len(graded_upscaled) / max(1.2, dur_s))))
+                eff_fps = max(18, min(24, round(len(graded_upscaled) / max(1.2, dur_s))))
                 encoder = temporal_physics_critic.encode_frames_mp4(graded_upscaled, out_mp4, fps=eff_fps)
                 thumb = _thumb_b64(graded_upscaled[len(graded_upscaled) // 2])
                 final_rows_by_shot[s_idx_shot] = {

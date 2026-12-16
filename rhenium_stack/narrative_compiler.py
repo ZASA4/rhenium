@@ -918,13 +918,19 @@ def compile_story_graph(
     topic_clean = meta["topic_clean"]
     contract = PromptContractExtractor.extract(user_prompt, duration_s=duration_s)
     allow_map = cartographic_engine.should_allow_cartography(topic_clean, contract.era_classification)
-    if float(duration_s) <= 18.0:
+    if float(duration_s) <= 10.0:
+        n_scenes = 1
+    elif float(duration_s) <= 18.0:
+        n_scenes = 2
+    elif float(duration_s) <= 26.0:
         n_scenes = 3
     elif float(duration_s) <= 36.0:
         n_scenes = 4
     else:
         n_scenes = min(6, max(4, round(float(duration_s) / 8.0)))
-    eff_min_scenes = min_scenes if min_scenes is not None else min(4, n_scenes)
+    if min_scenes is not None:
+        n_scenes = max(n_scenes, int(min_scenes))
+    eff_min_scenes = min_scenes if min_scenes is not None else n_scenes
     base = (ollama_base or OLLAMA_BASE).rstrip("/")
     spec = elevate_creative_spec(topic_clean, domain="video")
 
@@ -949,17 +955,34 @@ def compile_story_graph(
             ollama_model=chosen_model,
         )
     else:
+        grounded_achievements: list[str] = []
+        grounded_names: list[str] = list(contract.target_entities)
+        with contextlib.suppress(ImportError, OSError, ValueError, KeyError):
+            from backend.services.entity_grounding import EntityGrounder
+
+            eg = EntityGrounder().ground_prompt(
+                topic_clean,
+                allow_online=False,
+                era_classification=contract.era_classification,
+            )
+            for ent in eg.get("entities") or []:
+                cname = str(ent.get("canonical_name") or "").strip()
+                if cname and cname not in grounded_names:
+                    grounded_names.append(cname)
+                spec_txt = str(ent.get("visual_anatomy") or ent.get("summary") or "").strip()
+                if spec_txt:
+                    grounded_achievements.append(f"{cname}: {spec_txt[:220]}")
         fact_sheet = {
             "topic_key": contract.era_classification,
             "era_tag": contract.era_tag,
             "era_dates": "",
             "target_year": None,
             "verified_geography": [],
-            "verified_figures": list(contract.target_entities),
-            "verified_achievements": [],
-            "forbidden_hallucinations": ["Umayyad map", "Abbasid cavalry", "medieval robes"],
+            "verified_figures": grounded_names,
+            "verified_achievements": grounded_achievements,
+            "forbidden_hallucinations": ["Umayyad map", "Abbasid cavalry", "medieval robes", "parked static car", "empty static dashboard"],
             "required_anchor_terms": [],
-            "source": "prompt_contract_modern",
+            "source": "prompt_contract_modern_grounded",
         }
 
     scope_note = (
@@ -979,7 +1002,7 @@ def compile_story_graph(
         ensure_ascii=False,
     )
     sec_per_scene = round(float(duration_s) / max(1, n_scenes), 1)
-    nar_words_hint = "10 to 15 words" if sec_per_scene <= 8.5 else "14 to 20 words"
+    nar_words_hint = "8 to 12 words" if sec_per_scene <= 9.0 else "11 to 15 words"
 
     if contract.enforce_pre_1900_audit:
         map_rule = (
@@ -1010,10 +1033,10 @@ def compile_story_graph(
             "You are an acclaimed Arabic science, technology, and contemporary documentary filmmaker and Video DiT director. "
             "Return JSON strictly conforming to the schema. CRITICAL RULES:\n"
             f"1. Create exactly {n_scenes} chronological scenes matching the exact topic ({topic_clean}).\n"
-            f"2. narration_ar MUST be {nar_words_hint} of eloquent, natural Modern Standard Arabic (clean spelling, zero typos, zero doubled articles). "
+            f"2. narration_ar MUST be {nar_words_hint} of crisp, information-dense broadcast Arabic stating CONCRETE real engineering/design facts from verified_achievements (NEVER repeat words like 'كفاءة... والكفاءة', NEVER write empty fluff like 'بفضل تطوراتها المذهلة' or 'رمز للابتكار', write brand names in spoken Arabic e.g. 'بي واي دي هَانْ إِلْ'). "
             "NEVER echo the user prompt or meta-instructions, ZERO markdown, ZERO English/Latin letters, ZERO CJK characters.\n"
             "3. key_entities MUST list 2 to 3 pure Arabic physical nouns directly from the scene's topic.\n"
-            "4. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a PHOTOREALISTIC 35mm documentary cinema live-action shot with crisp natural golden-hour daylight, physically accurate engineering/architecture/nature, no plastic CGI, no cartoon glow, no surreal floating objects. "
+            "4. visual_prompt_en MUST be pure English ONLY (ZERO Arabic characters!) depicting a DYNAMIC MOVING photorealistic documentary cinema live-action shot in bright balanced natural daylight (e.g. car actively cruising fast along highway with spinning wheels, tracking camera gliding smoothly, moving scenery and light reflections — NEVER a parked static car, NEVER a static dark interior dashboard, NEVER mention camera brands). "
             "If the topic is nuclear energy, depict real civil nuclear containment domes, cooling towers with clean water vapor, precision control rooms, or green rivers—NEVER solar panels or household appliances. NEVER depict medieval horsemen or historical ruins.\n"
             "5. visual_anchors_en MUST list 1 to 3 exact English entity words that appear verbatim inside visual_prompt_en.\n"
             + map_rule

@@ -50,23 +50,37 @@ def apply_acescg_grade(
     lin_srgb = srgb_to_linear(rgb_u8)
     ap1 = np.einsum("ij,hwj->hwi", M_SRGB_TO_AP1, lin_srgb)
 
-    # Calibrated grade: natural unexaggerated documentary vs sculpted dramatic cinema
-    ev_boost = float(exposure_ev) + (0.18 if realism_mode == "raw_documentary_realism" else 0.26)
+    # Adaptive exposure guard: prevent shadow crush on dark scenes & highlight clipping on bright scenes
+    base_luma = ap1[:, :, 0] * 0.2722 + ap1[:, :, 1] * 0.6741 + ap1[:, :, 2] * 0.0537
+    mean_luma = float(np.mean(base_luma)) if base_luma.size else 0.22
+    p98_luma = float(np.percentile(base_luma, 98)) if base_luma.size else 0.85
+    auto_ev = 0.0
+    if mean_luma < 0.14:
+        auto_ev = min(0.45, (0.14 - mean_luma) * 3.0)
+    elif p98_luma > 0.88:
+        auto_ev = -min(0.22, (p98_luma - 0.88) * 1.4)
+
+    ev_boost = float(exposure_ev) + auto_ev + (0.04 if realism_mode == "raw_documentary_realism" else 0.08)
     ap1 *= np.float32(2.0 ** ev_boost)
 
     luma = ap1[:, :, 0] * 0.2722 + ap1[:, :, 1] * 0.6741 + ap1[:, :, 2] * 0.0537
-    sat = 1.02 if realism_mode == "raw_documentary_realism" else 1.12
-    ap1 = luma[:, :, None] + (ap1 - luma[:, :, None]) * np.float32(sat)
+    sat = 1.03 if realism_mode == "raw_documentary_realism" else 1.09
+    ap1 = np.maximum(0.0, luma[:, :, None] + (ap1 - luma[:, :, None]) * np.float32(sat))
 
-    graded_ap1 = rrt_odt_hill_ap1(ap1)
-    # Restore natural display black/white curve balance cleanly
-    graded_ap1 = np.clip(graded_ap1 * np.float32(1.18), 0.0, 1.0)
+    # Shadow-preserving hybrid filmic ODT: blends Hill ACES curve with soft-knee linear to avoid LDR shadow crush
+    hill_ap1 = rrt_odt_hill_ap1(ap1)
+    soft_knee_ap1 = ap1 / (np.float32(1.0) + np.float32(0.14) * np.maximum(0.0, ap1 - np.float32(0.55)))
+    filmic_mix = np.float32(0.32 if realism_mode == "raw_documentary_realism" else 0.44)
+    graded_ap1 = (np.float32(1.0) - filmic_mix) * soft_knee_ap1 + filmic_mix * (hill_ap1 * np.float32(1.12))
+    # Gentle shadow-floor recovery prevents black crush on dark asphalt, wheels, and foliage
+    shadow_mask = np.clip((np.float32(0.08) - graded_ap1) / np.float32(0.08), 0.0, 1.0)
+    graded_ap1 = np.clip(graded_ap1 + shadow_mask * np.float32(0.012), 0.0, 0.985)
     out_lin_srgb = np.einsum("ij,hwj->hwi", M_AP1_TO_SRGB, graded_ap1)
     out_srgb = linear_to_srgb(out_lin_srgb)
 
     # Luminance-weighted subtle physical film grain unifying neural + symbolic pixels
     rng = np.random.default_rng(int(seed) & 0x7FFFFFFF)
-    grain_sigma = 0.008 if realism_mode == "raw_documentary_realism" else 0.011
+    grain_sigma = 0.0045 if realism_mode == "raw_documentary_realism" else 0.0065
     h, w = out_srgb.shape[:2]
     grain = rng.normal(0.0, grain_sigma, (h, w, 1)).astype(np.float32)
     midtone_weight = np.clip(1.0 - np.abs(out_srgb * 2.0 - 1.0) * 0.5, 0.2, 1.0)

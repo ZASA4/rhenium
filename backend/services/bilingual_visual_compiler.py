@@ -25,7 +25,7 @@ _CAMERA_BRAND_RE = re.compile(
 # Exact spoken-Arabic phonetic dictionary for automotive, tech, historical & scientific terms
 _BRAND_PHONETIC_MAP: dict[str, str] = {
     "byd": "بي واي دي",
-    "han": "هان",
+    "han": "هَانْ",
     "tang": "تانغ",
     "seal": "سيل",
     "atto": "أتو",
@@ -90,7 +90,7 @@ _BRAND_PHONETIC_MAP: dict[str, str] = {
 
 _LETTER_NAME_AR: dict[str, str] = {
     "a": "إيه", "b": "بي", "c": "سي", "d": "دي", "e": "إي", "f": "إف",
-    "g": "جي", "h": "إتش", "i": "آي", "j": "جيه", "k": "كيه", "l": "إل",
+    "g": "جي", "h": "إتش", "i": "آي", "j": "جيه", "k": "كيه", "l": "إِلْ",
     "m": "إم", "n": "إن", "o": "أو", "p": "بي", "q": "كيو", "r": "آر",
     "s": "إس", "t": "تي", "u": "يو", "v": "في", "w": "دبليو", "x": "إكس",
     "y": "واي", "z": "زد",
@@ -153,6 +153,8 @@ def transliterate_latin_in_arabic_text(text: str) -> str:
     # Repair broken articles like "سيارة الـ 2026" or "الـ بي واي دي"
     out = re.sub(r"\bالـ\s+(?=\d)", "طراز ", out)
     out = re.sub(r"\bالـ\s+", "", out)
+    out = re.sub(r"هَانْ\s+إِلْ", "هَانْ، إِلْ", out)
+    out = re.sub(r"(?:هان|هَانْ)\s+إل\b", "هَانْ، إِلْ", out)
     out = re.sub(r"\s+", " ", out).strip()
     return out
 

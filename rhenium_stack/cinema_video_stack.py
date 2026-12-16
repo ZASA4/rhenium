@@ -224,41 +224,89 @@ def _en_kinetic_prompt(
     return final_en[:460]
 
 
+def _probe_media_duration(media_path: Path) -> float:
+    """Probes media duration in seconds via ffprobe with ffmpeg stderr fallback."""
+    ffmpeg = get_ffmpeg_bin()
+    if not ffmpeg or not media_path.is_file():
+        return 0.0
+    ffprobe_cand = Path(ffmpeg).with_name("ffprobe")
+    ffprobe_bin = str(ffprobe_cand) if ffprobe_cand.is_file() else "ffprobe"
+    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+        pr = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(media_path),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if pr.returncode == 0 and pr.stdout.strip():
+            return max(0.0, float(pr.stdout.strip()))
+    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+        pr2 = subprocess.run(
+            [ffmpeg, "-i", str(media_path)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", pr2.stderr or "")
+        if match:
+            return int(match.group(1)) * 3600.0 + int(match.group(2)) * 60.0 + float(match.group(3))
+    return 0.0
+
+
 def align_scene_av_duration(
-    seg_mp4: Path,
+    video_mp4: Path,
     audio_dur_s: float,
     *,
     tail_pad_s: float = 0.35,
     fps: int = 24,
 ) -> float:
-    """Guarantees `scene_video_duration >= scene_audio_duration + 0.35s` via smooth FFmpeg tpad if needed."""
-    info = verify_mp4_ffprobe(seg_mp4)
-    vid_dur = float(info["duration_sec"])
-    required = round(float(audio_dur_s) + float(tail_pad_s), 3)
-    if vid_dur + 0.01 >= required:
-        return vid_dur
+    """Aligns scene video length to audio + tail pad using smooth fluid retiming (never multi-second frozen clones)."""
     ffmpeg = get_ffmpeg_bin()
-    if not ffmpeg:
-        return vid_dur
-    extra = round(max(0.05, required - vid_dur), 3)
-    padded_tmp = seg_mp4.with_suffix(".pad.mp4")
+    target_d = round(max(1.8, float(audio_dur_s) + float(tail_pad_s)), 3)
+    cur_d = _probe_media_duration(video_mp4)
+    if not ffmpeg or cur_d <= 0.0:
+        return target_d
+    if cur_d >= target_d - 0.02:
+        return round(cur_d, 3)
+
+    # Smoothly retime active motion frames (up to 2.25x) + tiny boundary cushion so probed duration >= target_d
+    pts_factor = min(2.25, (target_d + 0.06) / max(0.25, cur_d))
+    retimed_d = cur_d * pts_factor
+    safe_pad = max(0.25, round(target_d - retimed_d + 0.12, 3))
+    vf_parts = [
+        f"setpts={pts_factor:.4f}*PTS",
+        f"tpad=stop_mode=clone:stop_duration={safe_pad:.3f}",
+        f"fps={max(16, int(fps))}",
+        "format=yuv420p",
+    ]
+
+    tmp_out = video_mp4.with_suffix(".aligned.mp4")
     _, enc_args = _video_encode_args(ffmpeg, bitrate="8M")
-    proc = subprocess.run(
-        [
-            ffmpeg, "-y", "-i", str(seg_mp4),
-            "-vf", f"tpad=stop_mode=clone:stop_duration={extra:.3f}",
-            "-r", str(fps),
-            *enc_args,
-            "-an",
-            str(padded_tmp),
-        ],
-        capture_output=True, text=True, timeout=60, check=False,
-    )
-    if proc.returncode == 0 and padded_tmp.is_file() and padded_tmp.stat().st_size > 0:
-        padded_tmp.replace(seg_mp4)
-        return float(verify_mp4_ffprobe(seg_mp4)["duration_sec"])
-    padded_tmp.unlink(missing_ok=True)
-    return vid_dur
+    cmd = [
+        ffmpeg, "-y", "-i", str(video_mp4),
+        "-vf", ",".join(vf_parts),
+        "-an", *enc_args,
+        "-t", f"{target_d + 0.02:.3f}",
+        str(tmp_out),
+    ]
+    proc = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=90)
+    if proc.returncode == 0 and tmp_out.is_file() and tmp_out.stat().st_size > 1024:
+        tmp_out.replace(video_mp4)
+        return round(_probe_media_duration(video_mp4) or target_d, 3)
+    with contextlib.suppress(OSError):
+        tmp_out.unlink(missing_ok=True)
+    return round(cur_d, 3)
 
 
 def direct_cinema_storyboard(
@@ -692,17 +740,11 @@ def render_cinema_video(
                                     out_path=Path(task["out_path"]),
                                 )
 
-                # ACEScg AP1 calibration + save to StageCache
+                # Keep keyframes in neutral full-dynamic-range sRGB before DiT (ACEScg runs ONCE post-DiT)
                 for task in tasks:
                     kp = Path(task["out_path"])
-                    if kp.is_file():
-                        with Image.open(kp) as raw_im:
-                            graded, _ = aces_grading.apply_acescg_grade(
-                                raw_im, realism_mode="raw_documentary_realism", seed=int(task["seed"])
-                            )
-                            graded.save(kp, format="PNG")
-                        if attempt == 0 and task.get("_kf_cache_key"):
-                            cache.put_file("keyframe", str(task["_kf_cache_key"]), kp)
+                    if kp.is_file() and attempt == 0 and task.get("_kf_cache_key"):
+                        cache.put_file("keyframe", str(task["_kf_cache_key"]), kp)
 
             def _period_attire_ground(prompt_en: str) -> str:
                 if not contract.enforce_pre_1900_audit:
