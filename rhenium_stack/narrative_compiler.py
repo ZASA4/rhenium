@@ -513,10 +513,27 @@ _TOPIC_VISUAL_SYNONYMS: dict[str, tuple[str, ...]] = {
     "space": ("space", "orbit", "orbital", "rocket", "spacecraft", "satellite", "planet", "mars", "lunar", "galaxy", "nebula", "telescope", "jwst", "astronaut"),
     "mars": ("mars", "martian", "rover", "rocket", "spacecraft", "planet", "crater", "orbit"),
     "medicine": ("medicine", "medical", "cell", "dna", "crispr", "gene", "genome", "microscope", "laboratory", "hospital", "clinical", "molecule", "vaccine"),
-    "china": ("china", "chinese", "han", "dynasty", "imperial", "pagoda", "courtyard", "beijing", "shanghai", "byd", "shenzhen"),
+    "history": ("history", "historical", "century", "medieval", "colonial", "archive", "chronicle", "fortress", "citadel", "ruins", "battlefield", "parchment", "stone", "monument", "empire", "dynasty", "victorian", "trench"),
+    "dark": ("dark", "shadow", "somber", "gloomy", "fog", "mist", "torch", "dungeon", "prison", "plague", "battlefield", "ruins", "ash", "smoke", "colonial", "chain", "trench", "cathedral", "cobblestone"),
+    "war": ("war", "battle", "battlefield", "soldier", "army", "trench", "cannon", "cavalry", "fortress", "siege", "ruins", "smoke", "fleet", "warship"),
+    "empire": ("empire", "imperial", "palace", "throne", "citadel", "fortress", "legion", "banner", "dynasty", "courtyard", "colonnade", "monument"),
+    "colonial": ("colonial", "colony", "ship", "galleon", "harbor", "plantation", "fort", "port", "trade", "ledger", "sail", "empire"),
+    "europe": ("europe", "european", "medieval", "gothic", "cathedral", "cobblestone", "victorian", "castle", "plague", "inquisition", "factory", "parliament", "trench", "london", "paris", "berlin", "vienna"),
+    "america": ("america", "american", "colonial", "frontier", "plantation", "washington", "capitol", "harbor", "railroad", "prairie", "canyon", "industrial", "newyork", "bunker"),
+    "africa": ("africa", "african", "savanna", "sahara", "coastal", "fort", "port", "caravan", "timbuktu", "nile", "congo", "mine", "village"),
+    "asia": ("asia", "asian", "temple", "pagoda", "silk", "harbor", "dynasty", "fortress", "bamboo", "palace"),
+    "china": ("china", "chinese", "han", "dynasty", "imperial", "pagoda", "courtyard", "beijing", "shanghai", "byd", "shenzhen", "wall"),
+    "japan": ("japan", "japanese", "samurai", "shogun", "castle", "kyoto", "tokyo", "edo", "shrine", "harbor", "pagoda"),
+    "russia": ("russia", "russian", "kremlin", "moscow", "siberia", "tsar", "snow", "fortress", "cathedral", "trench"),
+    "britain": ("britain", "british", "london", "victorian", "thames", "parliament", "industrial", "chimney", "fleet", "harbor"),
+    "france": ("france", "french", "paris", "versailles", "bastille", "cobblestone", "cathedral", "guillotine", "palace"),
+    "germany": ("germany", "german", "berlin", "bunker", "gothic", "fortress", "industrial", "trench", "cathedral"),
     "iraq": ("iraq", "baghdad", "samarra", "malwiya", "minaret", "abbasid", "tigris", "euphrates", "mesopotamia", "courtyard", "palace"),
     "egypt": ("egypt", "alexandria", "pharos", "lighthouse", "harbor", "port", "nile", "pyramid", "temple", "galley"),
     "rome": ("rome", "roman", "colosseum", "legion", "forum", "carthage", "trireme", "galley", "aqueduct", "senate"),
+    "arab": ("arab", "arabic", "desert", "caravan", "mosque", "minaret", "souq", "courtyard", "palace", "fortress", "andalusia"),
+    "ottoman": ("ottoman", "istanbul", "constantinople", "sultan", "dome", "minaret", "bosphorus", "palace", "cannon", "galley"),
+    "economy": ("economy", "economic", "market", "port", "cargo", "container", "bank", "vault", "factory", "trading", "gold", "currency"),
 }
 
 
@@ -532,6 +549,115 @@ def _expand_topic_anchor_tokens(candidates: set[str]) -> set[str]:
             if raw_tok in _TOPIC_VISUAL_SYNONYMS:
                 tokens.update(_TOPIC_VISUAL_SYNONYMS[raw_tok])
     return tokens
+
+
+_AR_TOPIC_STOPWORDS: frozenset[str] = frozenset({
+    "اصنع", "اعمل", "سوي", "انشئ", "اكتب", "فيديو", "فيلم", "وثائقي", "مقطع",
+    "مده", "ثانيه", "ثواني", "ثوان", "يتوافق", "بما", "حول", "على", "الى",
+    "من", "في", "عن", "مع", "هذا", "هذه", "ذلك", "تلك", "التي", "الذي",
+    "كيف", "لماذا", "قصه", "تقرير", "شرح", "نبذه", "جدا", "عبر", "خلال",
+})
+
+
+def _extract_topic_stems(text: str) -> set[str]:
+    """Extracts normalized Arabic & Latin content stems (stripping harakat & attached prepositions like لأوروبا -> اوروبا)."""
+    clean = _strip_harakat_for_verify(text or "").replace("ة", "ه").replace("ى", "ي")
+    stems: set[str] = set()
+    for tok in re.findall(r"[\u0621-\u064A]{3,}", clean):
+        cur = tok
+        for pref in ("وال", "فال", "بال", "كال", "لل", "ال"):
+            if cur.startswith(pref) and len(cur) - len(pref) >= 3:
+                cur = cur[len(pref) :]
+                break
+        else:
+            if cur[0] in ("و", "ف", "ب", "ل", "ك") and len(cur) >= 4:
+                cur = cur[1:]
+                if cur.startswith("ال") and len(cur) >= 5:
+                    cur = cur[2:]
+        if len(cur) >= 3 and cur not in _AR_TOPIC_STOPWORDS:
+            stems.add(cur)
+    for tok in re.findall(r"[a-zA-Z]{4,}", clean.lower()):
+        if tok not in _GENERIC_ANCHOR_STOPWORDS:
+            stems.add(tok)
+    return stems
+
+
+def _compute_topic_anchor_candidates(user_prompt: str, topic_clean: str = "") -> set[str]:
+    """Single source of truth for required visual topic anchors shared by Pass-1, repair & verify_story_graph."""
+    base_topic = topic_clean or split_meta_instructions(user_prompt or "")["topic_clean"] or (user_prompt or "")
+    prompt_norm = _normalize_ar(base_topic)
+    prompt_stems = _extract_topic_stems(base_topic)
+    anchors: set[str] = {
+        _fold_latin(a) for a in elevate_creative_spec(user_prompt or base_topic, domain="video").get("anchors", []) if a
+    }
+    for ar_key, en_candidates in ARABIC_TO_ENGLISH_ENTITY_MAP.items():
+        norm_key = _normalize_ar(ar_key)
+        key_stems = _extract_topic_stems(ar_key)
+        if norm_key in prompt_norm or (key_stems and key_stems.issubset(prompt_stems)):
+            anchors.update(_fold_latin(c) for c in en_candidates)
+    return {a for a in anchors if a}
+
+
+def _narration_matches_topic(graph: dict[str, Any], user_prompt: str) -> bool:
+    """Checks whether the generated scenes genuinely narrate the user's requested topic (blocks off-topic hallucinations)."""
+    meta = split_meta_instructions(user_prompt or "")
+    topic_stems = _extract_topic_stems(meta["topic_clean"] or user_prompt or "")
+    if not topic_stems:
+        return True
+    scenes = graph.get("scenes") if isinstance(graph, dict) else None
+    if not isinstance(scenes, list) or not scenes:
+        return False
+    title_stems = _extract_topic_stems(str(graph.get("title") or graph.get("title_ar") or ""))
+    matched_scenes = 0
+    matched_stems: set[str] = set()
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        nar_stems = _extract_topic_stems(str(sc.get("narration_ar") or ""))
+        hit = {
+            ts for ts in topic_stems
+            if any(ts == ns or (len(ts) >= 4 and (ts in ns or ns in ts)) for ns in nar_stems)
+        }
+        if hit:
+            matched_scenes += 1
+            matched_stems.update(hit)
+    title_hit = {
+        ts for ts in topic_stems
+        if any(ts == ns or (len(ts) >= 4 and (ts in ns or ns in ts)) for ns in title_stems)
+    }
+    matched_stems.update(title_hit)
+    return matched_scenes >= min(2, len(scenes)) or (matched_scenes >= 1 and len(matched_stems) >= 2)
+
+
+def _reconcile_on_topic_visual_anchors(
+    graph: dict[str, Any],
+    report: dict[str, Any],
+    user_prompt: str,
+    *,
+    min_scenes: int,
+    max_echo_ratio: float = 0.75,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """If an on-topic, entity-grounded documentary fails ONLY on literal visual anchor wording, injects setting context."""
+    reasons = list(report.get("reasons") or [])
+    if "story_topic_ungrounded" not in reasons:
+        return graph, report
+    if not report.get("entity_grounding_pass"):
+        return graph, report
+    if not _narration_matches_topic(graph, user_prompt):
+        return graph, report
+    anchors = _compute_topic_anchor_candidates(user_prompt)
+    scenes = graph.get("scenes") if isinstance(graph, dict) else None
+    if not anchors or not isinstance(scenes, list) or not scenes:
+        return graph, report
+    chosen_anchor = min(anchors, key=lambda a: (len(a.split()), len(a), a))
+    for sc in scenes:
+        if not isinstance(sc, dict):
+            continue
+        vis = str(sc.get("visual_prompt_en") or "").strip()
+        if vis and chosen_anchor not in _fold_latin(vis):
+            sc["visual_prompt_en"] = f"{vis.rstrip(' .')}, {chosen_anchor} documentary setting."
+    updated = verify_story_graph(graph, user_prompt, min_scenes=min_scenes, max_echo_ratio=max_echo_ratio)
+    return graph, updated
 
 
 def verify_story_graph(
@@ -558,13 +684,7 @@ def verify_story_graph(
         }
 
     is_ar_prompt = bool(_ARABIC_RE.search(topic_clean or user_prompt or ""))
-    prompt_norm = _normalize_ar(topic_clean or user_prompt)
-    topic_anchor_candidates: set[str] = {
-        _fold_latin(a) for a in elevate_creative_spec(user_prompt, domain="video").get("anchors", []) if a
-    }
-    for ar_key, en_candidates in ARABIC_TO_ENGLISH_ENTITY_MAP.items():
-        if _normalize_ar(ar_key) in prompt_norm:
-            topic_anchor_candidates.update(_fold_latin(c) for c in en_candidates)
+    topic_anchor_candidates = _compute_topic_anchor_candidates(user_prompt, topic_clean)
     expanded_topic_tokens = _expand_topic_anchor_tokens(topic_anchor_candidates)
     topic_token_re = (
         re.compile(
@@ -617,9 +737,10 @@ def verify_story_graph(
             reasons.append(f"scene_{idx}_missing_entities")
             continue
 
+        vis_and_anchors = vis_folded + " " + " ".join(_fold_latin(str(a)) for a in (anchors_en or []))
         if topic_anchor_candidates and (
-            any(c in vis_folded for c in topic_anchor_candidates)
-            or (topic_token_re is not None and bool(topic_token_re.search(vis_folded)))
+            any(c in vis_and_anchors for c in topic_anchor_candidates)
+            or (topic_token_re is not None and bool(topic_token_re.search(vis_and_anchors)))
         ):
             topic_scene_hits += 1
 
@@ -842,6 +963,19 @@ def _call_ollama_story_schema(
             base=base,
             model=model,
         )
+        user_blob = " ".join(str(m.get("content") or "") for m in messages if m.get("role") == "user")
+        req_anchors = sorted(_compute_topic_anchor_candidates(user_blob))[:8]
+        if req_anchors:
+            anchor_note = (
+                "\nMANDATORY VISUAL ANCHOR TOKENS: Naturally include at least one of ["
+                + ", ".join(req_anchors)
+                + "] inside visual_prompt_en in at least 2 scenes."
+            )
+            messages = [dict(m) for m in messages]
+            for msg in messages:
+                if msg.get("role") == "system" and "MANDATORY VISUAL ANCHOR TOKENS" not in str(msg.get("content") or ""):
+                    msg["content"] = str(msg.get("content") or "") + anchor_note
+                    break
 
     eff_predict = min(1200, max(int(num_predict), 1150)) if is_story_schema else max(int(num_predict), 1024)
     attempts: list[tuple[Any, int, list[dict[str, str]]]] = [
@@ -1326,6 +1460,9 @@ def compile_story_graph(
             )
             combined_reasons = [*report["reasons"], *hist_rep["reasons"]]
             combined_ok = report["ok"] and hist_rep["ok"]
+    graph, report = _reconcile_on_topic_visual_anchors(
+        graph, report, user_prompt, min_scenes=eff_min_scenes, max_echo_ratio=0.75
+    )
 
     if not combined_ok:
         fatal_reasons, soft_warnings = _partition_story_graph_reasons(combined_reasons, graph, report)

@@ -266,6 +266,39 @@ def _fetch_hn_tech_pulse(en_query: str, *, timeout_s: float = 2.6) -> list[dict[
     return out
 
 
+def _local_knowledge_vault_dir() -> Path:
+    override = os.environ.get("RHENIUM_LOCAL_KNOWLEDGE_DIR")
+    if override:
+        return Path(override).expanduser().resolve()
+    return Path.home() / "Library" / "Application Support" / "Rhenium" / "local_knowledge"
+
+
+def _search_local_offline_vault(query: str, *, vault_dir: Path | None = None, max_items: int = 3) -> list[dict[str, str]]:
+    """100% offline local knowledge retrieval from user's on-device markdown/text/json vault (0ms network)."""
+    v_dir = vault_dir or _local_knowledge_vault_dir()
+    if not v_dir.is_dir():
+        return []
+    tokens = {
+        tok.lower()
+        for tok in re.findall(r"[\u0621-\u064A]{3,}|[A-Za-z0-9]{3,}", query or "")
+    }
+    if not tokens:
+        return []
+    scored: list[tuple[int, dict[str, str]]] = []
+    for fp in sorted(v_dir.glob("*")):
+        if not fp.is_file() or fp.suffix.lower() not in {".txt", ".md", ".json"}:
+            continue
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            body = fp.read_text(encoding="utf-8")[:4000]
+            low = body.lower()
+            hits = sum(1 for t in tokens if t in low)
+            if hits > 0:
+                snippet = re.sub(r"\s+", " ", body).strip()[:280]
+                scored.append((hits, {"title": fp.stem, "summary": snippet, "source": "Local Vault"}))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _, item in scored[:max_items]]
+
+
 def fetch_live_knowledge_pack(
     topic: str,
     *,
@@ -273,26 +306,32 @@ def fetch_live_knowledge_pack(
     timeout_s: float = 3.0,
     cache_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Concurrently gathers 5-source latest-month news, bilingual Wikipedia, arXiv & TechPulse (<3.5s total)."""
+    """100% Offline-First local world-context gatherer (local clock + local vault; optional online ONLY if explicitly enabled)."""
     temporal = get_temporal_context()
     clean_q = _clean_topic_for_search(topic)
     en_q = _extract_english_search_terms(clean_q)
+    local_notes = _search_local_offline_vault(clean_q)
     pack: dict[str, Any] = {
         "query": clean_q,
         "en_query": en_q,
         "temporal": temporal,
+        "local_notes": local_notes,
         "news_recent": [],
         "encyclopedia": [],
         "research": [],
         "tech_pulse": [],
+        "offline_mode": True,
         "live_fetched": False,
         "cache_hit": False,
     }
 
+    # STRICT OFFLINE-FIRST DEFAULT: zero network calls unless user explicitly enables RHENIUM_ONLINE_GROUNDING=1
+    online_enabled = os.environ.get("RHENIUM_ONLINE_GROUNDING", "0").strip().lower() in {"1", "true", "yes"}
     offline_flag = os.environ.get("RHENIUM_OFFLINE_KNOWLEDGE", "0").strip().lower() in {"1", "true", "yes"}
-    if offline_flag or (os.environ.get("PYTEST_CURRENT_TEST") and not force_live):
+    if offline_flag or (not online_enabled and not force_live) or (os.environ.get("PYTEST_CURRENT_TEST") and not force_live):
         return pack
 
+    pack["offline_mode"] = False
     c_key = hashlib.sha256(f"{clean_q}|{temporal['iso_date']}".encode()).hexdigest()[:24]
     mem_entry = _MEM_CACHE.get(c_key)
     if mem_entry is not None and (time.time() - mem_entry[0]) < _CACHE_TTL_SEC:
@@ -367,12 +406,17 @@ def fetch_live_knowledge_pack(
 
 
 def format_live_grounding_prompt_block(pack: dict[str, Any]) -> str:
-    """Formats temporal clock + 5-source live world evidence into a compact (<=1200 chars) briefing."""
+    """Formats local temporal clock + on-device local vault (and optional live evidence) compactly (<=1200 chars)."""
     t = pack.get("temporal") or get_temporal_context()
     lines = [
-        f"CURRENT PRODUCTION DATE (الوعي الزمني الحي): {t['iso_date']} ({t['label_ar']} / {t['label_en']}).",
-        f"Treat events up to {t['label_ar']} as verified present/past reality and anything after {t['year']} as projected future.",
+        f"CURRENT PRODUCTION DATE (الوعي الزمني المحلي): {t['iso_date']} ({t['label_ar']} / {t['label_en']}).",
+        "OPERATING MODE: 100% Local Sovereign Intelligence—synthesize deep, verified historical, scientific, geopolitical, and technical knowledge for ANY requested topic directly on-device.",
     ]
+    local_notes = list(pack.get("local_notes") or [])[:2]
+    if local_notes:
+        lines.append("ON-DEVICE LOCAL KNOWLEDGE VAULT:")
+        for item in local_notes:
+            lines.append(f"  * {item.get('title', '')}: {str(item.get('summary') or '')[:200]}")
     news = list(pack.get("news_recent") or [])[:3]
     if news:
         lines.append(f"LATEST VERIFIED DEVELOPMENTS (آخر مستجدات {t['label_ar']}):")
@@ -394,5 +438,4 @@ def format_live_grounding_prompt_block(pack: dict[str, Any]) -> str:
         lines.append("RECENT ENGINEERING & AI MILESTONES (نبض التقنية):")
         for item in pulse:
             lines.append(f"  * {str(item.get('title') or '')[:120]} [{item.get('published', '')}]")
-    out = "\n".join(lines)
-    return out[:1200]
+    return "\n".join(lines)[:1200]
