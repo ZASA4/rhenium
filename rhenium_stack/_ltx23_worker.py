@@ -405,17 +405,16 @@ def main(argv: list[str] | None = None) -> int:
             rem_shots = len(tasks) - (idx + 1)
             governor_adjusted = False
             if rem_shots > 0 and (total_elapsed_s + elapsed_s * rem_shots) > budget_target_s:
+                # Quality & Zero-Freeze Protection: NEVER cut LTX-2.3 distilled steps (<8 melts geometry)
+                # and NEVER crush frame cap to 25 (causes 4-5s frozen frames). Only step down to clean 64-multiple grid.
                 governor_adjusted = True
-                active_steps = min(active_steps, 4)
-                step_scale = float(active_steps) / float(max(1, steps_used))
-                if (total_elapsed_s + elapsed_s * step_scale * rem_shots) > budget_target_s or steps_used <= 4:
-                    if dit_w > dit_h:
-                        stepdown_grid = (512, 288) if dit_w > 512 else (448, 256)
-                    elif dit_h > dit_w:
-                        stepdown_grid = (288, 512) if dit_h > 512 else (256, 448)
-                    else:
-                        stepdown_grid = (320, 320)
-                    max_frames_cap = 25
+                if dit_w > dit_h:
+                    stepdown_grid = (512, 256)
+                elif dit_h > dit_w:
+                    stepdown_grid = (256, 512)
+                else:
+                    stepdown_grid = (384, 384)
+                max_frames_cap = max(65, min(max_frames_cap, 73))
 
             row = {
                 "index": idx,

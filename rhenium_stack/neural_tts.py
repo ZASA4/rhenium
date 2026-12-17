@@ -95,6 +95,14 @@ def preprocess_arabic_for_tts(text: str, *, normalizer: ArabicTTSNormalizer | No
     clean = clean.translate(_EASTERN_AR_DIGITS)
     norm = normalizer or ArabicTTSNormalizer()
     clean = norm.normalize(clean)
+    from rhenium_stack.arabic_editorial_gate import (
+        _KM_NUM_RE,
+        _fix_km_numeral_agreement,
+        normalize_arabic_diacritics,
+    )
+
+    clean = normalize_arabic_diacritics(clean)
+    clean = _KM_NUM_RE.sub(_fix_km_numeral_agreement, clean)
     clean = re.sub(
         r"\b(\d{1,4})\b",
         lambda m: _int_to_arabic_words(int(m.group(1))),
@@ -329,7 +337,7 @@ async def _synthesize_edge_tts_async(text: str, voice: str, out_mp3: Path) -> Pa
     last_err: Exception | None = None
     for attempt in range(2):
         try:
-            comm = edge_tts.Communicate(text, voice=voice, rate="+0%")
+            comm = edge_tts.Communicate(text, voice=voice, rate="+10%")
             await comm.save(str(out_mp3))
             if out_mp3.is_file() and out_mp3.stat().st_size >= 400:
                 return out_mp3

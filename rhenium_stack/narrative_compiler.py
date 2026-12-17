@@ -714,7 +714,7 @@ def _call_ollama_story_schema(
     num_predict: int = 800,
     timeout_s: float = 120.0,
 ) -> dict[str, Any] | None:
-    if schema is None:
+    if schema is None or (isinstance(schema, dict) and "scenes" in (schema.get("properties") or {})):
         from rhenium_stack import universal_story_architect
 
         messages = universal_story_architect.enrich_story_messages(
@@ -1258,4 +1258,12 @@ def compile_story_graph(
     graph["target_year"] = fact_sheet.get("target_year")
     graph["verification"] = {**report, "historical_consistency": hist_rep}
     graph["compiler_source"] = f"ollama:{chosen_model}"
+    from rhenium_stack import arabic_editorial_gate
+    if isinstance(graph, dict) and isinstance(graph.get("scenes"), list):
+        arabic_editorial_gate.diacritize_scenes_full_tashkeel(
+            graph["scenes"],
+            base=base,
+            model=chosen_model,
+        )
+
     return graph

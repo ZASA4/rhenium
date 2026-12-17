@@ -288,27 +288,29 @@ def _plan_audio_driven_cutaways(
     *,
     is_historical: bool = False,
 ) -> list[dict[str, Any]]:
-    """Thermal-Efficient Audio-First Frame Budgeting: 1 shot for <=4.25s (up to 81f), MAX 2 continuity-locked shots for >4.25s."""
+    """Zero-Identity-Jump Frame Budgeting: 1 continuous shot up to 4.75s (81f), complementary detail cutaway only if >4.75s."""
     import math
 
     dur = max(1.8, float(seg_dur_s))
-    # STRICT thermal cap: NEVER split a scene into 3 separate DiT passes (cuts 13m -> ~3m & eliminates sustained fan blast)
-    n_sub = 1 if dur <= 4.25 else 2
+    n_sub = 1 if dur <= 4.75 else 2
     sub_dur = dur / float(n_sub)
-    # Use 1.18x for standard clips (<=3.5s) and smooth 1.24x for 3.6-4.25s clips so 1 pass covers the full scene with 0.00s freeze
-    target_retime = 1.18 if sub_dur <= 3.55 else 1.24
+    if sub_dur <= 3.55:
+        target_retime = 1.18
+    elif sub_dur <= 4.10:
+        target_retime = 1.24
+    else:
+        target_retime = 1.38
     needed_f = math.ceil((sub_dur / target_retime) * 24.0)
-    # Snap strictly up to LTX-2.3 temporal latent grid (1 + 8k) in [49, 81]
     k = max(6, min(10, math.ceil((needed_f - 1) / 8.0)))
     n_frames = 1 + 8 * k
 
     if is_historical:
         b_roll_prefix = (
-            "Continuity cutaway of the EXACT SAME historical subject, architecture, period clothing, and lighting from a tighter medium angle with active living motion: "
+            "Complementary architectural and atmospheric detail cutaway in the EXACT SAME historical environment, daylight, and color palette (no conflicting duplicate character face), smooth gliding motion: "
         )
     else:
         b_roll_prefix = (
-            "Continuity cutaway of the EXACT SAME primary vehicle/subject, identical environment, and identical lighting from a closer dynamic tracking angle with crisp physical motion: "
+            "Complementary interior cockpit, precision engineering mechanism, or sweeping wide infrastructure cutaway in the EXACT SAME environment, lighting, and color palette (avoid showing a conflicting alternate exterior vehicle front grille), smooth physical motion: "
         )
 
     plan: list[dict[str, Any]] = [
@@ -342,7 +344,7 @@ def align_scene_av_duration(
 
     # Zero-Freeze Contract: when Audio-Driven Cutaways cover target_d within 1.22x, use pure fluid setpts (0.00s freeze)
     needed_ratio = (target_d + 0.05) / max(0.25, cur_d)
-    if needed_ratio <= 1.28:
+    if needed_ratio <= 1.42:
         pts_factor = needed_ratio
         vf_parts = [
             f"setpts={pts_factor:.4f}*PTS",
@@ -378,6 +380,22 @@ def align_scene_av_duration(
     return round(cur_d, 3)
 
 
+def _extract_prompt_explicit_duration(prompt: str) -> float | None:
+    """Honors explicit duration written in the user's Arabic/English prompt (e.g. '١٥ ثانية' or '15s')."""
+    if not prompt:
+        return None
+    norm = str(prompt).translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+    m = re.search(
+        r"(?:مدة|فيديو|duration|length|for)?[^\d]{0,16}(\d{1,2})\s*(?:ثانية|ثواني|ثوانٍ|ثوان|seconds?\b|secs?\b|s\b)",
+        norm,
+        flags=re.IGNORECASE,
+    )
+    if not m:
+        return None
+    val = float(int(m.group(1)))
+    return val if 6.0 <= val <= 60.0 else None
+
+
 def direct_cinema_storyboard(
     prompt: str,
     duration_sec: float,
@@ -386,7 +404,9 @@ def direct_cinema_storyboard(
     base_camera: str = "zoom_in",
 ) -> dict[str, Any]:
     """Builds a structured storyboard using `narrative_compiler.compile_story_graph` (zero silent echo)."""
-    dur = round(max(2.0, min(float(duration_sec), 75.0)), 2)
+    explicit_d = _extract_prompt_explicit_duration(prompt) if not user_beats else None
+    eff_dur = explicit_d if explicit_d is not None else float(duration_sec)
+    dur = round(max(2.0, min(eff_dur, 75.0)), 2)
     valid_user_beats = [b for b in (user_beats or []) if str(b.get("prompt") or "").strip()]
     if valid_user_beats:
         total_span = max(0.1, sum(max(0.5, float(b["end_sec"]) - float(b["start_sec"])) for b in valid_user_beats))
@@ -515,6 +535,10 @@ def render_cinema_video(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     is_headless = os.environ.get("RHENIUM_HEADLESS") == "1"
 
+    if frame_generator is None and user_beats is None:
+        _explicit_prompt_dur = _extract_prompt_explicit_duration(prompt)
+        if _explicit_prompt_dur is not None:
+            duration_sec = _explicit_prompt_dur
     if frame_generator is not None and float(duration_sec) <= 6.0 and user_beats is None:
         dur = round(max(1.5, float(duration_sec)), 2)
         with tempfile.TemporaryDirectory(prefix="rhen_cinema_short_") as tmp_dir:
