@@ -234,6 +234,7 @@ def build_universal_director_directives(
         "STRICT BROADCAST STANDARDS:\n"
         f"1. TIGHT SINGLE-SHOT WORD BUDGET: Write EXACTLY {min_w} to {max_w} eloquent Arabic words per scene in narration_ar (NEVER exceed {max_w} words!) so every scene renders in ONE continuous camera shot with 2x faster GPU speed and ZERO identity jumps.\n"
         "2. EXPLICIT SUBJECT & HIGH-REGISTER ARABIC RHETORIC: EVERY scene MUST start with an explicit, grammatical Arabic subject or clear verb+subject (NEVER begin with an orphan verb like 'تعيد صياغة...' without stating WHO!). Use authoritative broadcast Arabic (تُعيدُ تقنياتُ...، تَنْطَلِقُ، يَكْشِفُ، بِفَضلِ) and accurate engineering units (بِمِعمارِيَّةِ 800 فُولْتْ لشحنٍ سريعٍ في دقائقَ — NEVER say 'efficiency to 800V in seconds').\n"
+        "2b. TOPICAL ANCHORING: Always explicitly retain core topic nouns from the user request inside narration_ar (fully vocalized) so thematic grounding stays 100% locked.\n"
         "3. FULL ARABIC BROADCAST TASHKEEL (التشكيل الإعرابي والصرفي الكامل): Vocalize narration_ar with accurate Arabic harakat (الضمة ُ، الفتحة َ، الكسرة ِ، السكون ْ، الشدة ّ، والتنوين ً ٌ ٍ) on EVERY Arabic word according to exact Arabic I'rab—NEVER put harakat inside visual_prompt_en.\n"
         "4. CONCRETE VISUAL GRAMMAR: Depict unmistakable, cohesive physical subjects (sleek EV on highway, clean modern fast-charging bay, bullet train on viaduct, multi-rotor eVTOL over skyline, authentic historic architecture)—NEVER abstract gadgets, text billboards, or vintage film borders.\n"
     )

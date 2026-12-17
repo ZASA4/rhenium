@@ -190,8 +190,31 @@ def compile_verified_fact_sheet(
     return base_fact
 
 
+def _strip_harakat_hist_graph(graph: Any) -> Any:
+    """Strips Arabic harakat on a read-only copy before historical audit without touching TTS harakat."""
+    if not isinstance(graph, dict):
+        return graph
+    import re as _re
+
+    _h_re = _re.compile(r"[\u064B-\u065F\u0670\u0640]")
+    g_copy = dict(graph)
+    raw_scenes = g_copy.get("scenes")
+    if isinstance(raw_scenes, list):
+        clean_scenes = []
+        for sc in raw_scenes:
+            if isinstance(sc, dict):
+                sc_c = dict(sc)
+                if isinstance(sc_c.get("narration_ar"), str):
+                    sc_c["narration_ar"] = _h_re.sub("", sc_c["narration_ar"])
+                clean_scenes.append(sc_c)
+            else:
+                clean_scenes.append(sc)
+        g_copy["scenes"] = clean_scenes
+    return g_copy
+
 def verify_historical_consistency(graph: dict[str, Any], fact_sheet: dict[str, Any]) -> dict[str, Any]:
     """Deterministically rejects any historical hallucination or <think> tag bleed across StoryGraph scenes."""
+    graph = _strip_harakat_hist_graph(graph)
     scenes = list(graph.get("scenes") or [])
     all_nar = " ".join(str(sc.get("narration_ar") or "") for sc in scenes)
     all_vis = " ".join(str(sc.get("visual_prompt_en") or "") for sc in scenes)

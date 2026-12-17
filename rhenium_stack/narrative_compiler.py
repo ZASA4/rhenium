@@ -448,6 +448,92 @@ def _entity_matches_visual(entity: str, visual_en: str, map_focus: dict[str, Any
     return False
 
 
+_VERIFY_HARAKAT_RE = re.compile(r"[\u064B-\u065F\u0670\u0640]")
+_VERIFY_ALEF_RE = re.compile(r"[أإآٱ]")
+_VERIFY_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+
+def _strip_harakat_for_verify(text: str) -> str:
+    """Strips Arabic harakat/tatweel and normalizes Alef & Eastern digits for diacritic-invariant verification."""
+    out = _VERIFY_HARAKAT_RE.sub("", text).translate(_VERIFY_DIGITS)
+    return _VERIFY_ALEF_RE.sub("ا", out)
+
+
+def _diacritic_invariant_graph_copy(graph: Any, prompt_text: str) -> tuple[Any, str]:
+    """Creates a read-only diacritic-stripped copy for verification while keeping full harakat intact for TTS."""
+    norm_prompt = _strip_harakat_for_verify(prompt_text) if isinstance(prompt_text, str) else prompt_text
+    if not isinstance(graph, dict):
+        return graph, norm_prompt
+    g_copy: dict[str, Any] = dict(graph)
+    for k in ("title", "topic", "summary", "central_thesis", "narration_script"):
+        if isinstance(g_copy.get(k), str):
+            g_copy[k] = _strip_harakat_for_verify(g_copy[k])
+    raw_scenes = g_copy.get("scenes")
+    if isinstance(raw_scenes, list):
+        clean_scenes: list[Any] = []
+        for sc in raw_scenes:
+            if isinstance(sc, dict):
+                sc_copy = dict(sc)
+                for sk in ("narration_ar", "title", "caption", "beat", "topic"):
+                    if isinstance(sc_copy.get(sk), str):
+                        sc_copy[sk] = _strip_harakat_for_verify(sc_copy[sk])
+                if isinstance(sc_copy.get("key_entities"), list):
+                    sc_copy["key_entities"] = [
+                        _strip_harakat_for_verify(e) if isinstance(e, str) else e
+                        for e in sc_copy["key_entities"]
+                    ]
+                clean_scenes.append(sc_copy)
+            else:
+                clean_scenes.append(sc)
+        g_copy["scenes"] = clean_scenes
+    return g_copy, norm_prompt
+
+_GENERIC_ANCHOR_STOPWORDS: frozenset[str] = frozenset({
+    "with", "from", "that", "this", "into", "over", "under", "near", "above", "below",
+    "city", "modern", "future", "futuristic", "scene", "shot", "video", "cinema", "film",
+    "camera", "light", "lighting", "style", "view", "wide", "close", "motion", "dynamic",
+    "realistic", "historical", "ancient", "world", "global", "system", "tech", "technology",
+    "energy", "power", "clean", "green", "fast", "high", "speed", "steel", "glass", "urban",
+    "street", "road", "building", "people", "human", "advanced", "smart", "digital",
+})
+
+_TOPIC_VISUAL_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "car": ("car", "sedan", "coupe", "suv", "vehicle", "ev", "evtol", "automobile", "roadster", "charging", "charger", "battery", "cockpit", "highway", "motorway"),
+    "vehicle": ("vehicle", "car", "sedan", "coupe", "ev", "evtol", "automobile", "truck", "bus", "charging", "highway"),
+    "electric": ("electric", "ev", "evtol", "battery", "charging", "charger", "solar", "maglev", "volt"),
+    "flying": ("flying", "evtol", "vtol", "aircraft", "airtaxi", "rotor", "rotorcraft", "vertiport", "drone", "aerial", "airborne", "hovercraft", "propeller", "gliding"),
+    "aircraft": ("aircraft", "evtol", "vtol", "plane", "jet", "rotorcraft", "drone", "cockpit", "runway", "vertiport"),
+    "train": ("train", "maglev", "rail", "railway", "bullet", "locomotive", "viaduct", "monorail", "tram", "metro", "hyperloop", "track", "station", "carriage"),
+    "rail": ("rail", "railway", "train", "maglev", "bullet", "locomotive", "viaduct", "monorail", "track"),
+    "maglev": ("maglev", "train", "bullet", "rail", "viaduct", "electromagnetic", "locomotive"),
+    "transport": ("transport", "transit", "mobility", "vehicle", "train", "maglev", "evtol", "aircraft", "sedan", "viaduct", "highway", "station"),
+    "battery": ("battery", "cell", "lithium", "solid", "charging", "charger", "ev", "electrolyte", "volt"),
+    "ai": ("ai", "neural", "chip", "semiconductor", "microchip", "wafer", "processor", "gpu", "server", "datacenter", "robot", "robotics", "humanoid", "silicon"),
+    "chip": ("chip", "microchip", "semiconductor", "wafer", "silicon", "processor", "gpu", "lithography", "transistor"),
+    "space": ("space", "orbit", "orbital", "rocket", "spacecraft", "satellite", "planet", "mars", "lunar", "galaxy", "nebula", "telescope", "jwst", "astronaut"),
+    "mars": ("mars", "martian", "rover", "rocket", "spacecraft", "planet", "crater", "orbit"),
+    "medicine": ("medicine", "medical", "cell", "dna", "crispr", "gene", "genome", "microscope", "laboratory", "hospital", "clinical", "molecule", "vaccine"),
+    "china": ("china", "chinese", "han", "dynasty", "imperial", "pagoda", "courtyard", "beijing", "shanghai", "byd", "shenzhen"),
+    "iraq": ("iraq", "baghdad", "samarra", "malwiya", "minaret", "abbasid", "tigris", "euphrates", "mesopotamia", "courtyard", "palace"),
+    "egypt": ("egypt", "alexandria", "pharos", "lighthouse", "harbor", "port", "nile", "pyramid", "temple", "galley"),
+    "rome": ("rome", "roman", "colosseum", "legion", "forum", "carthage", "trireme", "galley", "aqueduct", "senate"),
+}
+
+
+def _expand_topic_anchor_tokens(candidates: set[str]) -> set[str]:
+    """Expands rigid multi-word anchors into word-boundary visual domain tokens & synonyms (excludes generic filler)."""
+    tokens: set[str] = set()
+    for cand in candidates:
+        for raw_tok in re.findall(r"[a-z0-9]+", str(cand or "").lower()):
+            if raw_tok in _GENERIC_ANCHOR_STOPWORDS:
+                continue
+            if len(raw_tok) >= 4 or raw_tok in {"car", "ev", "ai", "suv", "dna", "han", "byd"}:
+                tokens.add(raw_tok)
+            if raw_tok in _TOPIC_VISUAL_SYNONYMS:
+                tokens.update(_TOPIC_VISUAL_SYNONYMS[raw_tok])
+    return tokens
+
+
 def verify_story_graph(
     graph: dict[str, Any],
     user_prompt: str,
@@ -456,6 +542,7 @@ def verify_story_graph(
     max_echo_ratio: float = 0.75,
 ) -> dict[str, Any]:
     """Verifies anti-echo, meta-instruction isolation, script purity, and entity-to-visual grounding."""
+    graph, user_prompt = _diacritic_invariant_graph_copy(graph, user_prompt)
     reasons: list[str] = []
     meta = split_meta_instructions(user_prompt)
     topic_clean = meta["topic_clean"]
@@ -478,6 +565,14 @@ def verify_story_graph(
     for ar_key, en_candidates in ARABIC_TO_ENGLISH_ENTITY_MAP.items():
         if _normalize_ar(ar_key) in prompt_norm:
             topic_anchor_candidates.update(_fold_latin(c) for c in en_candidates)
+    expanded_topic_tokens = _expand_topic_anchor_tokens(topic_anchor_candidates)
+    topic_token_re = (
+        re.compile(
+            r"\b(?:" + "|".join(re.escape(t) for t in sorted(expanded_topic_tokens)) + r")(?:s|es|ing|ed)?\b"
+        )
+        if expanded_topic_tokens
+        else None
+    )
 
     narrations: list[str] = []
     visuals: list[str] = []
@@ -522,7 +617,10 @@ def verify_story_graph(
             reasons.append(f"scene_{idx}_missing_entities")
             continue
 
-        if topic_anchor_candidates and any(c in vis_folded for c in topic_anchor_candidates):
+        if topic_anchor_candidates and (
+            any(c in vis_folded for c in topic_anchor_candidates)
+            or (topic_token_re is not None and bool(topic_token_re.search(vis_folded)))
+        ):
             topic_scene_hits += 1
 
         matched_any = any(_entity_matches_visual(str(e), vis, map_focus, eng) for e in ents)
