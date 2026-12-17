@@ -367,31 +367,32 @@ def fetch_live_knowledge_pack(
 
 
 def format_live_grounding_prompt_block(pack: dict[str, Any]) -> str:
-    """Formats temporal clock + 5-source live world evidence into a tight documentary briefing."""
+    """Formats temporal clock + 5-source live world evidence into a compact (<=1200 chars) briefing."""
     t = pack.get("temporal") or get_temporal_context()
     lines = [
         f"CURRENT PRODUCTION DATE (الوعي الزمني الحي): {t['iso_date']} ({t['label_ar']} / {t['label_en']}).",
-        f"Treat events up to {t['label_ar']} as verified present/past reality and anything after {t['year']} as projected future—NEVER act as if the current year is 2023 or 2024.",
+        f"Treat events up to {t['label_ar']} as verified present/past reality and anything after {t['year']} as projected future.",
     ]
-    news = list(pack.get("news_recent") or [])[:4]
+    news = list(pack.get("news_recent") or [])[:3]
     if news:
-        lines.append(f"LATEST VERIFIED DEVELOPMENTS (آخر تحديثات ومستجدات {t['label_ar']}):")
+        lines.append(f"LATEST VERIFIED DEVELOPMENTS (آخر مستجدات {t['label_ar']}):")
         for item in news:
             meta = " | ".join(x for x in (item.get("source"), item.get("pub_date")) if x)
-            lines.append(f"  * {item['title']}" + (f" [{meta}]" if meta else ""))
+            lines.append(f"  * {str(item.get('title') or '')[:120]}" + (f" [{meta}]" if meta else ""))
     wiki = list(pack.get("encyclopedia") or [])[:2]
     if wiki:
         lines.append("AUTHORITATIVE ENCYCLOPEDIA CONTEXT (الموسوعة والتاريخ ودول العالم):")
         for item in wiki:
-            lines.append(f"  * {item['title']} ({item.get('source', 'Wikipedia')}): {item['summary']}")
-    research = list(pack.get("research") or [])[:2]
+            lines.append(f"  * {item.get('title', '')} ({item.get('source', 'Wikipedia')}): {str(item.get('summary') or '')[:200]}")
+    research = list(pack.get("research") or [])[:1]
     if research:
-        lines.append("LATEST SCIENTIFIC RESEARCH (أحدث الأبحاث العلمية):")
+        lines.append("LATEST SCIENTIFIC RESEARCH (أحدث الأبحاث):")
         for item in research:
-            lines.append(f"  * {item['title']} [arXiv {item.get('published', '')}]")
-    pulse = list(pack.get("tech_pulse") or [])[:2]
+            lines.append(f"  * {str(item.get('title') or '')[:120]} [arXiv {item.get('published', '')}]")
+    pulse = list(pack.get("tech_pulse") or [])[:1]
     if pulse:
-        lines.append("RECENT ENGINEERING & AI MILESTONES (نبض التقنية والذكاء الاصطناعي):")
+        lines.append("RECENT ENGINEERING & AI MILESTONES (نبض التقنية):")
         for item in pulse:
-            lines.append(f"  * {item['title']} [{item.get('published', '')}]")
-    return "\n".join(lines)
+            lines.append(f"  * {str(item.get('title') or '')[:120]} [{item.get('published', '')}]")
+    out = "\n".join(lines)
+    return out[:1200]

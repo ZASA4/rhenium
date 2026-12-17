@@ -802,6 +802,27 @@ def _partition_story_graph_reasons(
     return fatal, soft
 
 
+def _extract_story_json_dict(raw_text: str) -> dict[str, Any] | None:
+    """Extracts a valid JSON object from Ollama output, stripping <think> tags and code fences."""
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", raw_text or "").strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    if not cleaned:
+        return None
+    with contextlib.suppress(ValueError):
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        with contextlib.suppress(ValueError):
+            parsed = json.loads(cleaned[start : end + 1])
+            if isinstance(parsed, dict):
+                return parsed
+    return None
+
+
 def _call_ollama_story_schema(
     *,
     base: str,
@@ -812,7 +833,8 @@ def _call_ollama_story_schema(
     num_predict: int = 800,
     timeout_s: float = 120.0,
 ) -> dict[str, Any] | None:
-    if schema is None or (isinstance(schema, dict) and "scenes" in (schema.get("properties") or {})):
+    is_story_schema = isinstance(schema, dict) and "scenes" in (schema.get("properties") or {})
+    if schema is None or is_story_schema:
         from rhenium_stack import universal_story_architect
 
         messages = universal_story_architect.enrich_story_messages(
@@ -820,30 +842,51 @@ def _call_ollama_story_schema(
             base=base,
             model=model,
         )
-    try:
-        with httpx.Client(timeout=timeout_s, trust_env=False) as client:
-            resp = client.post(
-                f"{base}/api/chat",
-                json={
-                    "model": model,
-                    "stream": False,
-                    "think": False,
-                    "keep_alive": "0s",
-                    "format": schema or STORY_GRAPH_JSON_SCHEMA,
-                    "messages": messages,
-                    "options": {"temperature": temperature, "num_predict": num_predict, "num_ctx": 4096},
-                },
-            )
-    except (httpx.TimeoutException, httpx.HTTPError, TimeoutError, OSError):
-        return None
-    if resp.status_code != 200:
-        return None
-    content = _strip_think_tags(str((resp.json().get("message") or {}).get("content") or ""))
-    if not content:
-        return None
-    m = re.search(r"\{[\s\S]*\}", content)
-    parsed = json.loads(m.group(0) if m else content)
-    return parsed if isinstance(parsed, dict) else None
+
+    eff_predict = min(1200, max(int(num_predict), 1150)) if is_story_schema else max(int(num_predict), 1024)
+    attempts: list[tuple[Any, int, list[dict[str, str]]]] = [
+        (schema if schema is not None else "json", eff_predict, messages),
+    ]
+    if schema is not None:
+        rescue_msgs = [dict(m) for m in messages]
+        rescue_msgs.append({
+            "role": "user",
+            "content": (
+                "Return ONLY one valid raw JSON object matching the exact StoryGraph keys "
+                "(title, scenes[{scene_index, beat, narration_ar, visual_prompt_en, key_entities, visual_anchors_en, duration_sec}]). "
+                "No markdown fences, no commentary."
+            ),
+        })
+        attempts.append(("json", max(eff_predict, 2400), rescue_msgs))
+
+    url = f"{base.rstrip('/')}/api/chat"
+    for fmt_val, pred_budget, req_msgs in attempts:
+        payload: dict[str, Any] = {
+            "model": model,
+            "stream": False,
+            "think": False,
+            "keep_alive": "120s",
+            "format": fmt_val,
+            "messages": req_msgs,
+            "options": {
+                "temperature": float(temperature),
+                "num_predict": int(pred_budget),
+                "num_ctx": 6144,
+            },
+        }
+        try:
+            with httpx.Client(timeout=timeout_s, trust_env=False) as client:
+                resp = client.post(url, json=payload)
+            if resp.status_code != 200:
+                continue
+            body = resp.json()
+            raw = str((body.get("message") or {}).get("content") or body.get("response") or "")
+            parsed = _extract_story_json_dict(raw)
+            if isinstance(parsed, dict) and (not is_story_schema or isinstance(parsed.get("scenes"), list)):
+                return parsed
+        except (httpx.HTTPError, ValueError, KeyError, OSError, TimeoutError):
+            continue
+    return None
 
 
 def _offline_ci_story_graph(

@@ -273,7 +273,7 @@ def diacritize_scenes_full_tashkeel(
 
     with (
         contextlib.suppress(httpx.HTTPError, ValueError, KeyError, OSError, TimeoutError),
-        httpx.Client(timeout=40.0, trust_env=False) as client,
+        httpx.Client(timeout=55.0, trust_env=False) as client,
     ):
         resp = client.post(
             f"{base.rstrip('/')}/api/chat",
@@ -287,7 +287,7 @@ def diacritize_scenes_full_tashkeel(
                     {"role": "system", "content": sys_prompt},
                     {"role": "user", "content": usr_prompt},
                 ],
-                "options": {"temperature": 0.05, "num_predict": 700, "num_ctx": 3072},
+                "options": {"temperature": 0.05, "num_predict": 1800, "num_ctx": 4096},
             },
         )
         if resp.status_code == 200:
