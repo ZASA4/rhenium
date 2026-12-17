@@ -258,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     budget_target_s = max(600.0, float(manifest.get("budget_target_s") or 600.0))
     active_steps = max(6, min(8, int(manifest.get("distilled_steps") or 8)))
     stepdown_grid: tuple[int, int] | None = None
-    max_frames_cap = 81
+    max_frames_cap = 97
     nag_cls = _load_nag_config_cls()
 
     batch_t0 = time.perf_counter()
@@ -288,11 +288,11 @@ def main(argv: list[str] | None = None) -> int:
                 sub_plan: list[tuple[int, str]] = []
                 for ss in raw_sub_shots:
                     rf = min(max_frames_cap, max(25, int(ss.get("num_frames") or 57)))
-                    rf = 1 + max(3, min(10, round((rf - 1) / 8))) * 8
+                    rf = 1 + max(3, min(12, round((rf - 1) / 8))) * 8
                     sub_plan.append((rf, str(ss.get("prompt") or prompt)))
             else:
                 req_frames = min(max_frames_cap, max(25, int(task.get("num_frames") or 49)))
-                req_frames = 1 + max(3, min(10, round((req_frames - 1) / 8))) * 8
+                req_frames = 1 + max(3, min(12, round((req_frames - 1) / 8))) * 8
                 seg_frames_list = (
                     [req_frames]
                     if not allow_chaining
@@ -384,12 +384,13 @@ def main(argv: list[str] | None = None) -> int:
                                 "static frozen frame, slow motion crawl, blurry, astigmatism, double edges, ghosting, "
                                 "ringing artifacts, heat haze shimmer, wavy straight lines, melted nose, distorted geometry, "
                                 "gibberish dashboard text, garbled UI icons, random letters on screens, watermark, "
-                                "asphalt car road under train, floating car with rubber tires, plastic CGI"
+                                "red border, red film gate frame, vintage film border, letterbox, pillarbox, bare dune buggy chassis, asphalt car road under train, floating car with rubber tires, plastic CGI"
                             )
                     pipe.generate_and_save(**call_kw)
                     _clear_mlx()
-                    _thermal_cooldown_step()
-                    _adaptive_thermal_breathe(time.perf_counter() - t0)
+                    is_final_seg = (idx == len(tasks) - 1) and (seg_i == len(sub_plan) - 1)
+                    if not is_final_seg:
+                        _adaptive_thermal_breathe(time.perf_counter() - t0)
                     if not seg_out.is_file() or seg_out.stat().st_size < 1024:
                         raise RuntimeError(f"LTX-2.3 Q4 produced empty segment output: {seg_out}")
                     seg_mp4s.append(str(seg_out))
@@ -435,7 +436,7 @@ def main(argv: list[str] | None = None) -> int:
             }
             results.append(row)
             print(
-                "PROGRESS_JSON:" + json.dumps({"done": idx + 1, "total": len(tasks), "shot_index": row["shot_index"]}),
+                "PROGRESS_JSON:" + json.dumps({"done": idx + 1, "total": len(tasks), "shot_index": row["shot_index"], "elapsed_s": elapsed_s, "thermal_state": _read_macos_thermal_level()}),
                 flush=True,
             )
     finally:

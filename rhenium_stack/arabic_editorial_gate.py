@@ -22,8 +22,20 @@ _STRAY_HARAKAT_RE = re.compile(r"(^|[\s0-9.,،؛:!؟\-])[\u064B-\u0652]+")
 
 
 def _opt_h(word: str) -> str:
-    """Builds a diacritic-tolerant regex for an Arabic word so partial harakat never bypass repairs."""
+    """Builds a diacritic-tolerant regex fragment for an Arabic word so partial harakat never bypass repairs."""
     return "".join(f"{re.escape(ch)}{_HARAKAT_CLASS}*" for ch in word)
+
+
+def _unit_re(word: str) -> re.Pattern[str]:
+    """Builds a clean word-boundary diacritic-tolerant regex without nested quote escaping."""
+    return re.compile(rf"\b{_opt_h(word)}(?=\s|$|[.,،؛:!؟])")
+
+
+def _phrase_re(*words: str, allow_conj: bool = False) -> re.Pattern[str]:
+    """Builds a diacritic-tolerant multi-word Arabic phrase regex cleanly."""
+    body = r"\s+".join(_opt_h(w) for w in words)
+    prefix = r"\b([وف]?)" if allow_conj else r"\b"
+    return re.compile(rf"{prefix}{body}(?=\s|$|[.,،؛:!؟])")
 
 
 def strip_arabic_diacritics(text: str) -> str:
@@ -37,7 +49,6 @@ def normalize_arabic_diacritics(text: str) -> str:
         return text
     out = _SHADDA_SWAP_RE.sub(lambda m: "\u0651" + m.group(1), text)
     out = _DUP_SHADDA_RE.sub("\u0651", out)
-    # If two conflicting vowels stack (e.g., fatḥatan + kasratan), keep the final intended grammatical mark
     out = re.sub(r"[\u064B-\u0650\u0652]+([\u064B-\u0650\u0652])", r"\1", out)
     out = _DUP_VOWEL_RE.sub(r"\1", out)
     out = _STRAY_HARAKAT_RE.sub(r"\1", out)
@@ -64,39 +75,24 @@ def verify_diacritic_only_edit(original: str, vocalized: str) -> bool:
     return orig_base == voc_base and len(voc_base) > 0
 
 
-# Semantic, agreement, phrasing & phonetic brand repairs (diacritic-tolerant!)
+# Semantic, agreement, phrasing & broadcast scientific/technical phonetic repairs (diacritic-tolerant)
 _GRAMMAR_REPAIRS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (_phrase_re("تطور", "شركات", "كهربائية", "سيارات", allow_conj=True), r"\1تُطَوِّرُ شركاتُ التنقّلِ سياراتٍ كهربائيةً"),
+    (_phrase_re("شركات", "كهربائية"), "شركاتُ التقنيةِ الحديثة"),
+    (_phrase_re("تطور", "شركات", "طيران", "كهربائية", allow_conj=True), r"\1تُطَوِّرُ الشركاتُ طائراتٍ كهربائيةً"),
     (
-        re.compile(rf"\b([وف]?){_opt_h('تطور')}\s+{_opt_h('شركات')}\s+{_opt_h('كهربائية')}\s+{_opt_h('سيارات')}(?=\s|$|[.,،؛:!؟])"),
-        r"\1تُطَوِّرُ شركاتُ التنقّلِ سياراتٍ كهربائيةً",
-    ),
-    (
-        re.compile(rf"\b{_opt_h('شركات')}\s+{_opt_h('كهربائية')}(?=\s|$|[.,،؛:!؟])"),
-        "شركاتُ التقنيةِ الحديثة",
-    ),
-    (
-        re.compile(rf"\b([وف]?){_opt_h('تطور')}\s+{_opt_h('شركات')}\s+{_opt_h('طيران')}\s+{_opt_h('كهربائية')}(?=\s|$|[.,،؛:!؟])"),
-        r"\1تُطَوِّرُ الشركاتُ طائراتٍ كهربائيةً",
-    ),
-    (
-        re.compile(
-            rf"\b([وف]?){_opt_h('تستخدم')}\s+{_opt_h('قطارات')}\s+{_opt_h('فائقة')}\s+{_opt_h('السرعة')}\s+"
-            rf"{_opt_h('بسرعة')}\s+{_opt_h('تصل')}\s+{_opt_h('إلى')}(?=\s|$|[.,،؛:!؟])"
-        ),
+        _phrase_re("تستخدم", "قطارات", "فائقة", "السرعة", "بسرعة", "تصل", "إلى", allow_conj=True),
         r"\1تَنْطَلِقُ قطاراتٌ فائقةُ السرعةِ تَصِلُ إلى",
     ),
+    (_phrase_re("فائقة", "السرعة", "بسرعة", "تصل"), "فائقةُ السرعةِ تَصِلُ"),
     (
-        re.compile(rf"\b{_opt_h('فائقة')}\s+{_opt_h('السرعة')}\s+{_opt_h('بسرعة')}\s+{_opt_h('تصل')}(?=\s|$|[.,،؛:!؟])"),
-        "فائقةُ السرعةِ تَصِلُ",
-    ),
-    (
-        re.compile(rf"\b([وف]?){_opt_h('تنتج')}\s+{_opt_h('شركات')}\s+{_opt_h('طاقة')}\s+{_opt_h('نظيفة')}(?:اً|ا)?\s+{_opt_h('بطاريات')}(?=\s|$|[.,،؛:!؟])"),
+        re.compile(
+            rf"\b([وف]?){_opt_h('تنتج')}\s+{_opt_h('شركات')}\s+{_opt_h('طاقة')}\s+"
+            rf"{_opt_h('نظيفة')}(?:اً|ا)?\s+{_opt_h('بطاريات')}(?=\s|$|[.,،؛:!؟])"
+        ),
         r"\1تُطَوِّرُ مختبراتُ الطاقةِ النظيفةِ بطارياتٍ متقدمةً",
     ),
-    (
-        re.compile(r"\bشركات\s+طاقة\s+نظيفة(?:ً|اً|ا)\b"),
-        "شركاتُ الطاقةِ النظيفةِ",
-    ),
+    (re.compile(r"\bشركات\s+طاقة\s+نظيفة(?:ً|اً|ا)\b"), "شركاتُ الطاقةِ النظيفةِ"),
     (
         re.compile(r"\b([وف]?)تسر\s+(القطارات|القطار|السيارات|السيارة|المركبات|الطائرات|سرعة|إلى)\b"),
         r"\1تَصِلُ \2",
@@ -108,9 +104,23 @@ _GRAMMAR_REPAIRS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b([وف]?)تستخدم\s+قطارات\s+فائقة"), r"\1تَنْطَلِقُ قطاراتٌ فائقة"),
     (re.compile(r"الكفاءة\s+الطاقية"), "كفاءةِ استهلاكِ الطاقة"),
     (re.compile(r"\bفي\s+الأداء\s+و(?:الكفاءة|كفاءةِ)\b"), "في الأداءِ والاعتمادية"),
+    # Global brands & institutions
     (re.compile(r"\b(?:إربص|ارباص|إرباص|أرباص|ايربص|إيربص)\b"), "إيرباص"),
     (re.compile(r"\b(?:بوينج|بوينق)\b"), "بوينغ"),
     (re.compile(r"\b(?:سبايس\s+اكس|سبيس\s+اكس)\b"), "سبيس إكس"),
+    # Broadcast scientific & engineering phonetic units (prevents TTS misreads like فولة / نانو)
+    (_unit_re("فولت"), "فُولْتْ"),
+    (_unit_re("كيلوواط"), "كِيلُووَاطْ"),
+    (_unit_re("ميغاواط"), "مِيغَاوَاطْ"),
+    (_unit_re("غيغاواط"), "غِيغَاوَاطْ"),
+    (_unit_re("تيراواط"), "تِيرَاوَاطْ"),
+    (_unit_re("نانومتر"), "نَانُومِتْرْ"),
+    (_unit_re("ميكرومتر"), "مِيكْرُومِتْرْ"),
+    (_unit_re("ميغاهرتز"), "مِيغَاهِرْتْزْ"),
+    (_unit_re("غيغاهرتز"), "غِيغَاهِرْتْزْ"),
+    (_unit_re("تيرافلوبس"), "تِيرَافْلُوبْسْ"),
+    (_unit_re("كيلوغرام"), "كِيلُوغْرَامْ"),
+    (_unit_re("كيوبت"), "كْيُوبِتْ"),
 )
 
 _KM_WORD_OPT = _opt_h("كيلومتر")
@@ -122,6 +132,10 @@ _WORD_HUNDREDS_RE = re.compile(
 
 _KM_NUM_RE = re.compile(
     rf"\b(\d{{1,5}})\s*(?:{_KM_WORD_OPT}(?:{_HARAKAT_CLASS}*ا{_HARAKAT_CLASS}*|{_HARAKAT_CLASS}+)?|كم)(?=\s|$|[.,،؛:!؟])"
+)
+
+_METER_NUM_RE = re.compile(
+    rf"\b(\d{{1,5}})\s+{_opt_h('متر')}(?:{_HARAKAT_CLASS}*ا{_HARAKAT_CLASS}*|{_HARAKAT_CLASS}+)?(?=\s|$|[.,،؛:!؟])"
 )
 
 # Morphological diacritics across all documentary domains (supporting attached و/ف conjunctions)
@@ -184,6 +198,17 @@ def _fix_km_numeral_agreement(match: re.Match[str]) -> str:
     return f"{num_str} كيلومترٍ"
 
 
+def _fix_meter_numeral_agreement(match: re.Match[str]) -> str:
+    num_str = match.group(1)
+    n = int(num_str)
+    last_two = n % 100
+    if 3 <= last_two <= 10:
+        return f"{num_str} أمتارٍ"
+    if 11 <= last_two <= 99:
+        return f"{num_str} متراً"
+    return f"{num_str} مترٍ"
+
+
 def repair_arabic_documentary_script(text: str) -> str:
     """Applies diacritic-tolerant semantic, grammar, numeral agreement, phonetics, and canonical harakat upgrades."""
     if not text or not isinstance(text, str):
@@ -194,6 +219,7 @@ def repair_arabic_documentary_script(text: str) -> str:
         out = pat.sub(rep, out)
     out = _WORD_HUNDREDS_RE.sub(r"\1ِ كيلومترٍ", out)
     out = _KM_NUM_RE.sub(_fix_km_numeral_agreement, out)
+    out = _METER_NUM_RE.sub(_fix_meter_numeral_agreement, out)
     for pat, rep in _DIACRITIC_RULES:
         out = pat.sub(rep, out)
     return normalize_arabic_diacritics(out)
@@ -255,7 +281,7 @@ def diacritize_scenes_full_tashkeel(
                 "model": model,
                 "stream": False,
                 "think": False,
-                "keep_alive": "0s",
+                "keep_alive": "120s",
                 "format": _TASHKEEL_JSON_SCHEMA,
                 "messages": [
                     {"role": "system", "content": sys_prompt},

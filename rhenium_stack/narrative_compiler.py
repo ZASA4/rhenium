@@ -1265,5 +1265,8 @@ def compile_story_graph(
             base=base,
             model=chosen_model,
         )
+    from rhenium_stack import universal_story_architect
+
+    universal_story_architect.unload_ollama_model(base=base, model=chosen_model)
 
     return graph

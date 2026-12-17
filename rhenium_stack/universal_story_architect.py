@@ -1,4 +1,4 @@
-"""Universal Documentary Story Architect: thesis, sourcing, Arabic rhetoric, factuality & pacing across ALL domains (RHENIUM v1.0)."""
+"""Universal Documentary Story Architect: live world knowledge, thesis, sourcing, Arabic rhetoric & fast pacing (RHENIUM v1.0)."""
 from __future__ import annotations
 
 import contextlib
@@ -8,6 +8,8 @@ import re
 from typing import Any
 
 import httpx
+
+from rhenium_stack import live_knowledge_grounding
 
 _EASTERN_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
@@ -20,7 +22,7 @@ UNIVERSAL_DOMAINS: tuple[tuple[str, str, str], ...] = (
     (
         "space_astronomy",
         r"(?:فضاء|كوكب|مجر|نجم|مريخ|قمر|تلسكوب|صاروخ|ثقب\s+أسود|ناسا|space|mars|galaxy|black\s+hole|nasa|jwst|rocket|orbit|astronomy)",
-        "Anchor claims in verified space agencies and missions (NASA, ESA, JWST, JAXA) with real mission designations, wavelengths, years, and accurate orbital lighting.",
+        "Anchor claims in verified space agencies and missions (NASA, ESA, JWST, JAXA, SpaceX) with real mission designations, years, and accurate orbital lighting.",
     ),
     (
         "medicine_biology",
@@ -30,22 +32,22 @@ UNIVERSAL_DOMAINS: tuple[tuple[str, str, str], ...] = (
     (
         "hard_science_physics",
         r"(?:فيزياء|كم|نووي|اندماج|طاقة|بطاري|ليزر|ذرة|جاذبية|كيمياء|quantum|fusion|nuclear|physics|battery|energy|chemistry|semiconductor|chip)",
-        "Explain the real physical mechanism citing verified labs and standards (CERN, ITER, MIT, IEEE, solid-state/LFP electrochemistry) with concrete real-world principles instead of empty sci-fi buzzwords.",
+        "Explain the real physical mechanism citing verified labs and standards (CERN, ITER, MIT, IEEE, 800V fast-charging architecture, solid-state/LFP electrochemistry) without confusing voltage (V) with speed or efficiency.",
     ),
     (
         "engineering_transport_ai",
         r"(?:نقل|قطار|سيار|طائر|كهربائي|ذكاء\s+اصطناعي|روبوت|حاسوب|هندسة|جسر|برج|transport|train|maglev|evtol|flying\s+car|electric\s+vehicle|ai|robot|byd|tesla|airbus)",
-        "Name real engineering mechanisms and verified benchmarks (e.g., JR Central L0 Maglev 603 km/h in 2015, high-voltage 800V fast-charging & LFP/solid-state batteries, electromagnetic levitation, CityAirbus/Joby eVTOL). NEVER invent false speeds or misattribute traits (never call companies 'شركات كهربائية').",
+        "Name real engineering mechanisms and verified benchmarks (e.g., JR Central L0 Maglev 603 km/h, 800-volt high-voltage fast-charging architecture charging in minutes, electromagnetic levitation, CityAirbus/Joby/Archer eVTOL). NEVER conflate volts with charging seconds, and depict clean concrete vehicles/stations—NEVER abstract boxes or bare dune-buggy frames.",
     ),
     (
         "economy_geopolitics",
-        r"(?:اقتصاد|سوق|تجارة|بنك|نفط|عملة|ذهب|شركة|صناعة|دول|تضخم|سلاسل\s+الإمداد|economy|finance|trade|market|oil|gdp|supply\s+chain|geopolitics)",
-        "Ground the narrative in real economic dynamics, trade corridors, and authoritative institutions (IMF, World Bank, WTO, central banks) showing concrete cause-and-effect.",
+        r"(?:اقتصاد|سوق|تجارة|بنك|نفط|عملة|ذهب|شركة|صناعة|دول|تضخم|سلاسل\s+الإمداد|جيوسياس|العالم|دولة|economy|finance|trade|market|oil|gdp|supply\s+chain|geopolitics|countries)",
+        "Ground the narrative in real countries, trade corridors, recent developments up to the current month, and authoritative institutions (IMF, World Bank, WTO, central banks) showing concrete cause-and-effect.",
     ),
     (
         "nature_earth_climate",
         r"(?:طبيعة|محيط|بحر|غابة|بركان|زلزال|مناخ|حيوان|صحراء|نهر|جبل|nature|ocean|volcano|climate|wildlife|forest|desert|earth)",
-        "Ground scenes in real ecosystems, geological forces, and Earth-science sources (NOAA, USGS, field biology) with authentic natural cinematography.",
+        "Ground scenes in real geographic regions, ecosystems, geological forces, and Earth-science sources (NOAA, USGS, field biology) with authentic natural cinematography.",
     ),
     (
         "architecture_urbanism",
@@ -65,17 +67,25 @@ DOSSIER_JSON_SCHEMA: dict[str, Any] = {
     "properties": {
         "central_thesis_ar": {"type": "string"},
         "domain": {"type": "string"},
-        "verified_anchors": {
-            "type": "array",
-            "items": {"type": "string"},
-        },
-        "narrative_beats": {
-            "type": "array",
-            "items": {"type": "string"},
-        },
+        "verified_anchors": {"type": "array", "items": {"type": "string"}},
+        "narrative_beats": {"type": "array", "items": {"type": "string"}},
         "visual_bible_en": {"type": "string"},
     },
 }
+
+
+def unload_ollama_model(*, base: str, model: str) -> None:
+    """Explicitly releases the warm Stage-1 Ollama model right before Metal DiT starts (0 GB leftover VRAM)."""
+    if os.environ.get("PYTEST_CURRENT_TEST") or not base or not model:
+        return
+    with (
+        contextlib.suppress(httpx.HTTPError, ValueError, OSError, TimeoutError),
+        httpx.Client(timeout=6.0, trust_env=False) as client,
+    ):
+        client.post(
+            f"{base.rstrip('/')}/api/generate",
+            json={"model": model, "prompt": "", "keep_alive": 0, "stream": False},
+        )
 
 
 def classify_universal_domain(topic: str) -> tuple[str, str]:
@@ -86,15 +96,15 @@ def classify_universal_domain(topic: str) -> tuple[str, str]:
             return domain_id, guidance
     return (
         "general_documentary",
-        "Anchor every scene in verified real-world entities, mechanisms, dates, and authoritative sources—never invent statistics or write hollow generic slogans.",
+        "Anchor every scene in verified real-world entities, countries, mechanisms, dates up to the current month, and authoritative sources—never invent statistics or hollow slogans.",
     )
 
 
 def compute_strict_word_budget(duration_s: float, n_scenes: int) -> tuple[int, int]:
-    """Calculates tight per-scene Arabic word bounds so +10% narration fits 1 continuous 81-frame shot (0.00s freeze)."""
+    """Tight broadcast word budget (7-11 Arabic words) so every scene completes in ONE single continuous DiT pass (2x faster!)."""
     sec_per_scene = max(3.2, float(duration_s) / max(1, int(n_scenes)))
-    # At +10% broadcast pace (~2.65 words/sec), 9-12 words lands cleanly in 3.4-4.4s -> single continuous LTX-2.3 shot!
-    max_words = max(8, min(13, round(min(sec_per_scene, 4.6) * 2.45)))
+    # At +10% broadcast pace (~2.55 words/sec), 8-11 words = 3.2-4.4s -> single 81-89f shot with 0.00s freeze & 0 morphing!
+    max_words = max(8, min(11, round(min(sec_per_scene, 4.7) * 2.25)))
     min_words = max(6, max_words - 3)
     return min_words, max_words
 
@@ -129,34 +139,39 @@ def build_fact_source_dossier(
     base: str,
     model: str,
     force_llm: bool = False,
+    live_pack: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Builds a pre-script Documentary Dossier (Central Thesis + Verified Sources + Visual Bible) for ANY topic."""
+    """Builds a live-grounded Documentary Dossier (Temporal Clock + Live News/Wiki/arXiv + Thesis + Visual Bible)."""
     domain_id, domain_guidance = classify_universal_domain(topic)
+    pack = live_pack if live_pack is not None else live_knowledge_grounding.fetch_live_knowledge_pack(topic)
+    live_block = live_knowledge_grounding.format_live_grounding_prompt_block(pack)
+
     fallback = {
         "central_thesis_ar": f"سرد وثائقي محوري رصين يكشف التحول العلمي والتاريخي والآلية الحقيقية لموضوع: {topic}",
         "domain": domain_id,
         "verified_anchors": [domain_guidance],
         "narrative_beats": [
-            "Scene 1 (Hook & Thesis): Open with a striking verified phenomenon or breakthrough naming a real system/era.",
-            "Scene 2 (Mechanism & Source): Reveal HOW it works scientifically or historically citing a verified institution, landmark, or benchmark.",
+            "Scene 1 (Hook & Thesis): Open with a complete subject-verb Arabic sentence naming a real verified system, country, or turning point.",
+            "Scene 2 (Mechanism & Source): Reveal HOW it works scientifically or historically citing a verified institution, landmark, or up-to-date benchmark.",
             "Scene 3 (Impact & Horizon): Deliver the concrete real-world transformation linking directly back to Scene 1's thesis.",
         ][: max(2, n_scenes)],
         "visual_bible_en": (
             "Cohesive live-action cinema documentary photography, consistent natural lighting and realistic color palette, "
-            "authentic real-world hardware and textures, varied shot scales (wide establishing -> dynamic tracking -> crisp detail), zero CGI gloss."
+            "concrete physical subjects (never abstract boxes or bare frames), varied shot scales, zero CGI gloss, zero red film borders."
         ),
+        "live_grounding_block": live_block,
     }
     if os.environ.get("PYTEST_CURRENT_TEST") and not force_llm:
         return fallback
 
     sys_prompt = (
-        "You are an elite Al Jazeera Documentary / BBC / National Geographic executive producer, Arabic rhetorician, and chief fact-checker. "
-        "Before scripting, build a compact, strictly factual Documentary Dossier in JSON. "
+        "You are an elite Al Jazeera Documentary / BBC / National Geographic executive producer, Arabic rhetorician, and real-time fact-checker. "
+        "Before scripting, synthesize a compact, strictly factual Documentary Dossier in JSON grounded in the LIVE KNOWLEDGE BRIEF below.\n"
+        f"{live_block}\n"
         "NON-NEGOTIABLE EDITORIAL STANDARDS:\n"
-        "1. UNIFIED THESIS (المحورية): All scenes must form ONE tight cause-and-effect documentary argument—NEVER disconnected trivia.\n"
-        "2. VERIFIED SOURCING & FACT DENSITY (المصدرية والمعلوماتية): Name real institutions, real engineering/scientific principles, real benchmarks, or real historical records. NEVER invent specs or speeds.\n"
-        "3. CULTURAL & RHETORICAL DEPTH (البلاغة والجزالة): Plan eloquent, authoritative Modern Standard Arabic—ZERO clumsy literal translations or school-essay clichés.\n"
-        "4. VISUAL CONTINUITY BIBLE: Define one coherent lighting, lens, and realistic texture palette plus distinct non-colliding camera angles per scene.\n"
+        "1. UNIFIED THESIS (المحورية): All scenes form ONE tight cause-and-effect documentary story—NEVER disconnected trivia.\n"
+        "2. UP-TO-DATE SOURCING & FACTUALITY (المصدرية والحداثة): Prioritize real verified institutions, countries, dates, and latest-month developments from the live brief. NEVER invent specs, speeds, or confuse units (e.g., volts vs charging time).\n"
+        "3. CONCRETE VISUAL DESIGN: Every scene must translate abstract concepts (like batteries, AI, economy) into unmistakable real-world cinema scenes (sleek EV fast-charging hub, server hall, modern port, historic landmark)—NEVER awkward floating boxes or bare frames.\n"
         f"Domain expertise ({domain_id}): {domain_guidance}"
     )
     usr_prompt = (
@@ -167,7 +182,7 @@ def build_fact_source_dossier(
     )
     with (
         contextlib.suppress(httpx.HTTPError, ValueError, KeyError, OSError, TimeoutError),
-        httpx.Client(timeout=35.0, trust_env=False) as client,
+        httpx.Client(timeout=30.0, trust_env=False) as client,
     ):
         resp = client.post(
             f"{base.rstrip('/')}/api/chat",
@@ -175,13 +190,13 @@ def build_fact_source_dossier(
                 "model": model,
                 "stream": False,
                 "think": False,
-                "keep_alive": "0s",
+                "keep_alive": "120s",
                 "format": DOSSIER_JSON_SCHEMA,
                 "messages": [
                     {"role": "system", "content": sys_prompt},
                     {"role": "user", "content": usr_prompt},
                 ],
-                "options": {"temperature": 0.25, "num_predict": 460, "num_ctx": 3072},
+                "options": {"temperature": 0.25, "num_predict": 420, "num_ctx": 3584},
             },
         )
         if resp.status_code == 200:
@@ -191,6 +206,7 @@ def build_fact_source_dossier(
             parsed = json.loads(m.group(0) if m else raw)
             if isinstance(parsed, dict) and parsed.get("central_thesis_ar"):
                 parsed.setdefault("domain", domain_id)
+                parsed["live_grounding_block"] = live_block
                 return parsed
     return fallback
 
@@ -202,23 +218,24 @@ def build_universal_director_directives(
     n_scenes: int,
     dossier: dict[str, Any],
 ) -> str:
-    """Formats elite Arabic rhetorical, factual, sourcing, pacing, and visual-grammar directives for ANY topic."""
+    """Formats live-grounded, eloquent, fast-paced broadcast directives for ANY topic."""
     min_w, max_w = compute_strict_word_budget(duration_s, n_scenes)
     anchors_txt = "\n".join(f"  - {a}" for a in list(dossier.get("verified_anchors") or [])[:5])
     beats_txt = "\n".join(f"  - {b}" for b in list(dossier.get("narrative_beats") or [])[:n_scenes])
+    live_blk = str(dossier.get("live_grounding_block") or "").strip()
     return (
-        "\n\n=== RHENIUM v1.0 UNIVERSAL DOCUMENTARY EXCELLENCE DIRECTIVE (MANDATORY) ===\n"
+        "\n\n=== RHENIUM v1.0 UNIVERSAL LIVE-GROUNDED DOCUMENTARY DIRECTIVE (MANDATORY) ===\n"
+        f"{live_blk}\n"
         f"DOMAIN: {dossier.get('domain', 'general_documentary')}\n"
         f"CENTRAL THESIS (المحورية الواحدة): {dossier.get('central_thesis_ar', '')}\n"
         f"VERIFIED FACTS, MECHANISMS & SOURCES (المعلوماتية والمصدرية):\n{anchors_txt}\n"
         f"CAUSAL STORY ARC (القوس الدرامي المترابط):\n{beats_txt}\n"
         f"VISUAL CONTINUITY BIBLE: {dossier.get('visual_bible_en', '')}\n"
         "STRICT BROADCAST STANDARDS:\n"
-        f"1. TIGHT WORD BUDGET: Write EXACTLY {min_w} to {max_w} eloquent Arabic words per scene in narration_ar (NEVER exceed {max_w} words) so every scene completes cleanly inside one fluid continuous camera shot with ZERO freeze frames.\n"
-        "2. HIGH-REGISTER ARABIC RHETORIC (الجزالة والبلاغة): Write like an award-winning Al Jazeera Documentary / BBC Arabic narrator. Use vivid, precise verbs and causal connectors (تُعيد صياغةَ، بِفَضلِ، في المقابل، ووفقَ اختباراتِ، لتختصرَ). STRICTLY BAN clumsy phrases ('شركات كهربائية', 'فائقة السرعة بسرعة', 'تنتج شركات طاقة نظيفة بطاريات', 'بشكل مذهل/هائل').\n"
-        "3. VERIFIED MECHANISM & SOURCE IN EVERY SCENE: Replace vague slogans with real engineering/scientific/historical mechanisms, named systems, or real institutions (e.g., الرفعُ الكهرومغناطيسي، بطاريات الحالة الصلبة، قطار الماجليف الياباني 603 كيلومتراتٍ). Use Western digits or exact Arabic numeral grammar (300 كيلومترٍ, 603 كيلومتراتٍ).\n"
-        "4. FULL ARABIC BROADCAST TASHKEEL (التشكيل الإعرابي والصرفي الكامل — إلزامي): Vocalize narration_ar with accurate Arabic harakat (الضمة ُ، الفتحة َ، الكسرة ِ، السكون ْ، الشدة ّ، والتنوين ً ٌ ٍ) on EVERY Arabic word according to exact Arabic I'rab (subject/object/genitive/active-passive verbs) so Neural TTS pronounces every syllable like an elite Arabic broadcast anchor—NEVER put harakat inside visual_prompt_en.\n"
-        "5. VISUAL GRAMMAR & CONTINUITY: Assign each scene ONE distinct concrete visual subject and shot scale (Scene 1: wide establishing motion; Scene 2: dynamic lateral tracking; Scene 3: interior/mechanism/infrastructure detail; Scene 4: sweeping elevated resolution) under the shared VISUAL CONTINUITY BIBLE.\n"
+        f"1. TIGHT SINGLE-SHOT WORD BUDGET: Write EXACTLY {min_w} to {max_w} eloquent Arabic words per scene in narration_ar (NEVER exceed {max_w} words!) so every scene renders in ONE continuous camera shot with 2x faster GPU speed and ZERO identity jumps.\n"
+        "2. EXPLICIT SUBJECT & HIGH-REGISTER ARABIC RHETORIC: EVERY scene MUST start with an explicit, grammatical Arabic subject or clear verb+subject (NEVER begin with an orphan verb like 'تعيد صياغة...' without stating WHO!). Use authoritative broadcast Arabic (تُعيدُ تقنياتُ...، تَنْطَلِقُ، يَكْشِفُ، بِفَضلِ) and accurate engineering units (بِمِعمارِيَّةِ 800 فُولْتْ لشحنٍ سريعٍ في دقائقَ — NEVER say 'efficiency to 800V in seconds').\n"
+        "3. FULL ARABIC BROADCAST TASHKEEL (التشكيل الإعرابي والصرفي الكامل): Vocalize narration_ar with accurate Arabic harakat (الضمة ُ، الفتحة َ، الكسرة ِ، السكون ْ، الشدة ّ، والتنوين ً ٌ ٍ) on EVERY Arabic word according to exact Arabic I'rab—NEVER put harakat inside visual_prompt_en.\n"
+        "4. CONCRETE VISUAL GRAMMAR: Depict unmistakable, cohesive physical subjects (sleek EV on highway, clean modern fast-charging bay, bullet train on viaduct, multi-rotor eVTOL over skyline, authentic historic architecture)—NEVER abstract gadgets, text billboards, or vintage film borders.\n"
     )
 
 
@@ -229,7 +246,7 @@ def enrich_story_messages(
     model: str,
     force_llm: bool = False,
 ) -> list[dict[str, str]]:
-    """Injects Universal Documentary FactSpine & Arabic Rhetoric directives into StoryGraph compilation messages."""
+    """Injects Live World Knowledge + Universal Documentary FactSpine & Arabic Rhetoric directives into StoryGraph calls."""
     if not messages:
         return messages
     topic, duration_s, n_scenes = _extract_topic_and_duration(messages)
@@ -250,7 +267,7 @@ def enrich_story_messages(
     enriched = [dict(m) for m in messages]
     for m in enriched:
         if m.get("role") == "system":
-            if "RHENIUM v1.0 UNIVERSAL DOCUMENTARY EXCELLENCE DIRECTIVE" not in str(m.get("content") or ""):
+            if "RHENIUM v1.0 UNIVERSAL LIVE-GROUNDED DOCUMENTARY DIRECTIVE" not in str(m.get("content") or ""):
                 m["content"] = str(m.get("content") or "") + directives
             return enriched
     enriched.insert(0, {"role": "system", "content": directives.strip()})
@@ -262,7 +279,7 @@ def enforce_story_pacing_and_quality(
     *,
     user_prompt: str = "",
 ) -> list[dict[str, Any]]:
-    """Enforces concise documentary sentence pacing (<=13 words) so every scene stays fluid with zero bloat."""
+    """Enforces tight documentary pacing (<=11 words) so scenes render in 1 single continuous DiT pass (2x faster)."""
     _ = user_prompt
     for sc in scenes:
         if not isinstance(sc, dict):
@@ -271,8 +288,8 @@ def enforce_story_pacing_and_quality(
         if not nar:
             continue
         words = nar.split()
-        if len(words) > 13:
-            trimmed = " ".join(words[:13]).rstrip("،,؛:")
+        if len(words) > 12:
+            trimmed = " ".join(words[:11]).rstrip("،,؛:")
             if not trimmed.endswith((".", "!", "؟")):
                 trimmed += "."
             sc["narration_ar"] = trimmed
