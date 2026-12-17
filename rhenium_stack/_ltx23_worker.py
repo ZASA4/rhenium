@@ -317,6 +317,13 @@ def main(argv: list[str] | None = None) -> int:
             with tempfile.TemporaryDirectory(prefix="rhen_ltx23_chain_") as chain_tmp:
                 for seg_i, (n_frames, seg_prompt) in enumerate(sub_plan):
                     seg_out = raw_seg_dir / f"shot_{idx:03d}_seg_{seg_i:02d}.mp4"
+                    if os.environ.get("RHENIUM_LTX_HIGH_RES", "0").strip() != "1":
+                        if dit_w > dit_h and dit_w > 640:
+                            dit_w, dit_h = 640, 384
+                        elif dit_h > dit_w and dit_h > 640:
+                            dit_w, dit_h = 384, 640
+                        elif dit_w == dit_h and dit_w > 512:
+                            dit_w, dit_h = 512, 512
                     cond = None
                     if not cutaway_mode and anchor_path is not None and anchor_path.is_file():
                         if seg_i == 0 and use_i2v:
@@ -377,15 +384,21 @@ def main(argv: list[str] | None = None) -> int:
                         call_kw["num_inference_steps"] = steps_used
                     if accepts_kwargs or "guidance_scale" in gen_params:
                         call_kw["guidance_scale"] = 1.0
-                    if nag_cls is not None and "nag" in gen_params:
+                    _use_nag = (
+                        os.environ.get("RHENIUM_LTX_ENABLE_NAG", "0").strip() == "1"
+                        or float(task.get("cfg_scale", 1.0)) > 1.01
+                    )
+                    _neg_prompt_guard = (
+                        "static frozen frame, slow motion crawl, blurry, astigmatism, double edges, ghosting, "
+                        "ringing artifacts, heat haze shimmer, wavy straight lines, melted nose, distorted geometry, "
+                        "gibberish dashboard text, garbled UI icons, random letters on screens, watermark, "
+                        "sepia filter, monochrome black and white, green tint, heavy yellow color cast, "
+                        "red border, red film gate frame, vintage film border, letterbox, pillarbox, bare dune buggy chassis, asphalt car road under train, floating car with rubber tires, plastic CGI"
+                    )
+                    if _use_nag and nag_cls is not None and "nag" in gen_params:
                         call_kw["nag"] = nag_cls()
                         if "negative_prompt" in gen_params:
-                            call_kw["negative_prompt"] = (
-                                "static frozen frame, slow motion crawl, blurry, astigmatism, double edges, ghosting, "
-                                "ringing artifacts, heat haze shimmer, wavy straight lines, melted nose, distorted geometry, "
-                                "gibberish dashboard text, garbled UI icons, random letters on screens, watermark, "
-                                "red border, red film gate frame, vintage film border, letterbox, pillarbox, bare dune buggy chassis, asphalt car road under train, floating car with rubber tires, plastic CGI"
-                            )
+                            call_kw["negative_prompt"] = _neg_prompt_guard
                     pipe.generate_and_save(**call_kw)
                     _clear_mlx()
                     is_final_seg = (idx == len(tasks) - 1) and (seg_i == len(sub_plan) - 1)

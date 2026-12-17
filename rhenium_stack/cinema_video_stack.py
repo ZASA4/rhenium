@@ -288,31 +288,29 @@ def _plan_audio_driven_cutaways(
     *,
     is_historical: bool = False,
 ) -> list[dict[str, Any]]:
-    """Fast Single-Pass Frame Budgeting: 1 continuous shot up to 5.35s (up to 97f -> 2x faster, 0 identity jumps), max 2 if >5.35s."""
+    """Fast Single-Pass Frame Budgeting: 1 continuous shot up to 5.85s (65f for <=3.85s, 81-89f up to 5.35s), max 2 if >5.85s."""
     import math
 
     dur = max(1.8, float(seg_dur_s))
-    # Covers up to 5.35s in ONE continuous LTX-2.3 pass (cuts 8 GPU passes -> 4 passes, eliminating mid-scene morphing & half the heat)
-    n_sub = 1 if dur <= 5.35 else 2
+    n_sub = 1 if dur <= 5.85 else 2
     sub_dur = dur / float(n_sub)
-    if sub_dur <= 3.55:
-        target_retime = 1.18
+    if sub_dur <= 3.70:
+        target_retime = 1.36
     elif sub_dur <= 4.10:
         target_retime = 1.24
     else:
         target_retime = 1.38
     needed_f = math.ceil((sub_dur / target_retime) * 24.0)
-    # Snap strictly up to LTX-2.3 temporal latent grid (1 + 8k) in [49, 97]
-    k = max(6, min(12, math.ceil((needed_f - 1) / 8.0)))
+    k = max(8, min(12, math.ceil((needed_f - 1) / 8.0)))
     n_frames = 1 + 8 * k
 
     if is_historical:
         b_roll_prefix = (
-            "Complementary architectural and atmospheric detail cutaway in the EXACT SAME historical environment, daylight, and color palette (no conflicting duplicate character face), smooth gliding motion: "
+            "Complementary architectural and atmospheric detail cutaway in the EXACT SAME historical environment, natural daylight, and consistent warm color grade (NO sepia, NO black-and-white, NO green tint), smooth gliding motion: "
         )
     else:
         b_roll_prefix = (
-            "Complementary interior cockpit, precision engineering mechanism, or sweeping wide infrastructure cutaway in the EXACT SAME environment, lighting, and color palette (avoid showing a conflicting alternate exterior vehicle front grille), smooth physical motion: "
+            "Complementary interior cockpit, precision engineering mechanism, or sweeping wide infrastructure cutaway in the EXACT SAME environment, lighting, and consistent color palette (avoid showing a conflicting alternate exterior vehicle front grille), smooth physical motion: "
         )
 
     plan: list[dict[str, Any]] = [

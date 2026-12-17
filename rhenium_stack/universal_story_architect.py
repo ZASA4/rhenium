@@ -101,11 +101,10 @@ def classify_universal_domain(topic: str) -> tuple[str, str]:
 
 
 def compute_strict_word_budget(duration_s: float, n_scenes: int) -> tuple[int, int]:
-    """Tight broadcast word budget (7-11 Arabic words) so every scene completes in ONE single continuous DiT pass (2x faster!)."""
-    sec_per_scene = max(3.2, float(duration_s) / max(1, int(n_scenes)))
-    # At +10% broadcast pace (~2.55 words/sec), 8-11 words = 3.2-4.4s -> single 81-89f shot with 0.00s freeze & 0 morphing!
-    max_words = max(8, min(11, round(min(sec_per_scene, 4.7) * 2.25)))
-    min_words = max(6, max_words - 3)
+    """Ultra-crisp broadcast word budget (7-9 Arabic words) so every scene lands in 3.2-3.9s -> 1 fast 65f continuous pass."""
+    sec_per_scene = max(3.0, float(duration_s) / max(1, int(n_scenes)))
+    max_words = max(8, min(9, round(min(sec_per_scene, 4.0) * 2.25)))
+    min_words = max(6, max_words - 2)
     return min_words, max_words
 
 
@@ -236,7 +235,8 @@ def build_universal_director_directives(
         "2. EXPLICIT SUBJECT & HIGH-REGISTER ARABIC RHETORIC: EVERY scene MUST start with an explicit, grammatical Arabic subject or clear verb+subject (NEVER begin with an orphan verb like 'تعيد صياغة...' without stating WHO!). Use authoritative broadcast Arabic (تُعيدُ تقنياتُ...، تَنْطَلِقُ، يَكْشِفُ، بِفَضلِ) and accurate engineering units (بِمِعمارِيَّةِ 800 فُولْتْ لشحنٍ سريعٍ في دقائقَ — NEVER say 'efficiency to 800V in seconds').\n"
         "2b. TOPICAL ANCHORING: Always explicitly retain core topic nouns from the user request inside narration_ar (fully vocalized) so thematic grounding stays 100% locked.\n"
         "3. ARABIC CLARITY & PASS-2 FULL TASHKEEL HANDOFF: Write concise, eloquent Modern Standard Arabic in narration_ar (mark key disambiguating harakat only; the dedicated post-compilation broadcast gate will apply full 8-harakat vocalization with 100% letter fidelity without bloating JSON tokens). NEVER put Arabic inside visual_prompt_en.\n"
-        "4. CONCRETE VISUAL GRAMMAR: Depict unmistakable, cohesive physical subjects (sleek EV on highway, clean modern fast-charging bay, bullet train on viaduct, multi-rotor eVTOL over skyline, authentic historic architecture)—NEVER abstract gadgets, text billboards, or vintage film borders.\n"
+        "3b. HISTORICAL & GEOGRAPHIC INTEGRITY: Maintain ONE cohesive historical or geographic thread using undisputed primary centers (e.g., Rome, Athens, Baghdad, Timbuktu, Atlantic ports)—NEVER invent anachronisms or jump randomly between unrelated cities.\n"
+        "4. CONCRETE VISUAL GRAMMAR & UNIFIED COLOR GRADE: Lock EVERY scene to ONE consistent natural 35mm cinema color palette and daylight tone (explicitly forbid sepia filter, black-and-white monochrome, green cast, or heavy yellow wash between shots).  Depict unmistakable, cohesive physical subjects (sleek EV on highway, clean modern fast-charging bay, bullet train on viaduct, multi-rotor eVTOL over skyline, authentic historic architecture)—NEVER abstract gadgets, text billboards, or vintage film borders.\n"
     )
 
 
@@ -289,8 +289,8 @@ def enforce_story_pacing_and_quality(
         if not nar:
             continue
         words = nar.split()
-        if len(words) > 12:
-            trimmed = " ".join(words[:11]).rstrip("،,؛:")
+        if len(words) > 10:
+            trimmed = " ".join(words[:9]).rstrip("،,؛:")
             if not trimmed.endswith((".", "!", "؟")):
                 trimmed += "."
             sc["narration_ar"] = trimmed
